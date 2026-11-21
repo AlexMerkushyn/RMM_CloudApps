@@ -555,7 +555,7 @@ export const SvcActionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
 };
 
 
-const AUTO_LIMITS: [string, string, string][] = [['vip_untaken_min', 'vip_untaken', 'דקות'], ['stale_hours', 'stale', 'שעות'], ['pool_days', 'pool_old', 'ימים']];
+const AUTO_LIMITS: [string, string, string][] = [['vip_untaken_min', 'vip_untaken', 'דקות'], ['stale_hours', 'stale', 'שעות'], ['pool_days', 'pool_old', 'ימים'], ['vip_factor_pct', '', '%']];
 
 /** «כללים אוטומטיים»: what the rules look for and when — they only record («יומן כללים») and notify; never change a ticket */
 export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
@@ -582,6 +582,12 @@ export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
                     </Box>
                 );
             })}
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', py: 0.5 }}>
+                <Typography variant="body2" sx={{ minWidth: 260 }}>מקדם VIP</Typography>
+                <TextField size="small" type="number" label="%" value={val('vip_factor_pct')} disabled={!canWrite} sx={{ width: 120 }}
+                    onChange={e => setNums({ ...nums, vip_factor_pct: e.target.value })} inputProps={{ 'data-testid': 'svc-auto-vip_factor_pct' }} />
+                <Typography variant="caption" color="text.secondary">לקריאת VIP «בלי מטפל» ו«בלי תנועה» מתריעים אחרי האחוז הזה מהזמן (ברירת מחדל 50%)</Typography>
+            </Box>
             {canWrite && <Box sx={{ mt: 1 }}>
                 <Button size="small" variant="contained" disabled={!dirty} onClick={async () => {
                     if (await save({ auto_rules: { ...ar, ...Object.fromEntries(AUTO_LIMITS.map(([k]) => [k, Number(val(k))])) } })) setNums({});

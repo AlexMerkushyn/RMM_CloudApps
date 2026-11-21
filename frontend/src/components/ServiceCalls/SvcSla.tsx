@@ -37,7 +37,7 @@ const intOrNull = (v: string): number | null => (v.trim() === '' || !Number(v) ?
 const EMPTY_TERMS: SvcTerms = {
     hours: 'calendar', targets: { critical: { response_min: null, resolve_min: null }, high: { response_min: null, resolve_min: null },
         normal: { response_min: null, resolve_min: null }, low: { response_min: null, resolve_min: null } },
-    visit_days: null, lab_days: null, stops: ['customer', 'part', 'agreed_date', 'quote'], bank_hours: null, bank_period: 'month', services: '',
+    visit_days: null, lab_days: null, stops: ['customer', 'part', 'agreed_date', 'quote'], bank_hours: null, bank_period: 'month', services: '', lab_stop_parts: true,
 };
 
 /** the queue: the worst open target */
@@ -156,6 +156,8 @@ export const TermsEditor: React.FC<{ terms: SvcTerms; labels: Labels; onChange: 
                     onChange={e => onChange({ ...terms, visit_days: intOrNull(e.target.value) })} />
                 <TextField size="small" type="number" label="מעבדה (ימי עבודה)" value={terms.lab_days ?? ''} disabled={disabled} sx={{ width: 170 }}
                     onChange={e => onChange({ ...terms, lab_days: intOrNull(e.target.value) })} />
+                <FormControlLabel disabled={disabled} label="מעבדה: בלי ימי «ממתין לחלקים»" control={<Checkbox size="small" checked={terms.lab_stop_parts !== false}
+                    onChange={e => onChange({ ...terms, lab_stop_parts: e.target.checked })} />} />
             </Box>
             <Typography variant="body2" fontWeight={600}>השעון עוצר כשהקריאה:</Typography>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', mb: 1 }}>

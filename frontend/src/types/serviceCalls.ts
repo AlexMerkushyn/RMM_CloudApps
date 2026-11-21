@@ -91,7 +91,7 @@ export interface SvcDashboard {
     stale_hours: number; journal: SvcRuleHit[];
 }
 /** automatic rules (stage 2g) */
-export type SvcAutoRules = Record<string, boolean | number> & { vip_untaken_min: number; stale_hours: number; pool_days: number };
+export type SvcAutoRules = Record<string, boolean | number> & { vip_untaken_min: number; stale_hours: number; pool_days: number; vip_factor_pct: number };
 export interface SvcRuleHit { id: number; rule: string; label: string; at: string; docno: string; company: string | null; details: string; vip: boolean; data: Record<string, unknown> }
 /** presence of a technician (stage 2d) */
 export interface SvcPresence {
@@ -151,7 +151,7 @@ export interface SvcTerms {
     hours: 'calendar' | '24x7';
     targets: Record<SvcSlaLevel, { response_min: number | null; resolve_min: number | null }>;
     visit_days: number | null; lab_days: number | null; stops: string[];
-    bank_hours: number | null; bank_period: 'month' | 'quarter'; services: string;
+    bank_hours: number | null; bank_period: 'month' | 'quarter'; services: string; lab_stop_parts: boolean;
 }
 export interface SvcSlaSettings {
     priority_map: Record<string, SvcSlaLevel>; default_level: SvcSlaLevel; response_formula: 'message' | 'take';

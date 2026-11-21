@@ -351,11 +351,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     from app.models.service_calls import SvcDuty
     duty = await db.get(SvcDuty, today)
     holder = _can(user, "service_calls.assign", "write")
+    from app.services.service_calls import rules as svc_rules_u
     if auto["unassigned_long"] and ((duty and duty.user_id == user.id) or (duty is None and holder)):
         mins = (srow.unassigned_alert_min if srow else 60) or 60
         n, oldest = (await db.execute(select(func.count(), func.min(SvcTicket.started_at)).where(
             SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned",
-            SvcTicket.started_at <= now - timedelta(minutes=mins), SvcTicket.started_at >= now - timedelta(days=30)))).one()
+            svc_rules_u.unassigned_cond(now, mins, auto["vip_factor_pct"]), SvcTicket.started_at >= now - timedelta(days=30)))).one()
         if n:
             out.append({"key": f"svc:unassigned:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
                         "title": f"{n} קריאות בלי מטפל יותר מ-{mins} דקות", "text": "לשבץ מ«לוח המנהל»",
@@ -413,12 +414,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     from app.services.service_calls import rules as svc_rules
     if auto["stale"]:
         hours = auto["stale_hours"]
-        for t, at in (await db.execute(svc_rules.stale_query(now, hours).where(SvcTicket.owner_id == user.id))).all():
+        for t, at in (await db.execute(svc_rules.stale_query(now, hours, auto["vip_factor_pct"]).where(SvcTicket.owner_id == user.id))).all():
             out.append({"key": f"svc:stale:{t.docno}:{at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"קריאה בלי תנועה {hours}+ שעות: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": f"/service-calls?t={t.docno}", "at": at.isoformat()})
         if is_mgr:
-            n = (await db.execute(select(func.count()).select_from(svc_rules.stale_query(now, hours).subquery()))).scalar() or 0
+            n = (await db.execute(select(func.count()).select_from(svc_rules.stale_query(now, hours, auto["vip_factor_pct"]).subquery()))).scalar() or 0
             if n:
                 out.append({"key": f"svc:stale-all:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
                             "title": f"{n} קריאות בלי תנועה {hours}+ שעות", "text": "«יומן כללים» ב«לוח המנהל»",

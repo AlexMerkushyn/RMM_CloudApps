@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5a-1: leftovers of the plan** (no migration).
+  - **VIP factor of the automatic rules** (§5.3, `auto_rules.vip_factor_pct`, default 50 %, setting «מקדם VIP»). For a VIP ticket, «קריאה בלי מטפל זמן רב» and «קריאה בלי תנועה» fire at that share of the threshold. This applies to the rules journal, the bell and the dashboard tile (`rules.unassigned_cond`, `stale_query(…, vip_factor_pct)`, `settings.vip_threshold`).
+  - **The lab's SLA without «ממתין לחלקים»** (§11, terms field `lab_stop_parts`, default on, checkbox «מעבדה: בלי ימי «ממתין לחלקים»»).
+    - The working days a device waited for a part move the lab due date. They are rebuilt from the lab's step events (`sla.lab_held`, `paused_work_days`).
+    - Older terms (taken before this change) keep counting them.
+  - **Closing with an open required task** (§9). The manager of the day (or «שיבוץ וניהול») may close with a reason, also a ticket of someone else: «סגירה למרות משימת חובה…».
+    - The timeline records the reason and the task.
+    - Priority's technician stays the owner's.
+    - Anyone else is refused (403).
+    - API: `override_reason` on `POST /tickets/{docno}/state`.
+  - **`rules.evaluate(only=…)`.** The tests no longer record rule hits on the server's real tickets.
+  - **Tests.** `test_vip_factor_manager_close_and_lab_parts`, with mutation checks on the VIP factor and the lab pause.
+
 - **«קריאות שירות»: «התקשרות דרך המרכזייה» from a ticket** (owner's decision 2026-11-21, no migration).
   - **What it does.** Next to the contact's phone in the card, the PBX rings my phone (all my devices, or one I choose) and dials the ticket's number when I answer. It uses helper ≥ 9, `call.originate`, exactly like «התקשרות» in the call journal.
   - **Which numbers.** Only the ticket's own: the contact's phone in the ticket, or its employee's work / mobile phone on «עובדים». A typed number is never accepted. Emergency, hidden and abroad numbers are refused.

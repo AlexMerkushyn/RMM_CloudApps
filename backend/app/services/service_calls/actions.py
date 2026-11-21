@@ -136,16 +136,24 @@ async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: 
 
 
 async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: str, rules: dict,
-               wait_reason: Optional[str] = None, follow_up_at: Optional[datetime] = None, close_code: Optional[str] = None) -> Optional[SvcOutbox]:
-    if t.owner_id != user.id:
+               wait_reason: Optional[str] = None, follow_up_at: Optional[datetime] = None, close_code: Optional[str] = None,
+               override_reason: str = "") -> Optional[SvcOutbox]:
+    """`override_reason`: the manager of the day closes with an open required task (CONCEPT.md §9) — also a ticket of someone else."""
+    from app.services.service_calls import manager as mgr
+    override_reason = (override_reason or "").strip()
+    override = bool(override_reason) and state == "closed" and await mgr.is_manager(db, user)
+    if override_reason and not override:
+        raise ActionError(403, "סגירה למרות משימת חובה — רק המנהל התורן (או מי שיש לו «שיבוץ וניהול»)")
+    if t.owner_id != user.id and not override:
         raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
     if state in ("onsite", "quote", "lab"):
         raise ActionError(422, "למצב הזה עוברים דרך הטופס שלו")
     if state == "closed":
         from app.services.service_calls.work import open_required
         req = await open_required(db, t.id)
-        if req is not None:
-            raise ActionError(422, f"יש משימת חובה פתוחה: «{req.title[:80]}»")
+        if req is not None and not override:
+            raise ActionError(422, f"יש משימת חובה פתוחה: «{req.title[:80]}» — המנהל התורן יכול לסגור עם סיבה")
+        override_task = req.title[:120] if req is not None else None
     if state == "closed" and t.state == "lab":
         from app.services.service_calls.routes import open_lab_job
         if await open_lab_job(db, t.id):
@@ -177,13 +185,18 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         if (await timer.running_of(db, user.id)) is None:      # a timer elsewhere keeps running — the card offers «השהה ועבור»
             await timer.start(db, t, user, commit=False)
     else:
-        await timer.stop_on_ticket(db, t, user)
-    out = await _enqueue(db, t, user, rules["write_status"].get(state) or None, await login_of(db, user.id))
+        owner = (await db.get(User, t.owner_id)) if t.owner_id and t.owner_id != user.id else user
+        await timer.stop_on_ticket(db, t, owner or user)
+    # the manager closing someone else's ticket keeps its technician in Priority (only the status changes)
+    tech_login = await login_of(db, t.owner_id if (override and t.owner_id) else user.id)
+    out = await _enqueue(db, t, user, rules["write_status"].get(state) or None, tech_login)
     data = {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)}
     if wait_reason:
         data.update(reason=cfg.WAIT_REASONS[wait_reason], until=follow_up_at.isoformat())
     if close_code:
         data.update(code=cfg.CLOSE_CODES[close_code])
+    if override:
+        data.update(override=override_reason[:300], **({"task": override_task} if override_task else {}))
     _event(db, t, user, "state", data)
     await db.commit()
     return out

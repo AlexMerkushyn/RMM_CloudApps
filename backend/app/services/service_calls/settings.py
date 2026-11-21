@@ -198,8 +198,14 @@ RULES_AUTO = {
     "stale": "קריאה בלי תנועה",
     "pool_old": "ממתינה להגעה ימים רבים",
 }
-DEFAULT_AUTO_RULES = {**{k: True for k in RULES_AUTO}, "vip_untaken_min": 15, "stale_hours": 24, "pool_days": 2}
-AUTO_LIMITS = {"vip_untaken_min": (5, 240, "VIP בלי מטפל (דקות)"), "stale_hours": (2, 24 * 14, "בלי תנועה (שעות)"), "pool_days": (1, 30, "ממתינה להגעה (ימים)")}
+DEFAULT_AUTO_RULES = {**{k: True for k in RULES_AUTO}, "vip_untaken_min": 15, "stale_hours": 24, "pool_days": 2, "vip_factor_pct": 50}
+AUTO_LIMITS = {"vip_untaken_min": (5, 240, "VIP בלי מטפל (דקות)"), "stale_hours": (2, 24 * 14, "בלי תנועה (שעות)"), "pool_days": (1, 30, "ממתינה להגעה (ימים)"),
+               "vip_factor_pct": (10, 100, "מקדם VIP (%)")}   # §5.3: for a VIP «בלי מטפל» / «בלי תנועה» fire at this share of the threshold
+
+
+def vip_threshold(value: float, vip: bool, rules: dict) -> float:
+    """§5.3: a VIP ticket's rule threshold is `vip_factor_pct` % of the normal one (default 50 %)."""
+    return value * rules.get("vip_factor_pct", 100) / 100 if vip else value
 
 
 def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
@@ -276,6 +282,7 @@ def normalize_terms(raw: Any, strict: bool = False) -> dict:
             "visit_days": _num(raw.get("visit_days"), 1, SLA_DAYS_MAX, "הגעה ללקוח (ימי עבודה)", strict),
             "lab_days": _num(raw.get("lab_days"), 1, SLA_DAYS_MAX, "מעבדה (ימי עבודה)", strict),
             "stops": stops, "bank_hours": _num(raw.get("bank_hours"), 1, 10000, "בנק שעות", strict), "bank_period": period,
+            "lab_stop_parts": bool(raw.get("lab_stop_parts", True)),      # §11: the lab's days do not count «ממתין לחלקים»
             "services": str(raw.get("services") or "").strip()[:2000]}
 
 

@@ -69,6 +69,7 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
     const [reason, setReason] = useState('customer');
     const [until, setUntil] = useState(() => localInput(new Date(Date.now() + 24 * 3600 * 1000)));
     const [code, setCode] = useState('solved');
+    const [override, setOverride] = useState('');
     const [checked, setChecked] = useState('');
     const [nextStep, setNextStep] = useState('');
     const [due, setDue] = useState('');
@@ -80,6 +81,7 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
     };
     if (!t.can_work) return null;
     const closedState = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
+    const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     return (
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, mb: 1.5 }} data-testid="svc-actions">
             {t.state === 'waiting' && t.wait_reason_label && <Typography variant="body2" sx={{ mb: 1 }}>ממתינה: {t.wait_reason_label} · עד {dt(t.follow_up_at)}</Typography>}
@@ -111,6 +113,8 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                     setForm('assign');
                     if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
                 }}>שיבוץ ל…</Button>}
+                {t.can_assign && !t.mine && openReq && !closedState && <Button size="small" color="warning" disabled={busy} data-testid="svc-close-override"
+                    onClick={() => setForm('closed')}>סגירה למרות משימת חובה…</Button>}
                 {t.mine && t.moves.map(m => (
                     <Button key={m} size="small" variant={m === 'in_progress' ? 'contained' : 'outlined'} disabled={busy} data-testid={`svc-move-${m}`}
                         onClick={() => (m === 'in_progress' ? run(() => api.svcMove(t.docno, { version: t.version, state: m }), 'בטיפול') : setForm(m as 'waiting' | 'closed'))}>
@@ -176,8 +180,11 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                     <TextField select size="small" label="איך נסגרה" value={code} onChange={e => setCode(e.target.value)} sx={{ minWidth: 170 }}>
                         {Object.entries(t.close_codes).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                     </TextField>
-                    <Button size="small" variant="contained" color="success" disabled={busy}
-                        onClick={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'closed', close_code: code }), 'הקריאה נסגרה')}>סגירת הקריאה</Button>
+                    {openReq && t.can_assign && <TextField size="small" label={`סגירה למרות «${openReq.title.slice(0, 40)}» — סיבה`} value={override}
+                        onChange={e => setOverride(e.target.value)} sx={{ minWidth: 300, flex: 1 }} inputProps={{ maxLength: 500, 'data-testid': 'svc-close-override-reason' }} />}
+                    {openReq && !t.can_assign && <Typography variant="body2" color="warning.main">יש משימת חובה פתוחה — סוגרים אותה קודם, או המנהל התורן סוגר עם סיבה</Typography>}
+                    <Button size="small" variant="contained" color="success" disabled={busy || (!!openReq && (!t.can_assign || !override.trim()))}
+                        onClick={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'closed', close_code: code, override_reason: openReq ? override : undefined }), 'הקריאה נסגרה')}>סגירת הקריאה</Button>
                     <Button size="small" onClick={() => setForm('')}>ביטול</Button>
                 </Box>
             )}

@@ -127,7 +127,7 @@ def snapshot_of(t: SvcTicket, sla_cfg: dict, ag: Optional[SvcAgreement], plan_na
         key = "vip" if t.vip else "default"
         terms, src = sla_cfg["policies"][key], {"source": "policy", "policy": key, "name": "מדיניות VIP" if key == "vip" else "מדיניות ברירת מחדל"}
     row = terms["targets"][level]
-    return {**src, "level": level, "hours": terms["hours"], "stops": terms["stops"], "at": now.isoformat(),
+    return {**src, "level": level, "hours": terms["hours"], "stops": terms["stops"], "at": now.isoformat(), "lab_stop_parts": terms["lab_stop_parts"],
             "targets": {"response": row["response_min"], "resolve": row["resolve_min"], "visit": terms["visit_days"], "lab": terms["lab_days"]}}
 
 
@@ -212,13 +212,15 @@ def compute(t: SvcTicket, cal: dict, pauses: list[SvcSlaPause], visit: tuple, la
             due = add_work_minutes(cal, hours, now, target - el)
             row["due_at"] = due.isoformat() if due else None
         out[key] = row
-    for key, (st, met) in (("visit", visit), ("lab", lab)):
+    for key, (st, met, held) in (("visit", (*visit[:2], [])), ("lab", (*lab[:2], lab[2] if len(lab) > 2 else []))):
         n = tg.get(key)
         if not n or st is None:
             continue
         if (prev.get(key) or {}).get("met_at") or (prev.get(key) or {}).get("final"):
             out[key] = prev[key]
             continue
+        if key == "lab" and snap.get("lab_stop_parts") and held:      # «ממתין לחלקים» days move the due date (old terms: not)
+            n = n + paused_work_days(cal, hours, st, held, met or end_all)
         due = days_due(cal, hours, st, n)
         end = met or end_all
         span = (due - st).total_seconds() if due else 0
@@ -228,6 +230,35 @@ def compute(t: SvcTicket, cal: dict, pauses: list[SvcSlaPause], visit: tuple, la
     out["done"] = done
     if not any(tg.get(k) for k in cfg.SLA_TARGETS):
         out["empty"] = True                 # «אין יעד»: nothing to measure — the tick leaves it alone
+    return out
+
+
+def paused_work_days(cal: dict, hours: str, start: datetime, held: list[tuple[datetime, Optional[datetime]]], until: datetime) -> int:
+    """The working days (after the start day) touched by «ממתין לחלקים» stretches — each counted once."""
+    days: set = set()
+    first = start.astimezone(cfg.TZ).date()
+    for a, b in held:
+        d, last = a.astimezone(cfg.TZ).date(), min(b or until, until).astimezone(cfg.TZ).date()
+        for _ in range(MAX_DAYS):
+            if d > last:
+                break
+            if d > first and is_work_day(cal, hours, d):
+                days.add(d)
+            d += timedelta(days=1)
+    return len(days)
+
+
+async def lab_held(db: AsyncSession, ticket_ids: list[int]) -> dict:
+    """ticket_id → [(from, to|None)] of «ממתין לחלקים», rebuilt from the lab's step events (`routes.lab_step`)."""
+    waiting = cfg.LAB_STEPS["waiting_parts"]
+    out: dict = {}
+    for e in (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id.in_(ticket_ids), SvcEvent.kind == "lab_step").order_by(SvcEvent.at))).scalars():
+        lst = out.setdefault(e.ticket_id, [])
+        after = (e.data or {}).get("after")
+        if lst and lst[-1][1] is None and after != waiting:
+            lst[-1] = (lst[-1][0], e.at)
+        if after == waiting and not (lst and lst[-1][1] is None):
+            lst.append((e.at, None))
     return out
 
 
@@ -241,6 +272,8 @@ async def _visit_lab(db: AsyncSession, ticket_ids: list[int]) -> tuple[dict, dic
         ready = (j.step_since if j.step == "ready" else (j.returned_at or j.step_since) if j.step == "returned" else None)
         st, met = labs.get(j.ticket_id, (None, None))
         labs[j.ticket_id] = (st or j.received_at, min(x for x in (met, ready) if x) if (met or ready) else None)
+    held = await lab_held(db, list(labs)) if labs else {}
+    labs = {k: (*v, held.get(k, [])) for k, v in labs.items()}
     return visits, labs
 
 
@@ -303,7 +336,7 @@ async def evaluate(db: AsyncSession, now: Optional[datetime] = None, only: Optio
     for t in rows:
         if t.first_response_at is None:
             t.first_response_at = await first_response(db, t, sla_cfg["response_formula"], rules["unassigned_logins"])
-        status = compute(t, cal, pauses.get(t.id, []), visits.get(t.id, (None, None)), labs.get(t.id, (None, None)), now)
+        status = compute(t, cal, pauses.get(t.id, []), visits.get(t.id, (None, None)), labs.get(t.id, (None, None, [])), now)
         prev = t.sla_status or {}
         warn = sla_cfg["vip_warn_pct"] if t.vip else sla_cfg["warn_pct"]
         for key, st in status.items():

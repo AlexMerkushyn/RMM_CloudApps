@@ -1298,7 +1298,8 @@ def test_auto_rules_journal(env, monkeypatch):
 
     async def evaluate():
         async with AsyncSessionLocal() as db:
-            await rules.evaluate(db)
+            only = list((await db.execute(select(SvcTicket.id).where(SvcTicket.docno.like("SVT%")))).scalars())
+            await rules.evaluate(db, only=only)
             mine = (await db.execute(select(SvcRuleHit.rule, SvcTicket.docno).join(SvcTicket, SvcTicket.id == SvcRuleHit.ticket_id)
                                      .where(SvcTicket.docno.like("SVT%")))).all()
             return sorted((r, d) for r, d in mine)
@@ -2006,3 +2007,83 @@ def test_dial_from_ticket(env, monkeypatch):
         async with AsyncSessionLocal() as db:
             return (await db.execute(sql("SELECT count(*) FROM audit_logs WHERE action = 'PBX_CALL_DIAL' AND target_id = 'SVT26000211'"))).scalar()
     assert c.portal.call(audit) >= 2
+
+
+def test_vip_factor_manager_close_and_lab_parts(env, monkeypatch):
+    """§5.3: for a VIP the rules fire at `vip_factor_pct` % of the threshold; §9: the manager of the day closes with an open required
+    task (with a reason); §11: the lab's days do not count «ממתין לחלקים»."""
+    from app.models.service_calls import SvcEvent, SvcLabJob, SvcRuleHit, SvcTask
+    from app.routers import service_calls as router
+    from app.services.service_calls import rules, sla
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    s = c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"vip_factor_pct": 50}, "unassigned_alert_min": 60}).json()
+    assert s["auto_rules"]["vip_factor_pct"] == 50
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"vip_factor_pct": 5}}).status_code == 422
+    fake = FakeClient()
+    fake.put("SVT26000221", STARTDATE=_t(now - timedelta(minutes=40)), STATUSDATE=_t(now - timedelta(minutes=40)), TECHNICIANLOGIN="מעבדה", CALLTYPECODE="VIP")
+    fake.put("SVT26000222", STARTDATE=_t(now - timedelta(minutes=40)), STATUSDATE=_t(now - timedelta(minutes=40)), TECHNICIANLOGIN="מעבדה")
+    fake.put("SVT26000223", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)), CALLTYPECODE="VIP")
+    fake.put("SVT26000224", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)))
+    fake.put("SVT26000225", STARTDATE=_t(now - timedelta(days=6)), STATUSDATE=_t(now - timedelta(days=6)))
+    c.portal.call(_run, "full", fake, now)
+    for d in ("SVT26000223", "SVT26000224"):
+        card = c.get(f"/api/service-calls/tickets/{d}", headers=h["worker"]).json()
+        c.post(f"/api/service-calls/tickets/{d}/take", headers=h["worker"], json={"version": card["version"]})
+
+    async def still(hours):
+        async with AsyncSessionLocal() as db:
+            for t in (await db.execute(select(SvcTicket).where(SvcTicket.docno.in_(["SVT26000223", "SVT26000224"])))).scalars():
+                t.state_since = t.last_tech_at = datetime.now(timezone.utc) - timedelta(hours=hours)
+            await db.commit()
+    c.portal.call(still, 13)
+
+    async def hits():
+        async with AsyncSessionLocal() as db:
+            only = list((await db.execute(select(SvcTicket.id).where(SvcTicket.docno.like("SVT2600022%")))).scalars())
+            await rules.evaluate(db, only=only)
+            return sorted((r, d) for r, d in (await db.execute(select(SvcRuleHit.rule, SvcTicket.docno).join(SvcTicket, SvcTicket.id == SvcRuleHit.ticket_id)
+                                                                .where(SvcTicket.id.in_(only)))).all())
+    got = c.portal.call(hits)
+    assert ("unassigned_long", "SVT26000221") in got and ("unassigned_long", "SVT26000222") not in got     # VIP: 30 of 60 minutes
+    assert ("stale", "SVT26000223") in got and ("stale", "SVT26000224") not in got                         # VIP: 12 of 24 hours
+    # the manager's exception: an open required task blocks «נסגרה» — except the manager of the day, with a reason
+    card = c.get("/api/service-calls/tickets/SVT26000224", headers=h["worker"]).json()
+    c.post("/api/service-calls/tickets/SVT26000224/tasks", headers=h["worker"], json={"title": "SVT לגבות לפני", "required": True})
+    body = {"version": card["version"], "state": "closed", "close_code": "solved"}
+    r = c.post("/api/service-calls/tickets/SVT26000224/state", headers=h["worker"], json=body)
+    assert r.status_code == 422 and "המנהל התורן" in r.json()["detail"]
+    assert c.post("/api/service-calls/tickets/SVT26000224/state", headers=h["worker"], json={**body, "override_reason": "x"}).status_code == 403
+    v = c.get("/api/service-calls/tickets/SVT26000224", headers=h["lead"]).json()["version"]
+    card = c.post("/api/service-calls/tickets/SVT26000224/state", headers=h["lead"], json={**body, "version": v, "override_reason": "הלקוח ויתר על הגיבוי"}).json()
+    assert card["state"] == "closed" and card["owner"] == f"{PREFIX}_worker"
+    ev = [e for e in card["events"] if e["kind"] == "state"][0]
+    assert ev["data"]["override"] == "הלקוח ויתר על הגיבוי" and ev["data"]["task"] == "SVT לגבות לפני"
+    # the lab without «ממתין לחלקים»: 2 working days (24/7) from receiving, 4 of the 5 days waited for a part
+    pol = {"hours": "24x7", "lab_days": 2}
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"sla": {"policies": {"default": pol}}})
+
+    async def lab(stop):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000225"))).scalars().first()
+            n = datetime.now(timezone.utc)
+            if not (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == t.id))).scalars().first():
+                db.add(SvcLabJob(ticket_id=t.id, step="repair", received_at=n - timedelta(days=5), step_since=n - timedelta(days=1)))
+                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=4), data={"after": cfg.LAB_STEPS["waiting_parts"]}))
+                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=1), data={"after": cfg.LAB_STEPS["repair"]}))
+            from sqlalchemy import null
+            t.state, t.sla, t.sla_status = "lab", null(), null()          # SQL NULL (None would store JSON null)
+            await db.commit()
+            await sla.evaluate(db, only=[t.id])
+            if not stop:
+                t.sla = {**t.sla, "lab_stop_parts": False}
+                t.sla_status = null()
+                await db.commit()
+                await sla.evaluate(db, only=[t.id])
+            await db.refresh(t)
+            return t.sla_status["lab"]
+    held = c.portal.call(lab, True)
+    assert not held["breached"] and held["due_at"]                     # 2 + 4 waited days → not late yet
+    plain = c.portal.call(lab, False)
+    assert plain["breached"]                                           # counting the waiting days it is late

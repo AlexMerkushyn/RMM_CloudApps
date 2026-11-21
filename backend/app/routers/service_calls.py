@@ -352,6 +352,7 @@ class MoveIn(BaseModel):
     wait_reason: Optional[str] = Field(None, max_length=32)
     follow_up_at: Optional[datetime] = None
     close_code: Optional[str] = Field(None, max_length=32)
+    override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
 
 
 async def _act(db: AsyncSession, fn, *args, **kw):
@@ -378,7 +379,7 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
     t = await _get(db, docno)
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
-    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code)
+    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason)
     return await ticket(docno, db, me)
 
 
