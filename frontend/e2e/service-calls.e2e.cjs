@@ -270,6 +270,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('agreement form: plan, dates, targets per level', await page.getByTestId('svc-terms-critical-response').count() === 1 && (await page.getByTestId('svc-agreement-form').innerText()).includes('בתוקף מ'));
         await page.getByRole('button', { name: 'ביטול' }).click();
         await shot('agreements');
+        // the lab's intake receipt (5a-2): only when the dev lab has a device; looked at, not printed
+        const labJobs = ((await api('/service-calls/lab')).json?.jobs || []);
+        if (labJobs.length) {
+            await page.goto(`${BASE}/service-calls/boards?tab=lab`);
+            await page.getByTestId('svc-lab-receipt').first().waitFor({ timeout: 20000 });
+            await page.getByTestId('svc-lab-receipt').first().click();
+            await page.getByTestId('svc-receipt').waitFor();
+            check('lab receipt: the number and a QR code', (await page.getByTestId('svc-receipt').locator('img').count()) === 1);
+            await page.getByRole('button', { name: 'סגירה' }).click();
+        }
         // «דוחות» (stage 3c): the numbers and the tickets behind one of them (no export — it is audited)
         await page.goto(`${BASE}/service-calls/reports`);
         await page.getByTestId('svc-report-received').waitFor({ timeout: 30000 });

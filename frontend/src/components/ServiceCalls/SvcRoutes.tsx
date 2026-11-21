@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { Box, Button, Chip, MenuItem, Paper, TextField, Typography } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
+import { ReceiptButton } from './SvcReceipt';
 import type { SvcLab, SvcQuote, SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 
@@ -175,6 +176,7 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
                 <Row label="התקבל" value={`${d(j.received_at)}${j.received_items ? ` · ${j.received_items}` : ''}`} />
                 <Row label="חלק" value={j.part && `${j.part}${j.part_eta ? ` · צפי ${d(j.part_eta)}` : ''}`} />
                 <Row label="הוחזר" value={j.returned_at && `${d(j.returned_at)} · ${j.returned_to || ''}`} />
+                <ReceiptButton jobId={j.id} />
                 {t.can_work && <LabSteps j={j} steps={t.lab_steps} onDone={reload} />}
             </Paper>}
         </Box>

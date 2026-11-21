@@ -1702,6 +1702,9 @@ export const api = {
     svcDialOptions: (docno: string) => client.get<{ can: boolean; numbers: { which: string; label: string; number: string }[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/dial`).then(r => r.data),
     svcDial: (docno: string, which: string, device?: string | null) =>
         client.post<{ ext: string; number: string; device: string | null }>(`/service-calls/tickets/${encodeURIComponent(docno)}/dial`, { which, device: device || null }).then(r => r.data),
+    svcLabReceipt: (jobId: number) => client.get<{ docno: string; company: string | null; details: string | null; received_at: string | null; received_by: string | null;
+        device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null;
+        complaint: string | null; how_arrived: string | null; link: string; qr: string }>(`/service-calls/lab/${jobId}/receipt`).then(r => r.data),
     svcHealth: () => client.get<SvcHealth>('/service-calls/health').then(r => r.data),
     svcHistoryStart: (months: number) => client.post<SvcHealth>('/service-calls/history/start', { months }).then(r => r.data),
     svcHistoryCancel: () => client.post<SvcHealth>('/service-calls/history/cancel').then(r => r.data),

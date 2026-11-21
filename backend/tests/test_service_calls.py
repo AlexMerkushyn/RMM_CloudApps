@@ -864,6 +864,13 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert "הגיע מועד החלק: SVT26000073" in [i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"]]
     assert any(j["id"] == jid for j in c.get("/api/service-calls/lab", headers=h["tech"]).json()["jobs"])
     assert c.get("/api/service-calls/tickets/SVT26000073", headers=h["worker"]).json()["devices"]["linked"][0]["source"] == "portal"   # the device is tied (4b)
+    # the intake receipt (5a-2): the device, the date and a QR link — never a contact or a note
+    rc = c.get(f"/api/service-calls/lab/{jid}/receipt", headers=h["tech"]).json()
+    assert rc["docno"] == "SVT26000073" and rc["device"]["serial"] == "SVT-SN-1" and rc["received_items"] == "מטען"
+    assert rc["link"].endswith("/service-calls?t=SVT26000073") and rc["qr"].startswith("data:image/png;base64,")
+    assert not ({"contact_name", "contact_phone", "notes", "messages"} & set(rc)) and "דנה" not in str(rc)
+    assert c.get(f"/api/service-calls/lab/{jid}/receipt", headers=h["none"]).status_code == 403
+    assert c.get("/api/service-calls/lab/999999999/receipt", headers=h["tech"]).status_code == 404
     card = get("SVT26000073")
     r = c.post("/api/service-calls/tickets/SVT26000073/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
     assert r.status_code == 422 and "עוד במעבדה" in r.json()["detail"]

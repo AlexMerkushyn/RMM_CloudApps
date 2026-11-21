@@ -2024,3 +2024,41 @@ async def ticket_dial(docno: str, body: TicketDialIn, request: Request, db: Asyn
     db.add(SvcEvent(ticket_id=t.id, kind="call_dialed", source="portal", user_id=me.id, at=datetime.now(timezone.utc), data={"which": body.which}))
     await db.commit()
     return res
+
+
+# ---------- the lab's intake receipt (stage 5a-2, CONCEPT.md §6.3) ----------
+
+def _qr_data_url(url: str) -> str:
+    """A PNG data URL of a portal link (http or https) — for the printed receipt only."""
+    import base64
+    import io
+
+    import qrcode
+    from qrcode.constants import ERROR_CORRECT_M
+    q = qrcode.QRCode(error_correction=ERROR_CORRECT_M, box_size=6, border=2)
+    q.add_data(url)
+    q.make(fit=True)
+    buf = io.BytesIO()
+    q.make_image(fill_color="black", back_color="white").save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+@router.get("/lab/{job_id}/receipt")
+async def lab_receipt(job_id: int, request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    """«קבלה למעבדה» to print: the ticket number, the customer, the device, what came with it, the date, a QR link to the ticket.
+    Never a contact's name / phone and never an internal note (§6.3)."""
+    from app.services.portal_address import browser_base
+    j = await db.get(SvcLabJob, job_id)
+    if j is None:
+        raise HTTPException(status_code=404, detail="העבודה לא נמצאה")
+    t = await db.get(SvcTicket, j.ticket_id)
+    a = await db.get(SvcAsset, j.asset_id) if j.asset_id else None
+    co = await db.get(Company, t.company_id) if t.company_id else None
+    company = co.name if co else t.cust_des
+    base = (await browser_base(db, request)).rstrip("/")
+    link = f"{base}/service-calls?t={t.docno}"
+    names = await _names(db)
+    return {"docno": t.docno, "company": company, "details": t.details, "received_at": _iso(j.received_at), "received_by": names.get(j.received_by),
+            "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
+            "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
+            "link": link, "qr": _qr_data_url(link)}

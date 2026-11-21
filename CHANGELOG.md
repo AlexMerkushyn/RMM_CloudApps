@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5a-2: «קבלה להדפסה» of the lab** (§6.3, no migration). A print-ready intake receipt from the ticket card and the lab board.
+  - **Content:** the ticket number, the customer, the device and what came with it, its condition, the problem, when and who received it, and a QR code that opens the ticket in the portal for the team.
+  - **Never** a contact's name / phone or an internal note: the server does not return them.
+  - **«הדפסה»** prints only the receipt (`GlobalStyles @media print`).
+  - **Backend.** `GET /service-calls/lab/{job_id}/receipt` (work read). The link is built from the portal's address (`portal_address.browser_base`), never from the browser; the QR PNG comes from the `qrcode` library already in use.
+  - **Frontend.** `components/ServiceCalls/SvcReceipt.tsx` (`ReceiptButton`).
+
 - **«קריאות שירות» — stage 5a-1: leftovers of the plan** (no migration).
   - **VIP factor of the automatic rules** (§5.3, `auto_rules.vip_factor_pct`, default 50 %, setting «מקדם VIP»). For a VIP ticket, «קריאה בלי מטפל זמן רב» and «קריאה בלי תנועה» fire at that share of the threshold. This applies to the rules journal, the bell and the dashboard tile (`rules.unassigned_cond`, `stale_query(…, vip_factor_pct)`, `settings.vip_threshold`).
   - **The lab's SLA without «ממתין לחלקים»** (§11, terms field `lab_stop_parts`, default on, checkbox «מעבדה: בלי ימי «ממתין לחלקים»»).

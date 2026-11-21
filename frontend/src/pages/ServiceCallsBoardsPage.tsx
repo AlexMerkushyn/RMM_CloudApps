@@ -10,6 +10,7 @@ import {
 import { Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
+import { ReceiptButton } from '../components/ServiceCalls/SvcReceipt';
 import type { SvcLab, SvcQuote, SvcVisit } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
@@ -150,6 +151,7 @@ const LabBoard: React.FC = () => {
                                 <Typography variant="caption" color={daysSince(j.received_at) > 7 ? 'error' : 'text.secondary'} display="block">
                                     {daysSince(j.received_at)} ימים במעבדה{j.part ? ` · חלק: ${j.part}${j.part_eta ? ` (צפי ${d(j.part_eta)})` : ''}` : ''}
                                 </Typography>
+                                <ReceiptButton jobId={j.id} />
                                 <LabSteps j={j} steps={data.steps} onDone={load} />
                             </Paper>
                         ))}
