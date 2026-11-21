@@ -61,6 +61,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
                                      SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
+from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
 
@@ -319,6 +320,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
                     "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
         "sla_card": await sla.card(db, t),
+        "calls": await svc_calls.card(db, t, me),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -1722,3 +1724,55 @@ async def history_cancel(request: Request, db: AsyncSession = Depends(get_db), u
     await db.commit()
     await _audit(request, user, "SERVICE_CALLS_HISTORY", {"action": "cancel"})
     return await sync_health(db, user)
+
+
+# ---------- calls of the PBX (stage 4a) — the portal's journal only, never the PBX ----------
+
+async def _call(db: AsyncSession, call_id: UUID, me: User):
+    try:
+        return await svc_calls.visible_call(db, call_id, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+
+
+@router.post("/tickets/{docno}/calls/{call_id}")
+async def call_link(docno: str, call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    c = await _call(db, call_id, me)
+    try:
+        await svc_calls.link(db, t, c, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.delete("/tickets/{docno}/calls/{call_id}")
+async def call_unlink(docno: str, call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    c = await _call(db, call_id, me)
+    try:
+        await svc_calls.unlink(db, t, c, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/calls/{call_id}/time")
+async def call_time(docno: str, call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    c = await _call(db, call_id, me)
+    try:
+        await svc_calls.to_time(db, t, c, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.get("/calls/{call_id}/tickets")
+async def call_tickets(call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """The card of a call in «טלפוניה»: the open tickets of its company / of its number — only for a call I may see there."""
+    c = await _call(db, call_id, me)
+    rows = await svc_calls.tickets_for_call(db, c)
+    linked = set((await db.execute(select(svc_calls.SvcCallLink.ticket_id).where(svc_calls.SvcCallLink.call_id == c.id))).scalars())
+    return {"tickets": [{"docno": t.docno, "details": t.details, "state_label": cfg.STATES.get(t.state, t.state), "vip": t.vip,
+                         "started_at": _iso(t.started_at), "contact_name": t.contact_name, "linked": t.id in linked} for t in rows]}

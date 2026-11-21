@@ -26,6 +26,7 @@ import { TaskList } from '../components/ServiceCalls/SvcTasks';
 import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
 import { ActionButton } from '../components/ServiceCalls/SvcKits';
 import { SlaChip, SlaPanel } from '../components/ServiceCalls/SvcSla';
+import { CallsBlock, CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -294,13 +295,14 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 <TicketActions t={t} onCard={onCard} reload={() => setTick(x => x + 1)} />
                 <RouteButtons t={t} onCard={onCard} />
                 <RoutePanels t={t} reload={() => { setTick(x => x + 1); onChanged(); }} />
+                <CallsBlock t={t} onCard={onCard} />
                 <OutboxList t={t} onCard={onCard} />
                 <Field label="לקוח" value={t.company || <>{t.cust_des} <Chip size="small" variant="outlined" label="לקוח לא מקושר" /></>} />
                 <Field label="מספר לקוח" value={<bdi dir="ltr">{t.custname}</bdi>} />
                 <Field label="איש קשר" value={t.employee && t.company_id
                     ? <><RouterLink to={`/portfolio/${t.company_id}/employees`}>{t.employee.name}</RouterLink>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
                     : t.contact_name} />
-                <Field label="טלפון" value={t.contact_phone && <bdi dir="ltr">{t.contact_phone}</bdi>} />
+                <Field label="טלפון" value={t.contact_phone && <><bdi dir="ltr">{t.contact_phone}</bdi>{' '}<a href={`tel:${t.contact_phone.replace(/[^\d+]/g, '')}`} data-testid="svc-tel">התקשרות</a></>} />
                 <Field label="נפתחה" value={dt(t.started_at)} />
                 <Field label="טכנאי ב-Priority" value={t.prio_technician && <>{t.prio_technician}{t.technician_user ? ` (${t.technician_user})` : ''}{!t.technician_assigned ? ' — לא שובץ' : ''}</>} />
                 <Field label="סטטוס עודכן" value={dt(t.prio_status_at)} />
@@ -461,6 +463,7 @@ const ServiceCallsPage: React.FC = () => {
                     onRowClick={(p, e) => { if (!(e.target as HTMLElement).closest('.MuiDataGrid-cellCheckbox')) setParams({ t: String(p.id) }); }}
                     localeText={heIL.components.MuiDataGrid.defaultProps.localeText} sx={{ border: 0, '& .MuiDataGrid-row': { cursor: 'pointer' } }} />
             </Paper>
+            <CallTicketsDialog callId={params.get('call')} canWrite={canWrite} onClose={() => setParams({})} />
             <Drawer anchor="left" open={!!open} onClose={() => setParams({})}>
                 {open && <TicketCard docno={open} onClose={() => setParams({})} onChanged={load} />}
             </Drawer>

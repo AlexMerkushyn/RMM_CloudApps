@@ -150,7 +150,8 @@ class SvcTimeEntry(Base):
     ended_at = Column(DateTime(timezone=True), nullable=True)
     kind = Column(String(16), nullable=False, default="remote", server_default="remote")   # settings.WORK_KINDS
     description = Column(Text, nullable=True)
-    source = Column(String(12), nullable=False, default="timer", server_default="timer")   # timer / manual
+    source = Column(String(12), nullable=False, default="timer", server_default="timer")   # timer / manual / call
+    call_id = Column(UUID(as_uuid=True), ForeignKey("pbx_calls.id", ondelete="SET NULL"), nullable=True, index=True)   # a linked call made into time (stage 4a)
     edited_by = Column(String(255), nullable=True)
     edit_reason = Column(Text, nullable=True)
     before = Column(JSONB, nullable=True)                     # the values before the last edit
@@ -274,6 +275,7 @@ class SvcTask(Base):
     required = Column(Boolean, nullable=False, default=False, server_default="false")
     done_at = Column(DateTime(timezone=True), nullable=True)
     done_by = Column(String(255), nullable=True)
+    call_id = Column(UUID(as_uuid=True), ForeignKey("pbx_calls.id", ondelete="SET NULL"), nullable=True, unique=True)   # «לחזור» for a missed call (stage 4a)
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -489,3 +491,15 @@ class SvcSlaMark(Base):
     explanation = Column(Text, nullable=True)
     explained_by = Column(String(255), nullable=True)
     explained_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class SvcCallLink(Base):
+    """A PBX call a person tied to a ticket (stage 4a) — shown in the card only to who may see that call in «טלפוניה»."""
+    __tablename__ = "svc_call_links"
+    __table_args__ = (UniqueConstraint("ticket_id", "call_id", name="uq_svc_call_link"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    call_id = Column(UUID(as_uuid=True), ForeignKey("pbx_calls.id", ondelete="CASCADE"), nullable=False, index=True)   # gone with the call (12 months)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

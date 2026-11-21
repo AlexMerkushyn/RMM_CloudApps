@@ -193,6 +193,8 @@ def env(app_client):
             await db.execute(delete(SvcPlan).where(SvcPlan.name.like("SVT%")))
             from app.models.service_calls import SvcAsset
             await db.execute(delete(SvcAsset).where(SvcAsset.serial.like("SVT-%")))
+            from app.models.pbx import PbxCall
+            await db.execute(delete(PbxCall).where(PbxCall.linkedid.like("svt-%")))
             uids = select(User.id).where(User.username.like(PREFIX + "%"))
             await db.execute(delete(SvcTechnician).where(SvcTechnician.user_id.in_(uids)))
             await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
@@ -233,7 +235,9 @@ def env(app_client):
                              "tv": {"service_calls.tv": "read"},
                              "contract": {"service_calls.agreements": "write", "service_calls.work": "read"},
                              "folio": {"portfolio.service_calls": "read"},
-                             "reporter": {"service_calls.reports": "read"}}.items():
+                             "reporter": {"service_calls.reports": "read"},
+                             "phone": {"service_calls.work": "write", "telephony.calls_own": "read"},
+                             "phone2": {"service_calls.work": "write", "telephony.calls_own": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -1669,3 +1673,103 @@ def test_history_import_and_health(env, monkeypatch):
     assert c.portal.call(_ticket, "SVT26000161")[0].version == before
     assert c.post("/api/service-calls/history/cancel", headers=h["admin"]).json()["history"]["state"] == "cancelled"
     assert c.post("/api/service-calls/history/cancel", headers=h["admin"]).status_code == 409
+
+
+def test_calls_in_tickets(env, monkeypatch):
+    from app.models.pbx import PbxCall
+    from app.models.service_calls import SvcTask, SvcTimeEntry
+    from app.routers import service_calls as router
+    from app.services.service_calls import calls as svc_calls
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "telephony": True}     # put back by the fixture
+            for n, ext in (("phone", "98761"), ("phone2", "98762")):
+                u = (await db.execute(select(User).where(User.username == f"{PREFIX}_{n}"))).scalars().first()
+                u.pbx_extension = ext
+            await db.commit()
+    c.portal.call(setup)
+    fake = FakeClient()
+    fake.put("SVT26000171", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), PHONENUM="052-111-2233")
+    fake.put("SVT26000172", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), PHONENUM="052-999-0000")
+    fake.put("SVT26000173", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), PHONENUM="0521112233")   # no company
+    c.portal.call(_run, "full", fake, now)
+
+    async def calls():
+        async with AsyncSessionLocal() as db:
+            ids = {}
+            for name, ext, ans, dur, num in (("talk", "98761", True, 300, "0521112233"), ("other", "98762", True, 120, "0521112233"),
+                                             ("missed", None, False, None, "+972-52-999-0000")):
+                start = now - timedelta(hours=1) if name != "missed" else now - timedelta(minutes=20)
+                pc = PbxCall(linkedid=f"svt-{name}", direction="in", state="ended", started_at=start,
+                             answered_at=start + timedelta(seconds=5) if ans else None, ended_at=start + timedelta(seconds=(dur or 30) + 5),
+                             duration_s=dur, external_number=num, number_key=svc_calls.pbx_calls.number_key(num), ext=ext,
+                             rang_exts=[ext] if ext else ["98761"], disposition="answered" if ans else "missed", source="sim")
+                db.add(pc)
+                await db.flush()
+                ids[name] = str(pc.id)
+            await db.commit()
+            return ids
+    ids = c.portal.call(calls)
+    # the card: only who may see calls in «טלפוניה», only his own calls (calls_own = his number)
+    assert c.get("/api/service-calls/tickets/SVT26000171", headers=h["worker"]).json()["calls"] is None
+    card = c.get("/api/service-calls/tickets/SVT26000171", headers=h["phone"]).json()
+    assert [x["id"] for x in card["calls"]["suggested"]] == [ids["talk"]]                     # «other» is on another number
+    # tie it; a call I may not see cannot be tied; the number alone never opens tickets (Т31)
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['other']}", headers=h["phone"]).status_code == 404
+    card = c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}", headers=h["phone"]).json()
+    assert card["calls"]["linked"][0]["id"] == ids["talk"] and card["calls"]["suggested"] == []
+    assert any(e["kind"] == "call_linked" for e in card["events"])
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}", headers=h["phone"]).status_code == 409
+    # time: only who talked, not on top of counted time, once
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone2"]).status_code == 404   # not his call
+
+    async def timer_over(on):
+        async with AsyncSessionLocal() as db:
+            u = (await db.execute(select(User).where(User.username == f"{PREFIX}_phone"))).scalars().first()
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000172"))).scalars().first()
+            if on:
+                db.add(SvcTimeEntry(ticket_id=t.id, user_id=u.id, started_at=now - timedelta(hours=2), ended_at=now - timedelta(minutes=30), kind="remote", source="manual"))
+            else:
+                await db.execute(delete(SvcTimeEntry).where(SvcTimeEntry.user_id == u.id))
+            await db.commit()
+    c.portal.call(timer_over, True)
+    r = c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone"])
+    assert r.status_code == 409 and "פעמיים" in r.json()["detail"]
+    c.portal.call(timer_over, False)
+    card = c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone"]).json()
+    entry = [e for e in card["time"] if e["kind"] == "phone"][0]
+    assert entry["minutes"] == 5 and card["calls"]["linked"][0]["timed"]
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone"]).status_code == 409
+    assert c.delete(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}", headers=h["phone"]).status_code == 409   # time from it
+    # the card of a call: the open tickets of its number, only for a call I may see
+    tl = c.get(f"/api/service-calls/calls/{ids['talk']}/tickets", headers=h["phone"]).json()["tickets"]
+    assert any(x["docno"] == "SVT26000171" and x["linked"] for x in tl) and any(x["docno"] == "SVT26000173" and not x["linked"] for x in tl)   # by its number
+    assert c.get(f"/api/service-calls/calls/{ids['talk']}/tickets", headers=h["phone2"]).status_code == 404
+    # a missed call of a ticket's contact → «לחזור» for the owner, once; done when called back
+    card = c.get("/api/service-calls/tickets/SVT26000172", headers=h["phone"]).json()
+    c.post("/api/service-calls/tickets/SVT26000172/take", headers=h["phone"], json={"version": card["version"]})
+
+    async def tick():
+        async with AsyncSessionLocal() as db:
+            only = list((await db.execute(select(SvcTicket.id).where(SvcTicket.docno.like("SVT%")))).scalars())
+            await svc_calls.missed_tasks(db, only=only)
+            return [(k.title, k.done_at is not None, str(k.assignee_id)) for k in (await db.execute(select(SvcTask).where(SvcTask.call_id.isnot(None), SvcTask.ticket_id.in_(only)))).scalars()]
+    tasks = c.portal.call(tick)
+    assert len(tasks) == 1 and tasks[0][0].startswith("לחזור ל") and not tasks[0][1] and tasks[0][2] == env.users["phone"]
+    assert c.portal.call(tick) == tasks                      # once per call
+
+    async def called_back():
+        async with AsyncSessionLocal() as db:
+            pc = (await db.execute(select(PbxCall).where(PbxCall.linkedid == "svt-missed"))).scalars().first()
+            pc.callback_at, pc.callback_by = datetime.now(timezone.utc), "svctest_phone"
+            await db.commit()
+    c.portal.call(called_back)
+    assert c.portal.call(tick)[0][1]                          # done by itself
+    card = c.get("/api/service-calls/tickets/SVT26000172", headers=h["phone"]).json()
+    assert any(e["kind"] == "call_missed_task" for e in card["events"])

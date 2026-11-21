@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 4a: calls of the company PBX in tickets** (migration `y5b7d9f1h3j5`: `svc_call_links`, `svc_time_entries.call_id`, `svc_tasks.call_id`). It reads only the portal's own journal `pbx_calls`: nothing is sent to the PBX and there is no click-to-call from a ticket.
+  - **Who sees what.** Who sees a call is exactly «טלפוניה»'s rule (`calls.visible_cond`): `telephony.calls_all`, or `telephony.calls_own` and the call is on my internal number. A caller's number alone never shows tickets (Т31).
+  - **«שיחות» in the card.**
+    - Tied calls, plus suggestions: calls of the contact's number (the ticket's phone, the employee's work / mobile phones) since a day before the ticket opened, offered for «קישור».
+    - «רישום כזמן» turns a tied answered call into a «טלפון» time entry. Only who talked can do it, once per call, and never over time already counted: overlapping timer / entries are refused (Т31).
+    - «ביטול קישור» works while no time was taken from the call.
+    - The phone field gets a plain `tel:` link «התקשרות».
+  - **From a call** (journal row «קריאות», incoming-call card «קריאות פתוחות» → `/service-calls?call=<id>`): the open tickets of the call's company and of tickets whose contact has that number, with «קישור».
+  - **Missed call → task.** A missed call (`pbx.calls.missed_cond`, not called back) from the contact of exactly one open ticket adds the task «לחזור ל…» for the ticket's owner, once per call. The task is done by itself when «חזרנו ללקוח» is marked in «טלפוניה». This runs in `service_calls_tick` while the telephony module is on.
+  - **Backend.**
+    - New module `services/service_calls/calls.py`.
+    - Endpoints: `POST/DELETE /tickets/{docno}/calls/{call_id}`, `POST /tickets/{docno}/calls/{call_id}/time`, `GET /calls/{call_id}/tickets`.
+    - New events: `call_linked`, `call_unlinked`, `time_call`, `call_missed_task`.
+  - **Tests.** `test_calls_in_tickets`, with mutation checks on the no-double-count rule, the visibility of calls and the number → tickets match. The fixture deletes its `svt-*` calls.
+
 - **«קריאות שירות» — stage 3d: «בריאות הסנכרון» and the history import** (migration `x4a6c8e0g2i4`: `svc_settings.history`, `svc_tickets.imported`).
   - **Settings tab «בריאות הסנכרון»** (`services/service_calls/health.py`, `GET /service-calls/health`, `service_calls.settings`). It is computed from our own state only, with no Priority call. Each check is green / blue / orange / red.
     - Checks: the connection, «מעקב מתאריך», automatic sync, the last read (its time and error, and whether it is late for the interval), the full list, open tickets not refreshed in three full lists, bodies never read, the write queue (pending / oldest / failed / conflicts, «כתיבה ל-Priority» off), API calls today against the limit, and the history import.

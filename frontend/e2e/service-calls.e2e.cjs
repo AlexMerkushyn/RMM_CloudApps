@@ -272,6 +272,15 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('reports: «נפתחו» opens its tickets', drillRows === Math.min(rep.totals.received, 500) || (rep.totals.received === 0 && drillRows === 0), `${drillRows} rows / ${rep.totals.received}`);
         await page.getByRole('button', { name: 'סגירה' }).click();
         await shot('reports');
+        // a call of the journal → its open tickets (stage 4a): only when the dev journal has a call I may see (read only — no «קישור»)
+        const tpCall = ((await api('/telephony/calls?scope=all&page_size=5')).json?.items || []).find(x => x.direction !== 'internal');
+        if (tpCall) {
+            await page.goto(`${BASE}/service-calls?call=${tpCall.id}`);
+            await page.getByTestId('svc-call-tickets').waitFor({ timeout: 20000 });
+            await page.waitForFunction(() => !document.querySelector('[data-testid="svc-call-tickets"] .MuiCircularProgress-root'), null, { timeout: 20000 });
+            check('a call → «קריאות פתוחות לשיחה»', (await page.getByTestId('svc-call-tickets').innerText()).length > 0);
+            await page.getByRole('button', { name: 'סגירה' }).click();
+        }
         // «תיק לקוח» → «קריאות שירות» / «הסכם שירות» (stage 3b): a company that has tickets
         const withCo = ((await api('/service-calls/tickets?page_size=50&active=true')).json.rows || []).find(r => r.company_id);
         if (withCo) {

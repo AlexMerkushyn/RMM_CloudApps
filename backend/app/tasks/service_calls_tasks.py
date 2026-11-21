@@ -99,7 +99,11 @@ async def _sla() -> str:
     async with AsyncSessionLocal() as db:
         if not module_enabled(await get_module_settings(db), "service_calls"):
             return "sla: module off"
-        return f"sla: {await sla.evaluate(db)}"
+        res = f"sla: {await sla.evaluate(db)}"
+        from app.services.service_calls import calls
+        if await calls.telephony_on(db):            # «לחזור» for missed calls of a ticket's contact (stage 4a) — the portal's journal only
+            res += f"; calls: {await calls.missed_tasks(db)}"
+        return res
 
 
 async def _history() -> str:
