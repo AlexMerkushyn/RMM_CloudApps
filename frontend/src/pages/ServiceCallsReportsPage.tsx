@@ -136,6 +136,8 @@ const DrillDialog: React.FC<{ drill: Drill | null; q: SvcReportQuery; onClose: (
             <DialogActions>
                 {drill && <Button startIcon={<DownloadIcon />} onClick={() => api.svcReportExport({ ...q, kind: 'tickets', metric: drill.metric, key: drill.key })
                     .catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }))}>ייצוא CSV</Button>}
+                {drill && <Button startIcon={<DownloadIcon />} onClick={() => api.svcReportExport({ ...q, kind: 'tickets', metric: drill.metric, key: drill.key, format: 'xlsx' })
+                    .catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }))}>Excel</Button>}
                 <Button onClick={onClose}>סגירה</Button>
             </DialogActions>
         </Dialog>
@@ -159,7 +161,7 @@ const ServiceCallsReportsPage: React.FC = () => {
         return () => { alive = false; };
     }, [q]);
     const open = (metric: string, title: string, key?: string) => setDrill({ metric, key, title });
-    const exportCsv = (kind: 'tickets' | 'time') => api.svcReportExport({ ...q, kind, metric: 'received' }).catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }));
+    const exportCsv = (kind: 'tickets' | 'time', format: 'csv' | 'xlsx' = 'csv') => api.svcReportExport({ ...q, kind, metric: 'received', format }).catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }));
     const pct = (met: number, late: number) => (met + late ? `${Math.round((met * 100) / (met + late))}%` : '—');
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-reports">
@@ -167,6 +169,8 @@ const ServiceCallsReportsPage: React.FC = () => {
                 <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>דוחות קריאות שירות</Typography>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets')} data-testid="svc-report-export">קריאות (CSV)</Button>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time')}>זמן עבודה (CSV)</Button>
+                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets', 'xlsx')} data-testid="svc-report-xlsx">קריאות (Excel)</Button>
+                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time', 'xlsx')}>זמן עבודה (Excel)</Button>
                 <Button component={RouterLink} to="/service-calls" size="small" variant="outlined">לתור הקריאות</Button>
             </Box>
             <Paper variant="outlined" sx={{ p: 1.5, mb: 2, borderRadius: 3, display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -194,9 +198,17 @@ const ServiceCallsReportsPage: React.FC = () => {
                     <Tile label="פתוחות עכשיו" value={d.totals.open_now} />
                     <Tile label="VIP שנפתחו" value={d.totals.vip_received} onClick={() => open('vip', 'VIP שנפתחו בתקופה')} />
                     <Tile label="נפתחו מחדש" value={d.totals.reopened} onClick={() => open('reopened', 'נפתחו מחדש ב-Priority')} />
+                    <Tile label="תקלה חוזרת במכשיר" value={d.totals.repeats} onClick={() => open('repeat', 'תקלה חוזרת במכשיר (30 יום)')} testid="svc-report-repeats" />
                 </Box>
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: 2 }}>
                     <Section title="נפתחו ונסגרו"><DayBars rows={d.by_day} /></Section>
+                    <Section title="ערוצים" testid="svc-report-channels">
+                        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                            {d.channels.length === 0 && <Typography variant="body2" color="text.secondary">אין קריאות בתקופה.</Typography>}
+                            {d.channels.map(c => <Chip key={c.key} label={`${c.label} · ${c.count}`} variant="outlined" onClick={() => open('channel', `נפתחו — ${c.label}`, c.key)} />)}
+                        </Box>
+                        <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>לפי הרישומים של הפורטל: בוט WhatsApp, Mail2Priority, העוזר הקולי, שיחה שקושרה לקריאה עד חצי שעה לפני הפתיחה, בוט אחר, אחרת Priority.</Typography>
+                    </Section>
                     <Section title="פתוחות עכשיו" testid="svc-report-backlog">
                         <Typography variant="body2" fontWeight={600}>לפי גיל</Typography>
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', my: 1 }}>

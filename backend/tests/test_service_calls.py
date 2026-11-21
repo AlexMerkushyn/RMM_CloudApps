@@ -199,6 +199,8 @@ def env(app_client):
             await db.execute(delete(SvcAsset).where(SvcAsset.serial.like("SVT-%")))
             from app.models.pbx import PbxCall
             await db.execute(delete(PbxCall).where(PbxCall.linkedid.like("svt-%")))
+            from app.models.mail2priority import Mail2PriorityEmail
+            await db.execute(delete(Mail2PriorityEmail).where(Mail2PriorityEmail.message_id.like("svt-%")))
             from app.models.screenconnect import ScGroupLink, ScMachine
             await db.execute(delete(ScMachine).where(ScMachine.session_id.like("svt-%")))
             await db.execute(delete(ScGroupLink).where(ScGroupLink.group_key.like("svtgroup%")))
@@ -1633,6 +1635,37 @@ def test_reports(env, monkeypatch):
     assert "SVT26000151" in body and "'=HYPERLINK" in body and "דנה" not in body
     t = c.get("/api/service-calls/reports/export", headers=h["reporter"], params={**p, "kind": "time"}).content.decode("utf-8-sig")
     assert "SVT26000151" in t and ",45," in t
+    # channels (5a-4): from the portal's own records — Mail2Priority's ticket, a call tied just before, another bot (ODATA)
+    fake.put("SVT26000154", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(days=20)), STATUSDATE=_t(now - timedelta(days=20)))
+    c.portal.call(_run, "full", fake, now)
+
+    async def channels():
+        from app.models.mail2priority import Mail2PriorityEmail
+        from app.models.pbx import PbxCall
+        from app.models.service_calls import SvcCallLink, SvcTicketAsset
+        async with AsyncSessionLocal() as db:
+            t = {x.docno: x for x in (await db.execute(select(SvcTicket).where(SvcTicket.docno.like("SVT2600015%")))).scalars()}
+            db.add(Mail2PriorityEmail(message_id="svt-msg-1", sender="x@example.com", subject="x", status="done", ticket_no="SVT26000151"))
+            pc = PbxCall(linkedid="svt-chan-1", direction="in", state="ended", started_at=t["SVT26000152"].started_at - timedelta(minutes=10), source="sim")
+            db.add(pc)
+            await db.flush()
+            db.add(SvcCallLink(ticket_id=t["SVT26000152"].id, call_id=pc.id))
+            # the same device: SVT26000154 (20 days ago) and SVT26000153 → a repeat within 30 days
+            for d in ("SVT26000154", "SVT26000153"):
+                db.add(SvcTicketAsset(ticket_id=t[d].id, source="portal", key="svt-dev-1", serial="SVT-REP-1", label={"name": "PC"}))
+            await db.commit()
+    c.portal.call(channels)
+    d = c.get("/api/service-calls/reports/summary", headers=h["reporter"], params=p).json()
+    ch = {x["key"]: x["count"] for x in d["channels"]}
+    assert ch == {"mail": 1, "phone": 1, "bots": 1} and d["totals"]["repeats"] == 1
+    assert drill("channel", "phone") == ["SVT26000152"] and drill("repeat") == ["SVT26000153"]
+    # Excel
+    r = c.get("/api/service-calls/reports/export", headers=h["reporter"], params={**p, "kind": "tickets", "metric": "received", "format": "xlsx"})
+    assert r.status_code == 200 and "spreadsheetml" in r.headers["content-type"]
+    import io
+    from openpyxl import load_workbook
+    ws = load_workbook(io.BytesIO(r.content)).active
+    assert ws.cell(1, 1).value == "מספר" and ws.sheet_view.rightToLeft and {ws.cell(i, 1).value for i in range(2, ws.max_row + 1)} >= {"SVT26000151"}
 
 
 def test_history_import_and_health(env, monkeypatch):

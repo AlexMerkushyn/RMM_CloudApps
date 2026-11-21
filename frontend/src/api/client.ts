@@ -1672,9 +1672,9 @@ export const api = {
     svcReport: (params: SvcReportQuery) => client.get<SvcReport>('/service-calls/reports/summary', { params }).then(r => r.data),
     svcReportTickets: (params: SvcReportQuery & { metric: string; key?: string }) =>
         client.get<{ metric: string; label: string; rows: SvcReportRow[]; limit: number; can_open: boolean }>('/service-calls/reports/tickets', { params }).then(r => r.data),
-    svcReportExport: async (params: SvcReportQuery & { kind: 'tickets' | 'time'; metric?: string; key?: string }) => {
+    svcReportExport: async (params: SvcReportQuery & { kind: 'tickets' | 'time'; metric?: string; key?: string; format?: 'csv' | 'xlsx' }) => {
         const r = await client.get('/service-calls/reports/export', { params, responseType: 'blob' });
-        const url = window.URL.createObjectURL(new Blob([r.data], { type: 'text/csv' }));
+        const url = window.URL.createObjectURL(new Blob([r.data], { type: params.format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv' }));
         const name = /filename=([^;]+)/.exec(String(r.headers['content-disposition'] || ''))?.[1]?.replace(/"/g, '').trim();
         const a = document.createElement('a');
         a.href = url;

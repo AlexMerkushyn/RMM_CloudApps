@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5a-4: reports — channels, repeated problems, Excel** (no migration).
+  - **«ערוצים».** Where each ticket opened in the period came from, using the portal's own records (`reports.channels_of`):
+    - WhatsApp, «מייל» and «עוזר קולי» — the WhatsApp bot, Mail2Priority and the voice assistant keep the ticket number they opened;
+    - «טלפון» — a call tied to the ticket that began up to 30 minutes before it opened;
+    - «בוט אחר» — SUSERLOGIN ODATA;
+    - else «Priority (משרד / תוכנה)».
+  - **«תקלה חוזרת במכשיר»** (Т40, `reports.repeats_of`). Tickets whose tied device had another ticket within the 30 days before.
+  - Both have a drill-down (metrics `channel` / `repeat`).
+  - **Excel.** `GET /reports/export?format=xlsx` (RTL sheet, cells through `safe_row`, audited with the format). Buttons «קריאות (Excel)» / «זמן עבודה (Excel)», and «Excel» in the drill-down.
+  - **Tests.** `test_reports` extended. Its fixture removes its `svt-%` Mail2Priority rows.
+
 - **«קריאות שירות» — stage 5a-3: followers and mentions (Т16)** (migration `b8e0g2i4k6m8`: `svc_followers`, `svc_mentions`). Inside the portal only.
   - **Mentions.** An internal note may mention colleagues («@ אזכור»).
     - «לידיעה» is done by «ראיתי».

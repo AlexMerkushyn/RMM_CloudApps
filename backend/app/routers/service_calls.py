@@ -1671,6 +1671,7 @@ async def report_tickets(metric: str = Query(..., max_length=20), key: Optional[
 
 @router.get("/reports/export")
 async def report_export(request: Request, kind: str = Query("tickets", pattern="^(tickets|time)$"), metric: str = Query("received", max_length=20),
+                        fmt: str = Query("csv", alias="format", pattern="^(csv|xlsx)$"),
                         key: Optional[str] = Query(None, max_length=64), date_from: Optional[date] = None, date_to: Optional[date] = None,
                         company_id: Optional[UUID] = None, owner_id: Optional[UUID] = None, vip: bool = False,
                         db: AsyncSession = Depends(get_db), me: User = Depends(reports_read)):
@@ -1691,20 +1692,37 @@ async def report_export(request: Request, kind: str = Query("tickets", pattern="
     else:
         data = await _drill(db, me, f, metric, key)
         headers = ["מספר", "לקוח", "נושא", "מצב", "VIP", "אצל", "דחיפות", "נפתחה", "תגובה ראשונה", "נסגרה", "SLA", "איש קשר"]
-        fmt = lambda v: il(datetime.fromisoformat(v)) if v else ""      # noqa: E731
+        ts = lambda v: il(datetime.fromisoformat(v)) if v else ""       # noqa: E731
         rows = [[r["docno"], r["company"] or "", r["details"] or "", r["state_label"], "כן" if r["vip"] else "", r["owner"] or "", r["level"] or "",
-                 fmt(r["started_at"]), fmt(r["first_response_at"]), fmt(r["closed_at"]),
+                 ts(r["started_at"]), ts(r["first_response_at"]), ts(r["closed_at"]),
                  ("חריגה" if (r["sla"] or {}).get("breached") else f"{r['sla']['pct']}%" if r["sla"] and r["sla"].get("pct") is not None else ""),
                  r["contact_name"] or ""] for r in data]
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_EXPORT", module="service_calls.reports", status=200,
+                          ip_address=client_ip(request), details={"kind": kind, "metric": metric if kind == "tickets" else None, "rows": len(rows),
+                                                                  "format": fmt, "from": f.date_from.isoformat(), "to": f.date_to.isoformat()})
+    name = f"service-calls-{kind}-{f.date_from.isoformat()}-{f.date_to.isoformat()}"
+    if fmt == "xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Tickets" if kind == "tickets" else "Time"
+        ws.sheet_view.rightToLeft = True
+        ws.append(safe_row(headers))
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for r in rows:
+            ws.append(safe_row(r))
+        ws.freeze_panes = "A2"
+        buf = io.BytesIO()
+        wb.save(buf)
+        return Response(content=buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f"attachment; filename={name}.xlsx"})
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(safe_row(headers))
     w.writerows(safe_rows(rows))
-    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_EXPORT", module="service_calls.reports", status=200,
-                          ip_address=client_ip(request), details={"kind": kind, "metric": metric if kind == "tickets" else None, "rows": len(rows),
-                                                                  "from": f.date_from.isoformat(), "to": f.date_to.isoformat()})
-    name = f"service-calls-{kind}-{f.date_from.isoformat()}-{f.date_to.isoformat()}.csv"
-    return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename={name}"})
+    return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename={name}.csv"})
 
 
 # ---------- «בריאות הסנכרון» and the history import (stage 3d) ----------

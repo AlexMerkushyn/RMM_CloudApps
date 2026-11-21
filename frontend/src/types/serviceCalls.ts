@@ -205,7 +205,8 @@ export interface SvcReportQuery { date_from?: string; date_to?: string; company_
 export interface SvcStat { count: number; median: number | null; p90: number | null }
 export interface SvcReport {
     filters: SvcReportQuery;
-    totals: { received: number; closed: number; cancelled: number; open_now: number; reopened: number; vip_received: number };
+    totals: { received: number; closed: number; cancelled: number; open_now: number; reopened: number; vip_received: number; repeats: number };
+    channels: { key: string; label: string; count: number }[];
     by_day: { day: string; received: number; closed: number }[];
     backlog: { ages: { key: string; label: string; count: number }[]; states: { key: string; label: string; count: number }[] };
     response: SvcStat; resolve: SvcStat;
