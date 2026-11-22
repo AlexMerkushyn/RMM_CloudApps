@@ -603,6 +603,21 @@ def test_take_move_and_push(env, monkeypatch):
     # «הקריאות שלי»
     mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True, "q": "SVT"}).json()
     assert [r["docno"] for r in mine["rows"]] == ["SVT26000032"]
+    # owner 2026-11-22: every column sorts on the server (the list is paged); an unknown key keeps the old order
+    def order(**p):
+        return [r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "active": True, **p}).json()["rows"]]
+    up, down = order(sort="docno", dir="asc"), order(sort="docno", dir="desc")
+    assert len(up) >= 3 and up == sorted(up) and down == sorted(up, reverse=True)
+    rank = ["unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab", "closed", "final", "cancelled"]
+    rows = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "sort": "state", "dir": "asc"}).json()["rows"]
+    assert [rank.index(r["state"]) for r in rows] == sorted(rank.index(r["state"]) for r in rows)
+    rows = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "sort": "owner", "dir": "asc"}).json()["rows"]
+    owners = [r["owner"] for r in rows]
+    assert owners == sorted([o for o in owners if o], key=str.lower) + [None] * owners.count(None)      # nobody — last
+    for key in ("flags", "details", "contact_name", "sla", "started_at"):
+        assert c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT", "sort": key, "dir": "asc"}).status_code == 200
+    assert order(sort="nope") == order()
+    assert c.get("/api/service-calls/tickets", headers=h["worker"], params={"sort": "docno", "dir": "sideways"}).status_code == 422
 
 
 
@@ -999,6 +1014,19 @@ def test_duty_assign_and_dashboard(env, monkeypatch):
         assert card["owner"] == f"{PREFIX}_other" and card["state"] == "assigned"
         assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע"}      # the technician waits for «תחילת טיפול» (Priority's rule)
         assert card["events"][0]["text"] == "שובצה ע״י המנהל"
+        # owner 2026-11-22: the note is an internal note of the ticket (it was only in the timeline's small print) …
+        note = next(m for m in card["messages"] if m["kind"] == "internal")
+        assert note["text"] == f"שיבוץ ל-{PREFIX}_other: דחוף" and note["mine"] is True
+        assert c.get("/api/service-calls/tickets/SVT26000081", headers=h["other"]).json()["messages"][0]["mine"] is False
+        # … and the receiver gets the pop-up (and the bell) — not the manager who assigned
+        pop = c.get("/api/service-calls/assigned/mine", headers=h["other"]).json()["items"]
+        assert [(x["docno"], x["note"], x["by"]) for x in pop] == [("SVT26000081", "דחוף", f"{PREFIX}_worker")]
+        assert c.get("/api/service-calls/assigned/mine", headers=h["worker"]).json()["items"] == []
+        bell_other = c.get("/api/notifications", headers=h["other"]).json()["items"]
+        assert any(i["title"] == "שובצה אליך קריאה: SVT26000081" and "הערה: דחוף" in i["text"] for i in bell_other)
+        # «הקריאות שלי»: the tabs count only my tickets
+        mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True}).json()
+        assert mine["by_state"].get("assigned", 0) >= 1 and "unassigned" not in mine["by_state"], mine["by_state"]
         # «שיבוץ וניהול» sets another day's manager; the self switch off stops self-claims
         assert c.put("/api/service-calls/duty", headers=h["lead"], json={"user_id": env.users["other"], "day": tomorrow.isoformat()}).status_code == 200
         c.put("/api/service-calls/settings", headers=h["admin"], json={"duty_self": False})

@@ -12,10 +12,10 @@ from typing import Optional
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.service_calls import SvcDuty, SvcEvent, SvcLabJob, SvcOutbox, SvcQuote, SvcSettings, SvcTicket, SvcTimeEntry, SvcVisit
+from app.models.service_calls import SvcDuty, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcSettings, SvcTicket, SvcTimeEntry, SvcVisit
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls.actions import ActionError, _enqueue, login_of
+from app.services.service_calls.actions import ActionError, _enqueue, display_name, login_of
 from app.services.service_calls.routes import today_il
 
 OPEN_STATES = ("unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab")
@@ -90,10 +90,39 @@ async def assign(db: AsyncSession, t: SvcTicket, actor: User, version: int, to: 
         await timer.stop(db, before_owner, commit=False, only_ticket=t.id, note="הקריאה הועברה ע״י המנהל")
     status = rules["write_status"].get("assigned") if new_state == "assigned" and t.prio_status != rules["write_status"].get("assigned") else None
     out = await _enqueue(db, t, actor, status, await login_of(db, to.id))
-    db.add(SvcEvent(ticket_id=t.id, kind="assigned", source="portal", user_id=actor.id, at=datetime.now(timezone.utc),
-                    data={"before": before_owner.username if before_owner else None, "after": to.username, **({"note": note.strip()[:300]} if note.strip() else {})}))
+    now = datetime.now(timezone.utc)
+    note = (note or "").strip()[:300]
+    db.add(SvcEvent(ticket_id=t.id, kind="assigned", source="portal", user_id=actor.id, at=now,
+                    data={"before": before_owner.username if before_owner else None, "after": to.username, "to_id": str(to.id),
+                          **({"note": note} if note else {})}))
+    if note:     # owner 2026-11-22: the note was only in the timeline's small print — it is an internal note of the ticket too
+        db.add(SvcMessage(ticket_id=t.id, kind="internal", source="internal", author=display_name(actor), user_id=actor.id, at=now,
+                          text=f"שיבוץ ל-{display_name(to)}: {note}"))
     await db.commit()
     return out
+
+
+ASSIGNED_POPUP_HOURS = 12
+
+
+async def assigned_to(db: AsyncSession, user: User, now: Optional[datetime] = None, hours: int = ASSIGNED_POPUP_HOURS) -> list[dict]:
+    """Owner 2026-11-22: who got a ticket gets a pop-up. The manager's «שיבוץ ל…» of the last `hours` to this user by someone else
+    (events before `to_id` was kept are matched by the username) that is still his — the browser shows each id once."""
+    now = now or datetime.now(timezone.utc)
+    rows = (await db.execute(
+        select(SvcEvent, SvcTicket).join(SvcTicket, SvcTicket.id == SvcEvent.ticket_id)
+        .where(SvcEvent.kind == "assigned", SvcEvent.at >= now - timedelta(hours=hours),
+               or_(SvcEvent.user_id.is_(None), SvcEvent.user_id != user.id),
+               or_(SvcEvent.data["to_id"].astext == str(user.id), SvcEvent.data["after"].astext == user.username),
+               SvcTicket.owner_id == user.id)
+        .order_by(SvcEvent.at.desc()).limit(10))).all()
+    if not rows:
+        return []
+    from app.models.company import Company
+    names = {u.id: display_name(u) for u in (await db.execute(select(User).where(User.id.in_({e.user_id for e, _ in rows if e.user_id})))).scalars()}
+    companies = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_({t.company_id for _, t in rows if t.company_id})))).scalars()}
+    return [{"id": e.id, "docno": t.docno, "details": t.details, "company": companies.get(t.company_id) or t.cust_des, "vip": t.vip,
+             "by": names.get(e.user_id), "note": (e.data or {}).get("note"), "at": e.at.isoformat()} for e, t in rows]
 
 
 async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:

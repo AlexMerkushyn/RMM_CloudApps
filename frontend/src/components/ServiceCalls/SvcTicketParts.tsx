@@ -31,6 +31,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [more, setMore] = useState(false);
     const [form, setForm] = useState<'' | 'waiting' | 'closed' | 'transfer' | 'assign'>('');
     const [people, setPeople] = useState<{ id: string; name: string; username: string }[]>([]);
+    const [here, setHere] = useState<Record<string, string>>({});       // «שיבוץ ל…» shows who is at work and where (owner 2026-11-22)
     const [to, setTo] = useState('');
     const [note, setNote] = useState('');
     const [reason, setReason] = useState('customer');
@@ -79,6 +80,8 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                 {t.can_assign && !closedState && <Button variant="outlined" disabled={busy} data-testid="svc-assign" onClick={async () => {
                     setForm('assign');
                     if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
+                    api.svcPresence().then(r => setHere(Object.fromEntries(r.team.filter(p => p.on_shift)
+                        .map(p => [p.user_id, [p.status_label, p.place_label].filter(Boolean).join(' · ')])))).catch(() => undefined);
                 }}>שיבוץ ל…</Button>}
                 {t.mine && t.moves.map(m => {
                     const solid = m === 'in_progress' || (m === 'closed' && t.state === 'in_progress');
@@ -114,10 +117,18 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
             </Collapse>
             {form === 'assign' && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
-                    <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}>
-                        {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
+                    <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}
+                        SelectProps={{ renderValue: v => people.find(p => p.id === v)?.name || '' }}>
+                        {[...people].sort((a, b) => Number(!here[a.id]) - Number(!here[b.id])).map(p => (
+                            <MenuItem key={p.id} value={p.id}>
+                                <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+                                    <span>{p.name}</span>
+                                    <Typography component="span" sx={{ fontSize: 12, color: here[p.id] ? 'success.dark' : 'text.disabled' }}>{here[p.id] || 'לא בעבודה עכשיו'}</Typography>
+                                </Box>
+                            </MenuItem>
+                        ))}
                     </TextField>
-                    <TextField size="small" label="הערה" value={note} onChange={e => setNote(e.target.value)} sx={{ flex: 1, minWidth: 140 }} />
+                    <TextField size="small" label="הערה (תישמר כהערה פנימית ותוצג למשובץ)" value={note} onChange={e => setNote(e.target.value)} sx={{ flex: 1, minWidth: 220 }} inputProps={{ maxLength: 300 }} />
                     <Button size="small" variant="contained" disabled={busy || !to} onClick={() => run(() => api.svcAssign(t.docno, t.version, to, note), 'שובץ')}>שיבוץ</Button>
                     <Button size="small" onClick={() => setForm('')}>ביטול</Button>
                 </Box>
@@ -222,7 +233,8 @@ const SOURCE: Record<string, string> = { bots: 'מייל / WhatsApp / עוזר �
 
 /**
  * The messages. `chat` (owner 2026-11-22, the «Service Calls v2» design): a conversation — oldest first, the customer's
- * bubbles on the right (the start), ours on the left (the end), at most 86% wide. Otherwise (internal notes) full width, newest first.
+ * bubbles on the right (the start), ours on the left (the end), at most 86% wide. The internal notes are a conversation too (owner
+ * 2026-11-22: «like with the customer») — mine on the left, the colleagues' on the right. Without `chat`: full width, newest first.
  */
 export const MessageList: React.FC<{ items: SvcMessage[]; empty: string; chat?: boolean }> = ({ items, empty, chat }) => {
     const list = chat ? [...items].reverse() : items;           // the API sends newest first
@@ -232,7 +244,7 @@ export const MessageList: React.FC<{ items: SvcMessage[]; empty: string; chat?: 
             {list.map(m => {
                 const st = MSG_STYLE[m.kind] || MSG_STYLE.unknown;
                 return (
-                    <Box key={m.id} sx={{ display: 'flex', justifyContent: chat && m.kind === 'reply' ? 'flex-end' : 'flex-start' }}>
+                    <Box key={m.id} sx={{ display: 'flex', justifyContent: chat && (m.kind === 'reply' || (m.kind === 'internal' && m.mine)) ? 'flex-end' : 'flex-start' }}>
                         <Box sx={{ maxWidth: chat ? '86%' : '100%', width: chat ? 'auto' : '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 0.75,
                             px: 1.75, py: 1.25, borderRadius: '10px', bgcolor: st.bg, border: 1, borderColor: st.border }} data-testid={`svc-msg-${m.kind}`}>
                             {/* one line: the author, «לקוח · מקור» (cut with «…» when narrow), the send state, the time at the far end */}

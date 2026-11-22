@@ -77,6 +77,30 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const chips = await page.getByTestId('svc-states').innerText();
         check('state tabs with counts', /הכול\s*\d+/.test(chips) && /ממתינה להקצאה\s*\d+/.test(chips), chips.replace(/\n/g, ' ').slice(0, 120));
         check('module tabs (redesign 2026-11-22)', await page.getByTestId('svc-nav').getByRole('tab').count() >= 4);
+        // owner 2026-11-22: «בעבודה עכשיו» — who is at work and where, for everyone (read-only popover)
+        await page.getByTestId('svc-team-now').click();
+        await page.getByTestId('svc-team-now-list').waitFor();
+        check('«בעבודה עכשיו» lists the team', /בעבודה עכשיו/.test(await page.getByTestId('svc-team-now-list').innerText()));
+        await page.keyboard.press('Escape');
+        // owner 2026-11-22: every column sorts on the server — «מספר» ascending, then descending
+        const sortReq = (dir) => page.waitForResponse(r => r.url().includes('/service-calls/tickets?') && r.url().includes('sort=docno') && r.url().includes(`dir=${dir}`), { timeout: 15000 });
+        const header = page.locator('.MuiDataGrid-columnHeader[data-field="docno"]');
+        let [up] = await Promise.all([sortReq('asc'), header.click()]);
+        const upRows = (await up.json()).rows.map(r => r.docno);
+        let [down] = await Promise.all([sortReq('desc'), header.click()]);
+        const downRows = (await down.json()).rows.map(r => r.docno);
+        check('sorting by «מספר» asks the server, both ways', upRows.length > 1 && upRows.join() === [...upRows].sort().join() && downRows.join() === [...downRows].sort().reverse().join(),
+            `${upRows.slice(0, 3)} / ${downRows.slice(0, 3)}`);
+        await Promise.all([page.waitForResponse(r => r.url().includes('/service-calls/tickets?') && !r.url().includes('sort='), { timeout: 15000 }), header.click()]);
+        // owner 2026-11-22: «הקריאות שלי» from «ממתינה להקצאה» moves to «משויכת» (mine are never unassigned), and back
+        await page.getByTestId('svc-states').getByRole('tab', { name: /^ממתינה להקצאה/ }).click();
+        await page.getByTestId('svc-mine').click();
+        await page.waitForFunction(() => /^משויכת/.test(document.querySelector('[data-testid="svc-states"] [aria-selected="true"]')?.textContent || ''), null, { timeout: 10000 })
+            .then(() => check('«הקריאות שלי» moves to «משויכת»', true), () => check('«הקריאות שלי» moves to «משויכת»', false));
+        await page.getByTestId('svc-mine').click();
+        await page.waitForFunction(() => /^ממתינה להקצאה/.test(document.querySelector('[data-testid="svc-states"] [aria-selected="true"]')?.textContent || ''), null, { timeout: 10000 })
+            .then(() => check('turning it off goes back to «ממתינה להקצאה»', true), () => check('turning it off goes back to «ממתינה להקצאה»', false));
+        await page.getByTestId('svc-state-all').click();
         const list = (await api('/service-calls/tickets?page_size=5')).json;
         check('the queue has tickets', list && list.total > 0, String(list && list.total));
         const docno = list.rows[0].docno;
@@ -121,6 +145,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: /^פנימי/ }).click();
         await page.getByTestId('svc-internal').getByText('קבצים פנימיים').waitFor();
         check('«עבודה פנימית»: «קבצים פנימיים» (stage 5b-1, read-only look)', true);
+        // owner 2026-11-22: the internal notes are a conversation like the customer's — the count line, the note box under the list
+        const internalText = await page.getByTestId('svc-internal').innerText();
+        const noteBox = page.getByTestId('svc-note-composer');
+        const countBox = await page.getByTestId('svc-internal-count').boundingBox();
+        check('«פנימי» looks like the conversation (title, count, box under it)', /הערות פנימיות/.test(internalText) && !!countBox
+            && (await noteBox.count() === 0 || (await noteBox.boundingBox()).y > countBox.y), internalText.slice(0, 80).replace(/\n/g, ' '));
         await page.getByRole('tab', { name: 'ציר זמן' }).click();
         if (await page.getByTestId('svc-more-actions').count()) await page.getByTestId('svc-more-actions').click();   // «מאמר למאגר» is under «⋯ עוד»
         if (await page.getByTestId('svc-kms').count()) {          // «מאמר למאגר» (stage 4c): the draft opens; never saved here

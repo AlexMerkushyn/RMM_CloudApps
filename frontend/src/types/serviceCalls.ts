@@ -55,7 +55,7 @@ export interface SvcTicketRow {
     vip: boolean; synced_at: string | null; owner_id: string | null; version: number; replied: boolean;
     sla: SvcSlaBrief | null; tags: string[]; due_at: string | null;
 }
-export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; send_state: string | null; send_error: string | null }
+export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
 export interface SvcTicketList {
     total: number; page: number; page_size: number; rows: SvcTicketRow[]; by_state: Record<string, number>;
@@ -138,7 +138,7 @@ export interface SvcMyDay {
     transfers: { id: number; docno: string; details: string | null; company: string | null; from: string | null; reason: string }[];
 }
 export interface SvcMyTimer { running: boolean; docno?: string | null; details?: string | null; started_at?: string; id?: number }
-export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; tag?: string; page?: number; page_size?: number }
+export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; tag?: string; sort?: string; dir?: 'asc' | 'desc'; page?: number; page_size?: number }
 /** a hand-over with acceptance (stage 2e) */
 export interface SvcTransferRow {
     id: number; from: string | null; to: string | null; reason: string; checked: string | null; next_step: string | null; customer_due: string | null;
@@ -277,3 +277,5 @@ export interface SvcIncident {
     can_manage?: boolean; result?: { added: string[]; skipped: { docno: string; why: string }[] };
 }
 export interface SvcIncidentPlan { dry_run: boolean; send: number; skipped: { docno: string; why: string }[]; preview?: { docno: string; text: string }[] }
+/** the pop-up «שובצה אליך קריאה» (owner 2026-11-22) — the manager's assignments to me of the last hours */
+export interface SvcAssigned { id: number; docno: string; details: string | null; company: string | null; vip: boolean; by: string | null; note: string | null; at: string }
