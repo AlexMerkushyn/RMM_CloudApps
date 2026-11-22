@@ -2658,3 +2658,29 @@ def test_bulk_state_change(env, monkeypatch):
     # closed ones are skipped next time
     again = c.post("/api/service-calls/bulk", headers=h["bulker"], json=close).json()
     assert again["ok"] == 0 and all(r["text"] == "סגורה" for r in again["rows"])
+
+
+def test_priority_audit_script_read_only_and_marks():
+    """docs/service_calls/PROMPT_PROD_PRIORITY_AUDIT.md: the production audit script only reads (GET, no write method) and
+    marks the statuses the portal does not map or writes without having seen them."""
+    import importlib.util
+    import pathlib
+    path = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "priority_audit.py"
+    src = path.read_text(encoding="utf-8")
+    assert not re.search(r'_request\(\s*"(POST|PATCH|PUT|DELETE)"', src) and ".add(" not in src and "commit(" not in src
+    spec = importlib.util.spec_from_file_location("priority_audit", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rules = cfg.normalize_rules(None)
+    p = {"version": "x", "connection": {"host": "h", "company_path": "/c/", "mock": False, "configured": True},
+         "svc": {"exists": True, "writes_enabled": False, "auto_sync": True, "monitor_from": None, "daily_call_limit": None,
+                 "last_sync": {}, "saved_status_map": {}},
+         "rules": rules, "status_map": cfg.normalize_status_map(None), "statuses_all": {"שיבוץ טכנאי": 5, "סטטוס חדש": 2},
+         "statuses_90": {}, "technicians": {"מעבדה": 3}, "mapped_logins": [], "outbox_30": {}, "outbox_fail": [],
+         "wa_limit": {"priority_source": "m2p", "enabled": True, "statuses": ["שיבוץ טכנאי"]}}
+    md = mod._md(p, [], {"fields": [("DOCUMENTS_Q", "ok", "")], "statuses": {"since": "2026-08-24", "counts": {"הקפאה": 1}, "complete": True},
+                         "budget_used": 3})
+    assert "| סטטוס חדש | 2 / 0 | — | ⚠ НЕ СОПОСТАВЛЕН |" in md
+    assert "write_status[closed] (נסגרה) | נסגרה | ⚠ нет" in md and "write_status[waiting] (ממתינה) | הקפאה | да" in md
+    b = mod.Budget(2)
+    assert b.take() and b.take() and not b.take() and b.used == 2

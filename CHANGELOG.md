@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.44.0] - 2026-11-22
+
+- **Priority — a read-only audit for production** (owner 2026-11-22: status names may differ between companies).
+  - `backend/scripts/priority_audit.py`: the portal's DB / Redis (the connection mode, «קריאות שירות» settings and status map, the statuses and technicians copied, failed writes, the WhatsApp limit, API calls per day) and, only on LIVE, at most `--budget` (12) counted GETs: every field the portal selects, the statuses of 90 days. It never writes; the report has no customer / contact data, password or API user. It marks unmapped statuses and statuses the portal would write without having seen them.
+  - The task for the production agent: `docs/service_calls/PROMPT_PROD_PRIORITY_AUDIT.md` (run once as the app user, then a report with proposals and the owner's manual workflow checks). Tried on the test company: 6 GETs, every field present.
+  - Case `test_priority_audit_script_read_only_and_marks`.
+- **Tests:** the telephony fixture now clears the AMI fields while it runs (and puts them back) — the dev server has a real AMI connection, so `test_ami_settings_secret_never_returned_key_and_conditions` failed on the environment, not the code.
 - **«קריאות שירות» — mass «שינוי מצב» with its own permission** (owner 2026-11-22).
   - Mark tickets in the queue → «שינוי מצב» → «נסגרה» (with «איך נסגרו») or «ממתינה» (reason and until when). «מה יקרה» shows each ticket first; «ביצוע» changes each one as from its own card and writes the status to Priority (while «כתיבה ל-Priority» is on).
   - New permission `service_calls.bulk_state` «שינוי מצב לכמה קריאות» (none / write; not part of «שיבוץ וניהול», not given to the manager of the day). It allows others' tickets and closing tickets nobody took; «ממתינה» only for a ticket someone works on. The owner and the Priority technician stay; the required-task, lab and version checks stay. It does not allow changing someone else's ticket from its card.
@@ -213,6 +220,14 @@ All notable changes to this project will be documented in this file.
     - `routers/telephony_dial.originate` is now the one function that asks the PBX to dial; the journal's `dial` uses it too.
     - New endpoints `GET/POST /service-calls/tickets/{docno}/dial`.
   - **Tests.** `test_dial_from_ticket` (a fake PBX).
+
+- **Migrations (5, up to `f2i4k6m8o0q2`):** `b8e0g2i4k6m8` (followers / mentions), `c9f1h3j5l7n9` (labels / «מועד יעד»), `d0g2i4k6m8o0` (`svc_files`), `e1h3j5l7n9p1` (`svc_settings.options`), `f2i4k6m8o0q2` (notices / surveys).
+- **After the deploy:**
+  - check `alembic current` = `f2i4k6m8o0q2`, the services' start times and the version in the footer;
+  - give «שינוי מצב לכמה קריאות» (`service_calls.bulk_state`) only to the groups that need it;
+  - add `backend/data/service_calls_files/` to the server's backup (the portal's backup is the DB only);
+  - before «כתיבה ל-Priority» on production: the audit `docs/service_calls/PROMPT_PROD_PRIORITY_AUDIT.md`, then fix the status map from its report; check the WhatsApp «סטטוסים שנספרים» there;
+  - the release mail goes out by itself once.
 
 ## [2.43.0] - 2026-11-21
 

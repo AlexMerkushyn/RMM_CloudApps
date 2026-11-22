@@ -53,6 +53,8 @@ def ctx(app_client):
         async with AsyncSessionLocal() as db:
             row = await db.get(PbxSettings, 1)
             saved = None if row is None else {c.name: getattr(row, c.name) for c in PbxSettings.__table__.columns}
+            if row is not None:     # the dev server may have a real AMI connection: start clean, put back in teardown
+                row.ami_enabled, row.ami_secret_enc, row.ami_private_key_enc = False, None, None
             tokens, users = {}, {}
             for n, perms, ext in (("own", {"telephony.calls_own": "read", "portfolio.home": "read"}, "203"), ("own2", {"telephony.calls_own": "read"}, "204"),
                                   ("all", {"telephony.calls_all": "write", "portfolio.home": "read"}, None), ("allro", {"telephony.calls_all": "read"}, None),
