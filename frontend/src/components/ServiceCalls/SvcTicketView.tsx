@@ -21,7 +21,7 @@ import { DialButton } from './SvcCalls';
 import { KmsButton } from './SvcKnowledge';
 import { IncidentBanner } from './SvcIncidents';
 import { MentionList, NoteComposer } from './SvcTeam';
-import { FileList, UploadButton } from './SvcFiles';
+import { FileList, PrioFileList, UploadButton } from './SvcFiles';
 import { INTERNAL_ACCEPT } from './svcFileTypes';
 import { Composer, MessageList, OutboxList, TicketActions } from './SvcTicketParts';
 import { DraftButton } from './SvcAssist';
@@ -122,6 +122,7 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                         <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-chat-count">{chat.length === 1 ? 'הודעה אחת' : `${chat.length} הודעות`}</Typography>
                     </Box>
                     <MessageList chat items={chat} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
+                    <PrioFileList docno={t.docno} files={t.prio_files || []} />
                     <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', mt: 1.25 }}>
                         {t.full_text && <Button size="small" variant="text" onClick={() => setFull(!full)} sx={{ fontSize: 13, px: 0.5, minWidth: 0 }} data-testid="svc-full-toggle">
                             {full ? 'הסתרת הטקסט המלא' : 'הצגת הטקסט המלא מ-Priority'}</Button>}

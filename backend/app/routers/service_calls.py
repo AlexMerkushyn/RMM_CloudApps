@@ -66,6 +66,7 @@ from app.services.service_calls import assets as svc_assets
 from app.services.service_calls import incidents
 from app.services.service_calls import labels as svc_labels
 from app.services.service_calls import files as svc_files
+from app.services.service_calls import prio_files
 from app.services.service_calls import assist as svc_assist
 from app.services.service_calls import notices as svc_notices
 from app.services.service_calls import calls as svc_calls
@@ -333,6 +334,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "sla_card": await sla.card(db, t),
         "calls": await svc_calls.card(db, t, me),
         "files": await _files_of(db, me, ticket_id=t.id, kinds=("internal",)),
+        "prio_files": await prio_files.of(db, t.id),
         "ai_on": (await svc_assist.options(db))["enabled"],
         "notify": await svc_notices.card(db, t, me),
         "devices": await svc_assets.card(db, t, me),
@@ -2306,6 +2308,47 @@ async def _file_for(db: AsyncSession, file_id: int, user: User, write: bool):
         if write and f.uploaded_by != user.id and not await manager.is_manager(db, user):
             raise HTTPException(status_code=403, detail="רק מי שהעלה את הקובץ או המנהל התורן")
     return f
+
+
+# ---------- the attachments of a ticket in Priority (owner 2026-11-22): the list comes with the body; a file is read when opened ----------
+
+def _queue_files() -> None:
+    try:
+        from app.tasks.service_calls_tasks import service_calls_fetch_files
+        service_calls_fetch_files.delay()
+    except Exception:   # noqa: BLE001 — no broker: the next tick fetches it
+        pass
+
+
+async def _prio_file(db: AsyncSession, file_id: int, docno: Optional[str] = None):
+    from app.models.service_calls import SvcPrioFile
+    f = await db.get(SvcPrioFile, file_id)
+    t = await db.get(SvcTicket, f.ticket_id) if f is not None else None
+    if f is None or t is None or f.gone_at is not None or (docno is not None and t.docno != docno):
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    return f, t
+
+
+@router.post("/tickets/{docno}/prio-files/{file_id}/fetch")
+async def prio_file_fetch(docno: str, file_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """Open a Priority attachment: ready → download it; otherwise the worker reads it from Priority (one counted call) — ask again."""
+    f, _ = await _prio_file(db, file_id, docno)
+    if await prio_files.request(db, f):
+        _queue_files()
+    return {**prio_files.row(f), "ready": prio_files.ready(f)}
+
+
+@router.get("/prio-files/{file_id}")
+async def prio_file_download(file_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from urllib.parse import quote as _q
+    from fastapi.responses import FileResponse
+    f, _ = await _prio_file(db, file_id)
+    if not prio_files.ready(f):
+        raise HTTPException(status_code=409, detail="הקובץ עוד לא הורד מ-Priority")
+    name = svc_files.clean_name(f.name)
+    return FileResponse(svc_files.STORE / f.stored, media_type=f.mime or "application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename=file.{svc_files.ext_of(name) or 'bin'}; filename*=UTF-8''{_q(name)}",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
 @router.get("/files/{file_id}")

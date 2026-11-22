@@ -141,6 +141,31 @@ class SvcBodySnapshot(Base):
     read_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class SvcPrioFile(Base):
+    """An attachment of a ticket IN PRIORITY (EXTFILES_SUBFORM: a customer's e-mail attachment brought by Mail2Priority, a file the office
+    attached). Owner 2026-11-22: shown in «התכתבות». The list comes with the body read (the same call, `sync.FILE_SELECT` — never the
+    content); the bytes are read only when a person opens the file — one counted GET in Celery (op `svc_file`), then kept here like the
+    portal's own files (`files.STORE`, 0600, served only through the API with «service_calls.work» read). Nothing is ever written to Priority."""
+    __tablename__ = "svc_prio_files"
+    __table_args__ = (UniqueConstraint("ticket_id", "num", name="uq_svc_prio_file"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    num = Column(Integer, nullable=False)                    # EXTFILENUM
+    name = Column(String(255), nullable=False)               # EXTFILEDES
+    suffix = Column(String(20), nullable=True)
+    size = Column(BigInteger, nullable=True)                 # FILESIZE (Priority's number)
+    prio_at = Column(DateTime(timezone=True), nullable=True)  # UDATE
+    gone_at = Column(DateTime(timezone=True), nullable=True)  # no longer in Priority's list (kept, hidden)
+    state = Column(String(12), nullable=True)                # None (not read) / pending / ready / failed / unavailable
+    error = Column(String(300), nullable=True)
+    requested_at = Column(DateTime(timezone=True), nullable=True)
+    stored = Column(String(64), nullable=True, unique=True)
+    mime = Column(String(100), nullable=True)
+    sha256 = Column(String(64), nullable=True)
+    fetched_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class SvcTimeEntry(Base):
     """Time a technician worked on a ticket (CONCEPT.md §10): a timer segment or a manual entry. ended_at NULL = the
     running timer — at most one per technician (a partial unique index). Stays in the portal (owner 2026-11-20)."""

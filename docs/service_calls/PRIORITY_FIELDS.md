@@ -44,7 +44,7 @@
 | `ZONECODE`/`ZONEDES` | регион | не берём | владелец: регионов нет |
 | цены (`QPRICE`, `TOTPRICE`…) | | не берём | счета — в Priority |
 
-Подформы: `DOCTEXT_Q_2_SUBFORM` (тело, видит клиент — чтение и `APPEND`), `EXTFILES_SUBFORM` (файлы), `DOCQ_CHANGES_LOG_SUBFORM`
+Подформы: `DOCTEXT_Q_2_SUBFORM` (тело, видит клиент — чтение и `APPEND`), `EXTFILES_SUBFORM` (файлы; проверено 2026-11-22: поля `EXTFILENUM`, `EXTFILEDES`, `SUFFIX`, `FILESIZE`, `UDATE`, `USERLOGIN`, `EXTFILENAME` = весь файл как `data:`-URI. Вложенный `$select` внутри `$expand` работает, файл по номеру — `…/EXTFILES_SUBFORM(<EXTFILENUM>)`. Портал только читает), `DOCQ_CHANGES_LOG_SUBFORM`
 (журнал полей — для ленты «שונה ב-Priority»), `DOCUMENTS_Q_A_SUBFORM` (последнее изменение планирования), `INTERNALDIALOGTEXT_SUBFORM`
 и `DOCTEXT_Q_SUBFORM` (не используются), `DOCTODOLIST_SUBFORM` (задачи Priority — не используем, задачи в портале).
 
