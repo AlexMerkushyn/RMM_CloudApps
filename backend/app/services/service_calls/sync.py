@@ -10,7 +10,8 @@ Priority has no «modified» date on DOCUMENTS_Q, so:
 Every call is counted (`priority_sync.port.count`, ops `svc_list` / `svc_get`). With a daily limit set and reached, only a
 full list once in a while runs (the card says so). Each change becomes an svc_events row («priority» source).
 After the list, the BODY (DOCTEXT_Q_2_SUBFORM) of up to BODY_MAX tickets is read in batches by number (op `svc_text`):
-tickets people work on or have open now («hot»), tickets never read, then those not read for `body_minutes`. New entries
+tickets open in a browser now («hot», every run), tickets people work on (once per WORK_BODY_MINUTES — every run cost
+~1 paid call a minute on production, owner 2026-11-22), tickets never read, then those not read for `body_minutes`. New entries
 become svc_messages (services/service_calls/body.py); our own replies are recognized by their header line.
 """
 from __future__ import annotations
@@ -53,6 +54,7 @@ BODY_BATCH = 40
 BODY_MAX = 80
 HOT_KEY = "svc:hot"            # Redis sorted set: docno → until (epoch) — cards open in a browser
 WORK_STATES = ("assigned", "in_progress", "waiting")
+WORK_BODY_MINUTES = 5          # the body of a ticket someone works on (not open in a browser) is read again after this
 
 
 class Reader:
@@ -372,15 +374,19 @@ async def _people(db: AsyncSession) -> set[str]:
     return {n.strip() for n in names}
 
 
-async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minutes: int, hot: Optional[set] = None) -> dict:
-    hot = hot_now() if hot is None else hot
+def body_due(tickets: Iterable[Any], hot: set, now: datetime, body_minutes: int) -> list:
+    """Which active tickets get their body read in this run, most urgent first (at most BODY_MAX)."""
     old = now - timedelta(minutes=body_minutes)
-    tickets = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True)))).scalars().all()
+    work_old = now - timedelta(minutes=WORK_BODY_MINUTES)
+    never = datetime.min.replace(tzinfo=timezone.utc)
 
-    def rank(t: SvcTicket):
-        is_hot = t.docno in hot or (t.owner_id is not None and t.state in WORK_STATES)
-        if is_hot:
-            return (0, (t.body_read_at or datetime.min.replace(tzinfo=timezone.utc)).timestamp())
+    def rank(t: Any):
+        if t.docno in hot:              # its card is open in a browser: every run
+            return (0, (t.body_read_at or never).timestamp())
+        if t.owner_id is not None and t.state in WORK_STATES:
+            if t.body_read_at is None or t.body_read_at < work_old:
+                return (0, (t.body_read_at or never).timestamp())
+            return None
         if t.body_read_at is None:      # never read: the newest first (a first sync can bring hundreds of old tickets)
             return (1, -(t.started_at or now).timestamp())
         if t.body_read_at < old:
@@ -388,7 +394,13 @@ async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minu
         return None
     ranked = [(r, t) for t in tickets if (r := rank(t)) is not None]
     ranked.sort(key=lambda x: x[0])
-    due_tickets = [t for _, t in ranked[:BODY_MAX]]
+    return [t for _, t in ranked[:BODY_MAX]]
+
+
+async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minutes: int, hot: Optional[set] = None) -> dict:
+    hot = hot_now() if hot is None else hot
+    tickets = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True)))).scalars().all()
+    due_tickets = body_due(tickets, hot, now, body_minutes)
     if not due_tickets:
         return {"read": 0, "new": 0}
     texts = reader.bodies(t.docno for t in due_tickets)

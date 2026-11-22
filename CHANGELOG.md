@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — меньше платных вызовов Priority** (проверка production 2026-11-22: ~2 вызова в минуту в рабочие часы). Тексты тикетов, которые у кого-то в работе, перечитываются раз в 5 минут (`sync.WORK_BODY_MINUTES`, `sync.body_due`), а не в каждом проходе. Карточка, открытая в браузере, по-прежнему читается каждый проход. Вызовов `svc_text` станет примерно в 5 раз меньше. Кейс `test_body_due_owned_tickets_not_every_run` (проверен мутацией). Статьи `service-calls/overview` и `service-calls/settings`.
 - **Docs:** результаты проверки Priority production от 2026-11-22 в `docs/service_calls/PRIORITY_FIELDS.md` §7 (статусы, лишние значения тестовой компании, расход вызовов, открытые вопросы о процессе работы) и в PROJECT_STATE §5.6.
 
 ## [2.44.0] - 2026-11-22

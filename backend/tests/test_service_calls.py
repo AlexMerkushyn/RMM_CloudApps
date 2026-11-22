@@ -619,6 +619,25 @@ def test_body_parsing():
     assert bd.plain("<p>a &amp; b&nbsp;c</p><script>alert(1)</script>") == "a & b c"
 
 
+def test_body_due_owned_tickets_not_every_run():
+    """Priority is paid per call: an owned ticket's body every WORK_BODY_MINUTES, a card open in a browser every run."""
+    from types import SimpleNamespace as T
+    now = datetime.now(timezone.utc)
+    fresh = now - timedelta(minutes=1)
+    stale = now - timedelta(minutes=sync.WORK_BODY_MINUTES + 1)
+    rows = [T(docno="OWN_FRESH", owner_id=1, state="in_progress", body_read_at=fresh, started_at=now),
+            T(docno="OWN_STALE", owner_id=1, state="waiting", body_read_at=stale, started_at=now),
+            T(docno="OWN_NEVER", owner_id=1, state="assigned", body_read_at=None, started_at=now),
+            T(docno="OPEN_FRESH", owner_id=None, state="unassigned", body_read_at=fresh, started_at=now),
+            T(docno="IDLE_RECENT", owner_id=None, state="unassigned", body_read_at=stale, started_at=now),
+            T(docno="IDLE_OLD", owner_id=None, state="unassigned", body_read_at=now - timedelta(minutes=61), started_at=now),
+            T(docno="CLOSED_OWN", owner_id=1, state="closed", body_read_at=stale, started_at=now)]
+    got = [t.docno for t in sync.body_due(rows, {"OPEN_FRESH"}, now, 60)]
+    assert set(got) == {"OWN_STALE", "OWN_NEVER", "OPEN_FRESH", "IDLE_OLD"}
+    assert got[-1] == "IDLE_OLD"                      # the hot / owned ones first
+    assert sync.body_due(rows[:1], set(), now, 60) == []
+
+
 def test_body_reply_and_notes(env, monkeypatch):
     from app.routers import service_calls as router
     monkeypatch.setattr(router, "_queue_push", lambda: None)
