@@ -60,7 +60,7 @@ export const NoteComposer: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
     };
     return (
-        <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2 }} data-testid="svc-note-composer">
+        <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: '10px', borderColor: '#FFD54F', bgcolor: '#FFFDF5' }} data-testid="svc-note-composer">
             <TextField fullWidth multiline minRows={2} size="small" label="הערה פנימית (לא נשלחת ללקוח)" value={text} onChange={e => setText(e.target.value)} inputProps={{ 'data-testid': 'svc-note-text', maxLength: 8000 }} />
             {ms.map((m, i) => (
                 <Box key={m.user_id} sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1, flexWrap: 'wrap' }}>
@@ -73,7 +73,7 @@ export const NoteComposer: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                 </Box>
             ))}
             <Box sx={{ display: 'flex', gap: 1, mt: 1, alignItems: 'center' }}>
-                <Button size="small" variant="contained" disabled={busy || !text.trim() || ms.some(m => m.kind === 'answer' && !m.due)} onClick={send} data-testid="svc-note-send">הוספת הערה</Button>
+                <Button size="small" variant="contained" color="warning" disabled={busy || !text.trim() || ms.some(m => m.kind === 'answer' && !m.due)} onClick={send} data-testid="svc-note-send">הוספת הערה</Button>
                 {!picking ? <Button size="small" onClick={() => setPicking(true)} data-testid="svc-mention-add">@ אזכור</Button>
                     : <TextField select size="small" label="את מי להזכיר" value="" sx={{ minWidth: 160 }} onChange={e => {
                         const p = people.find(x => x.id === e.target.value); setPicking(false);

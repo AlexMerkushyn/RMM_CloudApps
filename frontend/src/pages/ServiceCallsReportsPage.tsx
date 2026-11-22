@@ -15,6 +15,7 @@ import { api } from '../api/client';
 import { apiErrorText } from '../utils/passwords';
 import type { SvcReport, SvcReportQuery, SvcReportRow } from '../types/serviceCalls';
 import { SlaChip } from '../components/ServiceCalls/SvcSla';
+import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 
 const ilDate = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(d);
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
@@ -165,13 +166,12 @@ const ServiceCallsReportsPage: React.FC = () => {
     const pct = (met: number, late: number) => (met + late ? `${Math.round((met * 100) / (met + late))}%` : '—');
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-reports">
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
-                <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>דוחות קריאות שירות</Typography>
+            <SvcModuleNav />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets')} data-testid="svc-report-export">קריאות (CSV)</Button>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time')}>זמן עבודה (CSV)</Button>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets', 'xlsx')} data-testid="svc-report-xlsx">קריאות (Excel)</Button>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time', 'xlsx')}>זמן עבודה (Excel)</Button>
-                <Button component={RouterLink} to="/service-calls" size="small" variant="outlined">לתור הקריאות</Button>
             </Box>
             <Paper variant="outlined" sx={{ p: 1.5, mb: 2, borderRadius: 3, display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
                 <TextField size="small" type="date" label="מתאריך" value={from} onChange={e => e.target.value && setFrom(e.target.value)} InputLabelProps={{ shrink: true }} inputProps={{ 'data-testid': 'svc-report-from' }} />

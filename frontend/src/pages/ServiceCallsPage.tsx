@@ -6,92 +6,40 @@
  * the work on a ticket is done on its page (pages/ServiceCallPage.tsx, /service-calls/ticket/:docno).
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link as RouterLink, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton, InputAdornment, Paper, TextField, ToggleButton, ToggleButtonGroup,
-    Tooltip, Typography,
+    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, InputAdornment, Link, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
+    ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
-import { Close as CloseIcon, OpenInFull as OpenIcon, Search as SearchIcon, Star as StarIcon, StarBorder as StarBorderIcon } from '@mui/icons-material';
+import { Add as AddIcon, Search as SearchIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
-import type { SvcTicketCard, SvcTicketList, SvcTicketRow } from '../types/serviceCalls';
+import type { SvcTicketList, SvcTicketRow } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
-import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
 import { SlaChip } from '../components/ServiceCalls/SvcSla';
 import { CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
-import { Field, MessageList } from '../components/ServiceCalls/SvcTicketParts';
-import { STATE_COLOR, STATE_ORDER, ago, dt } from '../components/ServiceCalls/svcTicketUtil';
+import { TicketPeek } from '../components/ServiceCalls/SvcTicketPeek';
+import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
+import { StateChip } from '../components/ServiceCalls/SvcStateChip';
+import { STATE_ORDER, dt } from '../components/ServiceCalls/svcTicketUtil';
+import { STATE_DOT, SVC, cardSx } from '../components/ServiceCalls/svcStyle';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
 
-const DONE_STATES = ['closed', 'final', 'cancelled'];
+const day = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: '2-digit' }) : '—');
+const time = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
 
-/** The side summary of a ticket (owner 2026-11-21): the main details and «פתיחת דף הקריאה» — the work is done on the ticket page. */
-const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChanged: () => void }> = ({ docno, onClose, onChanged }) => {
-    const { enqueueSnackbar } = useSnackbar();
-    const [t, setT] = useState<SvcTicketCard | null>(null);
-    const [err, setErr] = useState('');
-    const [busy, setBusy] = useState(false);
-    useEffect(() => {
-        let alive = true;
-        api.svcTicket(docno).then(r => { if (alive) { setT(r); setErr(''); } })
-            .catch(e => { if (alive) setErr(apiErrorText(e, 'לא ניתן לטעון את הקריאה')); });
-        return () => { alive = false; };
-    }, [docno]);
-    const take = async () => {
-        if (!t) return;
-        setBusy(true);
-        try { setT(await api.svcTake(t.docno, t.version)); onChanged(); enqueueSnackbar('הקריאה אצלך', { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); }
-        finally { setBusy(false); }
-    };
-    const openTasks = t ? t.tasks.filter(k => !k.done_at) : [];
-    return (
-        <Box sx={{ width: { xs: '100vw', sm: 440 }, p: 2 }} data-testid="svc-peek">
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}><bdi dir="ltr">{docno}</bdi></Typography>
-                <IconButton aria-label="סגירה" onClick={onClose}><CloseIcon /></IconButton>
-            </Box>
-            <Button component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(docno)}`} variant="contained" fullWidth startIcon={<OpenIcon />}
-                sx={{ mb: 1.5 }} data-testid="svc-open-page">פתיחת דף הקריאה</Button>
-            {err ? <Alert severity="error">{err}</Alert> : !t || t.docno !== docno ? <Box textAlign="center" py={4}><CircularProgress /></Box> : <>
-                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
-                    <Chip size="small" color={STATE_COLOR[t.state] || 'default'} label={t.state_label} />
-                    <Chip size="small" variant="outlined" label={`Priority: ${t.prio_status || '—'}`} />
-                    {t.vip && <Chip size="small" color="warning" icon={<StarIcon />} label="VIP" />}
-                    {!t.prio_active && <Chip size="small" label="לא פעילה ב-Priority" />}
-                    <SlaChip sla={t.sla} />
-                </Box>
-                <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 1 }}>{t.details || '—'}</Typography>
-                {(t.tags.length > 0 || t.due_at) && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mb: 1 }}>
-                    {t.tags.map(x => <Chip key={x} size="small" variant="outlined" color="secondary" label={x} />)}
-                    {t.due_at && <Chip size="small" variant="outlined" label={`מועד יעד: ${dt(t.due_at)}`} />}
-                </Box>}
-                {t.state === 'waiting' && t.wait_reason_label && <Alert severity="info" sx={{ mb: 1, py: 0 }}>ממתינה: {t.wait_reason_label} · עד {dt(t.follow_up_at)}</Alert>}
-                {t.transfer && <Alert severity="info" sx={{ mb: 1, py: 0 }}>הועברה ל{t.transfer.to} — ממתינה לקבלה</Alert>}
-                <Field label="לקוח" value={t.company || <>{t.cust_des} <Chip size="small" variant="outlined" label="לקוח לא מקושר" /></>} />
-                <Field label="איש קשר" value={t.contact_name} />
-                <Field label="טלפון" value={t.contact_phone && <><bdi dir="ltr">{t.contact_phone}</bdi>{' '}<a href={`tel:${t.contact_phone.replace(/[^\d+]/g, '')}`} data-testid="svc-tel">התקשרות</a></>} />
-                <Field label="נפתחה" value={dt(t.started_at)} />
-                <Field label="אצל" value={t.owner} />
-                <Field label="טכנאי ב-Priority" value={t.prio_technician && <>{t.prio_technician}{!t.technician_assigned ? ' — לא שובץ' : ''}</>} />
-                {openTasks.length > 0 && <Field label="משימות פתוחות" value={openTasks.slice(0, 3).map(k => k.title).join(' · ') + (openTasks.length > 3 ? ` (+${openTasks.length - 3})` : '')} />}
-                {t.can_work && !t.owner && !t.mine && !DONE_STATES.includes(t.state) && t.prio_active && (
-                    <Button variant="outlined" size="small" disabled={busy} onClick={take} sx={{ mt: 1 }} data-testid="svc-take">קח אליי</Button>
-                )}
-                <Divider sx={{ my: 1.5 }} />
-                <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>הודעות אחרונות</Typography>
-                <MessageList items={t.messages.filter(m => m.kind !== 'internal').slice(0, 3)} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority.'} />
-            </>}
-        </Box>
-    );
-};
+/** A quick filter chip of the queue (outlined when off, filled when on). */
+const FilterChip: React.FC<{ label: string; on: boolean; onClick: () => void; color?: 'primary' | 'error'; testid?: string }> = ({ label, on, onClick, color = 'primary', testid }) => (
+    <Chip label={label} onClick={onClick} color={on ? color : 'default'} variant={on ? 'filled' : 'outlined'} data-testid={testid}
+        sx={{ height: 32, borderRadius: '8px', fontWeight: on ? 600 : 400, ...(on ? {} : { borderColor: '#CFD8DC' }) }} />
+);
 
 const ServiceCallsPage: React.FC = () => {
     const { user } = useAuth();
@@ -113,8 +61,7 @@ const ServiceCallsPage: React.FC = () => {
     const open = params.get('t');
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
-    const canAgreements = checkPermission(user, 'service_calls.agreements', 'read');
-    const canReports = checkPermission(user, 'service_calls.reports', 'read');
+    const [more, setMore] = useState<HTMLElement | null>(null);
     const [selection, setSelection] = useState<GridRowSelectionModel>(NO_SELECTION);
     const [isManager, setIsManager] = useState(false);
     useEffect(() => {
@@ -141,80 +88,134 @@ const ServiceCallsPage: React.FC = () => {
     useEffect(() => { load(); }, [load]);
     useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
 
-    const columns = useMemo<GridColDef<SvcTicketRow>[]>(() => [
-        { field: 'vip', headerName: '', width: 44, sortable: false, renderCell: p => (p.row.vip ? <Tooltip title="VIP"><StarIcon color="warning" fontSize="small" /></Tooltip> : null) },
-        { field: 'docno', headerName: 'מספר', width: 140, sortable: false, renderCell: p => <>{p.row.replied && <Tooltip title="הלקוח השיב"><Box component="span" sx={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main', mr: 0.75 }} aria-label="הלקוח השיב" /></Tooltip>}<bdi dir="ltr">{p.row.docno}</bdi></> },
-        { field: 'company', headerName: 'לקוח', flex: 1, minWidth: 160, sortable: false, valueGetter: (_v, r) => r.company || r.cust_des || r.custname },
-        { field: 'details', headerName: 'נושא', flex: 1, minWidth: 160, sortable: false },
-        { field: 'contact_name', headerName: 'איש קשר', width: 140, sortable: false },
-        { field: 'state', headerName: 'מצב', width: 140, sortable: false, renderCell: p => <Chip size="small" color={STATE_COLOR[p.row.state] || 'default'} label={p.row.state_label} /> },
-        { field: 'prio_status', headerName: 'סטטוס ב-Priority', width: 140, sortable: false },
-        { field: 'owner', headerName: 'אצל', width: 110, sortable: false },
-        { field: 'prio_technician', headerName: 'טכנאי', width: 130, sortable: false, valueGetter: (_v, r) => (r.technician_assigned ? r.technician_user || r.prio_technician : 'לא שובץ') },
-        { field: 'sla', headerName: 'SLA', width: 90, sortable: false, renderCell: p => <SlaChip sla={p.row.sla} /> },
-        { field: 'tags', headerName: 'תוויות', width: 170, sortable: false, renderCell: p => (
-            <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', height: '100%', overflow: 'hidden' }}>
-                {p.row.tags.map(x => <Chip key={x} size="small" variant="outlined" color="secondary" label={x} onClick={e => { e.stopPropagation(); setTag(x); }} />)}
-            </Box>) },
-        { field: 'due_at', headerName: 'מועד יעד', width: 130, sortable: false, valueGetter: (_v, r) => (r.due_at ? dt(r.due_at) : '') },
-        { field: 'started_at', headerName: 'נפתחה', width: 140, sortable: false, valueGetter: (_v, r) => dt(r.started_at) },
-    ], []);
+    const take = useCallback(async (r: SvcTicketRow) => {
+        try { await api.svcTake(r.docno, r.version); enqueueSnackbar(`הקריאה ${r.docno} אצלך`, { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); load(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); }
+    }, [enqueueSnackbar, load]);
 
+    const columns = useMemo<GridColDef<SvcTicketRow>[]>(() => [
+        { field: 'flags', headerName: '', width: 26, minWidth: 26, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.5, height: '100%' }}>
+                {p.row.vip && <Tooltip title="VIP"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} aria-label="VIP" /></Tooltip>}
+                {p.row.replied && <Tooltip title="הלקוח השיב"><Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main' }} aria-label="הלקוח השיב" /></Tooltip>}
+            </Box>) },
+        { field: 'docno', headerName: 'מספר', width: 118, sortable: false, renderCell: p => (
+            <Typography component="span" sx={{ fontFamily: SVC.mono, fontSize: 12.5, color: 'primary.dark' }}><bdi dir="ltr">{p.row.docno}</bdi></Typography>) },
+        { field: 'details', headerName: 'לקוח · נושא', flex: 2, minWidth: 260, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', height: '100%', minWidth: 0, lineHeight: 1.35 }}>
+                <Typography noWrap sx={{ fontSize: 14, fontWeight: 500 }}>{p.row.details || '—'}</Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+                    <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', flexShrink: 1 }}>{p.row.company || p.row.cust_des || p.row.custname}</Typography>
+                    {p.row.tags.map(x => <Chip key={x} size="small" variant="outlined" color="secondary" label={x} sx={{ height: 18, fontSize: 11 }}
+                        onClick={e => { e.stopPropagation(); setTag(x); }} />)}
+                </Box>
+            </Box>) },
+        { field: 'contact_name', headerName: 'איש קשר', flex: 0.8, minWidth: 120, sortable: false, renderCell: p => <Typography noWrap sx={{ fontSize: 13, color: 'text.secondary', lineHeight: '56px' }}>{p.row.contact_name}</Typography> },
+        { field: 'state', headerName: 'מצב', width: 150, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-start', gap: 0.25, height: '100%' }}>
+                <StateChip state={p.row.state} label={p.row.state_label} />
+                <Typography noWrap sx={{ fontSize: 11.5, color: SVC.hint, maxWidth: '100%' }}>Priority: {p.row.prio_status || '—'}</Typography>
+            </Box>) },
+        { field: 'owner', headerName: 'מטפל', width: 150, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: '100%', minWidth: 0 }}>
+                {p.row.owner ? <>
+                    <Box sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: SVC.sky, color: 'primary.dark', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{p.row.owner.trim().charAt(0)}</Box>
+                    <Typography noWrap sx={{ fontSize: 13 }}>{p.row.owner}</Typography>
+                </> : canWrite && p.row.prio_active && !['closed', 'final', 'cancelled'].includes(p.row.state)
+                    ? <Button size="small" variant="outlined" onClick={e => { e.stopPropagation(); take(p.row); }} data-testid="svc-row-take"
+                        sx={{ borderStyle: 'dashed', borderRadius: '12px', height: 26, minWidth: 0, px: 1.25, fontSize: 12.5, '&:hover': { borderStyle: 'dashed', bgcolor: SVC.sky } }}>קח אליי</Button>
+                    : <Typography sx={{ fontSize: 13, color: SVC.hint }}>—</Typography>}
+            </Box>) },
+        { field: 'sla', headerName: 'SLA', width: 120, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 0.25, height: '100%' }}>
+                <SlaChip sla={p.row.sla} />
+                {p.row.due_at && <Tooltip title="מועד יעד"><Typography sx={{ fontSize: 11.5, color: SVC.hint }}>יעד {dt(p.row.due_at)}</Typography></Tooltip>}
+            </Box>) },
+        { field: 'started_at', headerName: 'נפתחה', width: 96, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', height: '100%', lineHeight: 1.3 }}>
+                <Typography sx={{ fontSize: 13 }}>{day(p.row.started_at)}</Typography>
+                <Typography sx={{ fontSize: 11.5, color: SVC.hint }}>{time(p.row.started_at)}</Typography>
+            </Box>) },
+    ], [canWrite, take]);
+
+    const total = data ? Object.values(data.by_state).reduce((a, b) => a + b, 0) : 0;
     const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state) : [];
+    const hidden = Number(vip) + Number(noTech) + Number(sla === 'risk');
+    const anyFilter = !!(q || state || sla || vip || noTech || mine || replied || tag || !active);
+    const clear = () => { setQ(''); setQuery(''); setState(''); setSla(''); setVip(false); setNoTech(false); setMine(false); setReplied(false); setTag(''); setActive(true); };
+    const NoRows = () => (
+        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 0.5 }}>
+            <Typography color="text.secondary">אין קריאות שמתאימות לסינון.</Typography>
+            {anyFilter && <Link component="button" onClick={clear}>ניקוי המסננים</Link>}
+        </Box>
+    );
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-page">
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
-                <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>קריאות שירות</Typography>
-                {data && <Chip size="small" color={data.sync_ok === false ? 'error' : 'default'} variant="outlined"
-                    label={data.sync_ok === false ? 'הסנכרון האחרון נכשל' : `עודכן מ-Priority ${ago(data.synced_at)}`} data-testid="svc-freshness" />}
-                <Button component={RouterLink} to="/service-calls/my-day" variant="outlined" size="small" data-testid="svc-myday-link">היום שלי</Button>
-                <Button component={RouterLink} to="/service-calls/dashboard" variant="outlined" size="small" data-testid="svc-dashboard-link">לוח המנהל</Button>
-                <Button component={RouterLink} to="/service-calls/boards" variant="outlined" size="small" data-testid="svc-boards-link">יציאות, מעבדה והצעות</Button>
-                {canAgreements && <Button component={RouterLink} to="/service-calls/agreements" variant="outlined" size="small" data-testid="svc-agreements-link">הסכמי שירות</Button>}
-                {canReports && <Button component={RouterLink} to="/service-calls/reports" variant="outlined" size="small" data-testid="svc-reports-link">דוחות</Button>}
-                {canSettings && <ModuleSettingsLink module="service_calls" />}
-            </Box>
+            <SvcModuleNav sync={data ? { synced_at: data.synced_at, sync_ok: data.sync_ok } : null} />
             {data && !data.monitor_from && (
                 <Alert severity="warning" sx={{ mb: 2 }}>עוד לא נקבע «מעקב מתאריך» — הקריאות לא נקראות מ-Priority. {canSettings ? 'קובעים אותו בהגדרות המודול.' : 'פנו למנהל המערכת.'}</Alert>
             )}
-            <Paper variant="outlined" sx={{ borderRadius: 3, p: 1.5, mb: 2 }}>
-                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <TextField size="small" placeholder="חיפוש: מספר, לקוח, נושא, איש קשר, טלפון" value={q} onChange={e => setQ(e.target.value)} sx={{ flex: 1, minWidth: 220 }}
+            <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden' }}>
+                <Tabs value={state} onChange={(_, v) => setState(v)} variant="scrollable" allowScrollButtonsMobile data-testid="svc-states"
+                    sx={{ minHeight: 44, px: 1, borderBottom: 1, borderColor: SVC.border, '& .MuiTab-root': { minHeight: 44, px: 1.5, fontSize: 13.5, color: 'text.secondary' }, '& .Mui-selected': { color: 'primary.dark', fontWeight: 600 } }}>
+                    <Tab value="" label={<Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>הכול<Typography component="span" sx={{ fontSize: 12, color: SVC.hint }}>{data ? total : ''}</Typography></Box>} />
+                    {data && states.map(s => (
+                        <Tab key={s} value={s} label={<Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
+                            <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: STATE_DOT[s] || '#B0BEC5' }} />
+                            {data.states[s] || s}
+                            <Typography component="span" sx={{ fontSize: 12, color: SVC.hint }}>{data.by_state[s] || 0}</Typography>
+                        </Box>} />
+                    ))}
+                </Tabs>
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', p: 1.5 }}>
+                    <TextField size="small" placeholder="חיפוש: מספר, לקוח, נושא, איש קשר, טלפון" value={q} onChange={e => setQ(e.target.value)} sx={{ flex: 1, minWidth: 220, maxWidth: 440, '& .MuiInputBase-root': { height: 36 } }}
                         InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} inputProps={{ 'data-testid': 'svc-search' }} />
-                    <ToggleButtonGroup size="small" exclusive value={active ? 'open' : 'closed'} onChange={(_, v) => v && setActive(v === 'open')}>
+                    <ToggleButtonGroup size="small" exclusive value={active ? 'open' : 'closed'} onChange={(_, v) => v && setActive(v === 'open')} sx={{ height: 36 }}>
                         <ToggleButton value="open">פתוחות</ToggleButton>
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
-                    <Chip icon={vip ? <StarIcon /> : <StarBorderIcon />} label="VIP" color={vip ? 'warning' : 'default'} variant={vip ? 'filled' : 'outlined'} onClick={() => setVip(!vip)} />
-                    <Chip label="הלקוח השיב" color={replied ? 'primary' : 'default'} variant={replied ? 'filled' : 'outlined'} onClick={() => setReplied(!replied)} data-testid="svc-replied" />
-                    <Chip label="הקריאות שלי" color={mine ? 'primary' : 'default'} variant={mine ? 'filled' : 'outlined'} onClick={() => setMine(!mine)} data-testid="svc-mine" />
-                    <Chip label="ללא טכנאי" color={noTech ? 'primary' : 'default'} variant={noTech ? 'filled' : 'outlined'} onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech" />
-                    <Chip label="חריגה מ-SLA" color={sla === 'breached' ? 'error' : 'default'} variant={sla === 'breached' ? 'filled' : 'outlined'} onClick={() => setSla(sla === 'breached' ? '' : 'breached')} data-testid="svc-sla-breached" />
-                    <Chip label="בסיכון SLA" color={sla === 'risk' ? 'warning' : 'default'} variant={sla === 'risk' ? 'filled' : 'outlined'} onClick={() => setSla(sla === 'risk' ? '' : 'risk')} />
-                    {tag && <Chip color="secondary" label={`תווית: ${tag}`} onDelete={() => setTag('')} data-testid="svc-tag-filter" />}
+                    <FilterChip label="הקריאות שלי" on={mine} onClick={() => setMine(!mine)} testid="svc-mine" />
+                    <FilterChip label="הלקוח השיב" on={replied} onClick={() => setReplied(!replied)} testid="svc-replied" />
+                    <FilterChip label="חריגה מ-SLA" on={sla === 'breached'} color="error" onClick={() => setSla(sla === 'breached' ? '' : 'breached')} testid="svc-sla-breached" />
+                    <Badge badgeContent={hidden} color="primary" invisible={!hidden}>
+                        <Chip icon={<AddIcon />} label="מסננים" variant="outlined" onClick={e => setMore(e.currentTarget)} data-testid="svc-more-filters"
+                            sx={{ height: 32, borderRadius: '8px', borderStyle: 'dashed', borderColor: '#B0BEC5' }} />
+                    </Badge>
+                    <Menu anchorEl={more} open={!!more} onClose={() => setMore(null)} data-testid="svc-more-menu">
+                        <MenuItem onClick={() => setVip(!vip)} data-testid="svc-vip"><ListItemIcon><Checkbox size="small" checked={vip} sx={{ p: 0 }} /></ListItemIcon><ListItemText>★ VIP בלבד</ListItemText></MenuItem>
+                        <MenuItem onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech"><ListItemIcon><Checkbox size="small" checked={noTech} sx={{ p: 0 }} /></ListItemIcon><ListItemText>ללא טכנאי ב-Priority</ListItemText></MenuItem>
+                        <MenuItem onClick={() => setSla(sla === 'risk' ? '' : 'risk')} data-testid="svc-sla-risk"><ListItemIcon><Checkbox size="small" checked={sla === 'risk'} sx={{ p: 0 }} /></ListItemIcon><ListItemText>בסיכון SLA</ListItemText></MenuItem>
+                    </Menu>
+                    {tag && <Chip color="secondary" label={`תווית: ${tag}`} onDelete={() => setTag('')} data-testid="svc-tag-filter" sx={{ height: 32, borderRadius: '8px' }} />}
+                    <Box sx={{ flex: 1 }} />
+                    {anyFilter && <Button size="small" color="inherit" onClick={clear} data-testid="svc-clear">ניקוי</Button>}
                     <ViewsMenu current={current} onApply={applyView} />
                 </Box>
-                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }} data-testid="svc-states">
-                    <Chip label={`הכול${data ? ` · ${Object.values(data.by_state).reduce((a, b) => a + b, 0)}` : ''}`} color={!state ? 'primary' : 'default'} onClick={() => setState('')} />
-                    {data && states.map(s => (
-                        <Chip key={s} label={`${data.states[s] || s} · ${data.by_state[s] || 0}`} color={state === s ? 'primary' : 'default'} variant={state === s ? 'filled' : 'outlined'}
-                            onClick={() => setState(state === s ? '' : s)} />
-                    ))}
+                {canWrite && selected.length > 0 && (
+                    <BulkBar docnos={selected} canAssign={isManager} onClear={() => setSelection(NO_SELECTION)} onDone={() => { setSelection(NO_SELECTION); load(); }} />
+                )}
+                <Box sx={{ height: { xs: 560, md: 'calc(100vh - 330px)' }, minHeight: 420, borderTop: 1, borderColor: SVC.border }}>
+                    <DataGrid rows={data?.rows || []} columns={columns} getRowId={r => r.docno} loading={loading} rowCount={data?.total || 0}
+                        paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100, 200]}
+                        checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
+                        disableColumnMenu disableRowSelectionOnClick rowHeight={56} columnHeaderHeight={38}
+                        getRowClassName={p => (p.id === open ? 'svc-row-open' : '')} slots={{ noRowsOverlay: NoRows }}
+                        onRowClick={(p, e) => { if (!(e.target as HTMLElement).closest('.MuiDataGrid-cellCheckbox')) setParams({ t: String(p.id) }); }}
+                        localeText={heIL.components.MuiDataGrid.defaultProps.localeText}
+                        sx={{
+                            border: 0,
+                            '& .MuiDataGrid-columnHeaders, & .MuiDataGrid-columnHeader': { bgcolor: SVC.elevated },
+                            '& .MuiDataGrid-columnHeaderTitle': { fontSize: 12.5, fontWeight: 600, color: 'text.secondary' },
+                            '& .MuiDataGrid-row': { cursor: 'pointer' },
+                            '& .MuiDataGrid-row:hover': { bgcolor: SVC.elevated },
+                            '& .MuiDataGrid-cell': { borderColor: SVC.rowLine, '&:focus, &:focus-within': { outline: 'none' } },
+                            '& .svc-row-open, & .svc-row-open:hover': { bgcolor: SVC.sky, boxShadow: 'inset 3px 0 0 #00A8E8' },
+                        }} />
                 </Box>
             </Paper>
-            {canWrite && selected.length > 0 && (
-                <BulkBar docnos={selected} canAssign={isManager} onClear={() => setSelection(NO_SELECTION)} onDone={() => { setSelection(NO_SELECTION); load(); }} />
-            )}
-            <Paper variant="outlined" sx={{ borderRadius: 3, height: { xs: 520, md: 'calc(100vh - 300px)' }, minHeight: 420 }}>
-                <DataGrid rows={data?.rows || []} columns={columns} getRowId={r => r.docno} loading={loading} rowCount={data?.total || 0}
-                    paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100, 200]}
-                    checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
-                    disableColumnMenu disableRowSelectionOnClick density="compact"
-                    onRowClick={(p, e) => { if (!(e.target as HTMLElement).closest('.MuiDataGrid-cellCheckbox')) setParams({ t: String(p.id) }); }}
-                    localeText={heIL.components.MuiDataGrid.defaultProps.localeText} sx={{ border: 0, '& .MuiDataGrid-row': { cursor: 'pointer' } }} />
-            </Paper>
             <CallTicketsDialog callId={params.get('call')} canWrite={canWrite} onClose={() => setParams({})} />
-            <Drawer anchor="left" open={!!open} onClose={() => setParams({})}>
+            {/* the RTL theme flips horizontal anchors: «left» is drawn on the right side of the screen (owner 2026-11-22: the summary opens on the right) */}
+            <Drawer anchor="left" open={!!open} onClose={() => setParams({})} slotProps={{ paper: { sx: { boxShadow: '0 8px 24px rgba(0,168,232,.16)' } } }}>
                 {open && <TicketPeek docno={open} onClose={() => setParams({})} onChanged={load} />}
             </Drawer>
         </Box>

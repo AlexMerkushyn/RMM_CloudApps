@@ -3,7 +3,8 @@
  * «קח אליי» and the moves (TicketActions), the writes to Priority (OutboxList), the messages and the composer.
  */
 import React, { useState } from 'react';
-import { Alert, Box, Button, Chip, MenuItem, Paper, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, Collapse, InputBase, MenuItem, TextField, Typography } from '@mui/material';
+import { ExpandLess as LessIcon, ExpandMore as ExpandIcon, MoreHoriz as MoreIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcMessage, SvcTicketCard } from '../../types/serviceCalls';
@@ -18,10 +19,15 @@ export const Field: React.FC<{ label: string; value?: React.ReactNode }> = ({ la
     </Box>
 );
 
-/** «קח אליי» and the moves (stage 1B): the portal changes at once, Priority gets the status / technician through the outbox */
-export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void }> = ({ t, onCard, reload }) => {
+/**
+ * «קח אליי» and the moves (stage 1B): the portal changes at once, Priority gets the status / technician through the outbox.
+ * Redesign 2026-11-22: only the main buttons of the moment are shown; «⋯ עוד» opens the rest (the prepared actions, «שחרור», «העברה…»,
+ * and what the page passes in `extra` — the special routes and «מאמר למאגר»). The forms still open under the row.
+ */
+export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void; extra?: React.ReactNode }> = ({ t, onCard, reload, extra }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [busy, setBusy] = useState(false);
+    const [more, setMore] = useState(false);
     const [form, setForm] = useState<'' | 'waiting' | 'closed' | 'transfer' | 'assign'>('');
     const [people, setPeople] = useState<{ id: string; name: string; username: string }[]>([]);
     const [to, setTo] = useState('');
@@ -43,7 +49,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const closedState = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
     const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     return (
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, mb: 1.5 }} data-testid="svc-actions">
+        <Box data-testid="svc-actions">
             {t.state === 'waiting' && t.wait_reason_label && <Typography variant="body2" sx={{ mb: 1 }}>ממתינה: {t.wait_reason_label} · עד {dt(t.follow_up_at)}</Typography>}
             {t.close_label && <Typography variant="body2" sx={{ mb: 1 }}>נסגרה: {t.close_label} · {dt(t.closed_at)}</Typography>}
             {t.transfer && (
@@ -66,34 +72,45 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                 </Alert>
             )}
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-                {!t.mine && !t.owner && !closedState && <Button variant="contained" size="small" disabled={busy} data-testid="svc-take"
+                {!t.mine && !t.owner && !closedState && <Button variant="contained" disabled={busy} data-testid="svc-take"
                     onClick={() => run(() => api.svcTake(t.docno, t.version), 'הקריאה אצלך')}>קח אליי</Button>}
                 {!t.mine && t.owner && <Typography variant="body2" color="text.secondary">בטיפול של {t.owner}</Typography>}
-                {t.can_assign && !closedState && <Button size="small" color="inherit" disabled={busy} data-testid="svc-assign" onClick={async () => {
+                {t.can_assign && !closedState && <Button variant="outlined" disabled={busy} data-testid="svc-assign" onClick={async () => {
                     setForm('assign');
                     if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
                 }}>שיבוץ ל…</Button>}
-                {t.can_assign && !t.mine && openReq && !closedState && <Button size="small" color="warning" disabled={busy} data-testid="svc-close-override"
-                    onClick={() => setForm('closed')}>סגירה למרות משימת חובה…</Button>}
-                {t.mine && t.moves.map(m => (
-                    <Button key={m} size="small" variant={m === 'in_progress' ? 'contained' : 'outlined'} disabled={busy} data-testid={`svc-move-${m}`}
-                        onClick={() => (m === 'in_progress' ? run(() => api.svcMove(t.docno, { version: t.version, state: m }), 'בטיפול') : setForm(m as 'waiting' | 'closed'))}>
-                        {MOVE_LABEL[m] || m}
-                    </Button>
-                ))}
+                {t.mine && t.moves.map(m => {
+                    const solid = m === 'in_progress' || (m === 'closed' && t.state === 'in_progress');
+                    return (
+                        <Button key={m} variant={solid ? 'contained' : 'outlined'} color={m === 'closed' ? 'success' : 'primary'} disabled={busy} data-testid={`svc-move-${m}`}
+                            onClick={() => (m === 'in_progress' ? run(() => api.svcMove(t.docno, { version: t.version, state: m }), 'בטיפול') : setForm(m as 'waiting' | 'closed'))}>
+                            {MOVE_LABEL[m] || m}
+                        </Button>
+                    );
+                })}
                 {t.mine && t.moves.length === 0 && <Typography variant="body2" color="text.secondary">הקריאה אצלך</Typography>}
-                {!closedState && <ActionButton t={t} onCard={onCard} />}
-                {t.mine && !closedState && <>
-                    <Button size="small" color="inherit" disabled={busy} data-testid="svc-release" onClick={() => {
-                        const reason = window.prompt('לשחרר את הקריאה? היא תחזור ל«ממתינה להקצאה». סיבה (לא חובה):', '');
-                        if (reason !== null) run(() => api.svcRelease(t.docno, t.version, reason), 'הקריאה שוחררה');
-                    }}>שחרור</Button>
-                    {!t.transfer && <Button size="small" color="inherit" disabled={busy} data-testid="svc-transfer" onClick={async () => {
-                        setForm('transfer');
-                        if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
-                    }}>העברה…</Button>}
-                </>}
+                <Box sx={{ flex: 1 }} />
+                <Button color="inherit" size="small" startIcon={<MoreIcon />} onClick={() => setMore(!more)} aria-expanded={more} data-testid="svc-more-actions"
+                    sx={{ color: 'text.secondary' }}>עוד</Button>
             </Box>
+            <Collapse in={more} unmountOnExit>
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'flex-start', mt: 1.25, pt: 1.25, borderTop: 1, borderColor: 'divider' }} data-testid="svc-more-row">
+                    {t.can_assign && !t.mine && openReq && !closedState && <Button size="small" color="warning" disabled={busy} data-testid="svc-close-override"
+                        onClick={() => setForm('closed')}>סגירה למרות משימת חובה…</Button>}
+                    {!closedState && <ActionButton t={t} onCard={onCard} />}
+                    {t.mine && !closedState && <>
+                        <Button size="small" color="inherit" disabled={busy} data-testid="svc-release" onClick={() => {
+                            const reason = window.prompt('לשחרר את הקריאה? היא תחזור ל«ממתינה להקצאה». סיבה (לא חובה):', '');
+                            if (reason !== null) run(() => api.svcRelease(t.docno, t.version, reason), 'הקריאה שוחררה');
+                        }}>שחרור</Button>
+                        {!t.transfer && <Button size="small" color="inherit" disabled={busy} data-testid="svc-transfer" onClick={async () => {
+                            setForm('transfer');
+                            if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
+                        }}>העברה…</Button>}
+                    </>}
+                    {extra}
+                </Box>
+            </Collapse>
             {form === 'assign' && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
                     <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}>
@@ -148,43 +165,57 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                     <Button size="small" onClick={() => setForm('')}>ביטול</Button>
                 </Box>
             )}
-        </Paper>
+        </Box>
     );
 };
 
+/** The writes to Priority: one status line (redesign 2026-11-22); a click — or a failed write — opens the list. */
 export const OutboxList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();
+    const [open, setOpen] = useState(false);
     if (!t.outbox.length) return null;
     const act = async (fn: () => Promise<SvcTicketCard>) => {
         try { onCard(await fn()); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
+    const pending = t.outbox.filter(o => o.state === 'pending').length;
+    const failed = t.outbox.filter(o => o.state === 'failed' || o.state === 'conflict').length;
+    const [color, text] = failed ? ['#D32F2F', `${failed === 1 ? 'עדכון אחד' : `${failed} עדכונים`} ל-Priority נכשל${failed === 1 ? '' : 'ו'}`]
+        : pending ? ['#FFB300', `${pending === 1 ? 'עדכון אחד ממתין' : `${pending} עדכונים ממתינים`} ל-Priority`] : ['#00C853', 'כל העדכונים נשלחו ל-Priority'];
+    const shown = open || failed > 0;
     return (
-        <Box sx={{ mb: 1.5 }} data-testid="svc-outbox">
-            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 0.5 }}>עדכונים ל-Priority</Typography>
-            {!t.writes_enabled && t.outbox.some(o => o.state === 'pending') && (
-                <Alert severity="info" sx={{ mb: 1 }}>הכתיבה ל-Priority כבויה (בהגדרות המודול) — העדכונים ממתינים ויישלחו כשהיא תופעל.</Alert>
+        <Box sx={{ mt: 1.5 }} data-testid="svc-outbox">
+            <Box component="div" role="button" tabIndex={0} onClick={() => setOpen(!shown)} onKeyDown={e => { if (e.key === 'Enter') setOpen(!shown); }} data-testid="svc-outbox-toggle"
+                sx={{ display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer', py: 0.5, color: failed ? 'error.dark' : 'text.secondary', fontSize: 13 }}>
+                <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: color, flexShrink: 0 }} />
+                <span>{text}</span>
+                {shown ? <LessIcon sx={{ fontSize: 18 }} /> : <ExpandIcon sx={{ fontSize: 18 }} />}
+            </Box>
+            {!t.writes_enabled && pending > 0 && (
+                <Alert severity="info" sx={{ my: 0.5, py: 0 }}>הכתיבה ל-Priority כבויה (בהגדרות המודול) — העדכונים ממתינים ויישלחו כשהיא תופעל.</Alert>
             )}
-            {t.outbox.map(o => (
-                <Box key={o.id} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
-                    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <Chip size="small" color={OUT_COLOR[o.state]} label={o.state_label} />
-                        <Typography variant="body2" sx={{ flex: 1 }}>{payloadText(o.payload)}</Typography>
-                        {(o.state === 'failed' || o.state === 'conflict') && t.can_work && <Button size="small" onClick={() => act(() => api.svcOutboxRetry(t.docno, o.id))}>שוב</Button>}
-                        {['pending', 'failed', 'conflict'].includes(o.state) && t.can_work && <Button size="small" color="inherit" onClick={() => act(() => api.svcOutboxCancel(t.docno, o.id))}>ביטול</Button>}
+            <Collapse in={shown}>
+                {t.outbox.map(o => (
+                    <Box key={o.id} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <Chip size="small" color={OUT_COLOR[o.state]} label={o.state_label} />
+                            <Typography variant="body2" sx={{ flex: 1 }}>{payloadText(o.payload)}</Typography>
+                            {(o.state === 'failed' || o.state === 'conflict') && t.can_work && <Button size="small" onClick={() => act(() => api.svcOutboxRetry(t.docno, o.id))}>שוב</Button>}
+                            {['pending', 'failed', 'conflict'].includes(o.state) && t.can_work && <Button size="small" color="inherit" onClick={() => act(() => api.svcOutboxCancel(t.docno, o.id))}>ביטול</Button>}
+                        </Box>
+                        {o.error && <Typography variant="caption" color={o.state === 'pending' ? 'text.secondary' : 'error'} display="block">{o.error}</Typography>}
+                        <Typography variant="caption" color="text.secondary">{dt(o.sent_at || o.created_at)}</Typography>
                     </Box>
-                    {o.error && <Typography variant="caption" color={o.state === 'pending' ? 'text.secondary' : 'error'} display="block">{o.error}</Typography>}
-                    <Typography variant="caption" color="text.secondary">{dt(o.sent_at || o.created_at)}</Typography>
-                </Box>
-            ))}
+                ))}
+            </Collapse>
         </Box>
     );
 };
 
 const MSG_STYLE: Record<string, { bg: string; label: string }> = {
-    customer: { bg: 'action.hover', label: 'לקוח' },
-    reply: { bg: 'rgba(25,118,210,0.08)', label: 'טכנאי' },
-    unknown: { bg: 'action.hover', label: 'לא מזוהה' },
-    internal: { bg: 'rgba(237,108,2,0.10)', label: 'פנימי בלבד' },
+    customer: { bg: '#F5F9FC', label: 'לקוח' },
+    reply: { bg: '#E1F5FE', label: 'טכנאי' },
+    unknown: { bg: '#F5F9FC', label: 'לא מזוהה' },
+    internal: { bg: '#FFF8E1', label: 'פנימי בלבד' },
 };
 const SOURCE: Record<string, string> = { bots: 'מייל / WhatsApp / עוזר קולי', priority: 'Priority', portal: 'הפורטל', internal: 'הפורטל', unknown: '' };
 
@@ -192,12 +223,12 @@ export const MessageList: React.FC<{ items: SvcMessage[]; empty: string }> = ({ 
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         {items.length === 0 && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
         {items.map(m => (
-            <Box key={m.id} sx={{ p: 1.25, borderRadius: 2, bgcolor: MSG_STYLE[m.kind]?.bg }} data-testid={`svc-msg-${m.kind}`}>
+            <Box key={m.id} sx={{ px: 1.75, py: 1.25, borderRadius: '10px', bgcolor: MSG_STYLE[m.kind]?.bg }} data-testid={`svc-msg-${m.kind}`}>
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 0.5 }}>
-                    <Typography variant="body2" fontWeight={600}>{m.author || MSG_STYLE[m.kind]?.label}</Typography>
-                    <Chip size="small" variant="outlined" label={MSG_STYLE[m.kind]?.label} color={m.kind === 'internal' ? 'warning' : 'default'} />
-                    {m.send_state && <Chip size="small" label={m.send_state} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} />}
-                    <Typography variant="caption" color="text.secondary" sx={{ flex: 1, textAlign: 'left' }}>{dt(m.at)}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
+                    <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{m.author || MSG_STYLE[m.kind]?.label}</Typography>
+                    <Typography sx={{ fontSize: 12, color: '#78909C' }}>{MSG_STYLE[m.kind]?.label}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
+                    {m.send_state && <Chip size="small" label={m.send_state} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} sx={{ height: 20 }} />}
+                    <Typography sx={{ flex: 1, textAlign: 'left', fontSize: 12, color: '#78909C' }}>{dt(m.at)}</Typography>
                 </Box>
                 <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>
                 {m.send_error && <Typography variant="caption" color="error" display="block">{m.send_error}</Typography>}
@@ -206,20 +237,26 @@ export const MessageList: React.FC<{ items: SvcMessage[]; empty: string }> = ({ 
     </Box>
 );
 
-export const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean>; templates?: { id: number; title: string; text: string }[]; initialText?: string }> = ({ label, button, testid, confirm, onSend, templates, initialText }) => {
+/** The reply box (redesign 2026-11-22): a framed text area, the template picker and the send button in its bottom bar. */
+export const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean>; templates?: { id: number; title: string; text: string }[]; initialText?: string; tone?: 'reply' | 'note' }> = ({ label, button, testid, confirm, onSend, templates, initialText, tone = 'reply' }) => {
     const [text, setText] = useState(initialText || '');
     const [busy, setBusy] = useState(false);
+    const note = tone === 'note';
     return (
-        <Box sx={{ mb: 1.5 }}>
-            {!!templates?.length && (
-                <TextField select size="small" label="תבנית" value="" onChange={e => { const tp = templates.find(x => String(x.id) === e.target.value); if (tp) setText(tp.text); }}
-                    sx={{ mb: 1, minWidth: 200 }} inputProps={{ 'data-testid': `${testid}-template` }}>
-                    {templates.map(tp => <MenuItem key={tp.id} value={String(tp.id)}>{tp.title}</MenuItem>)}
-                </TextField>
-            )}
-            <TextField fullWidth multiline minRows={2} maxRows={10} size="small" label={label} value={text} onChange={e => setText(e.target.value)} inputProps={{ 'data-testid': `${testid}-text`, maxLength: 8000 }} />
-            <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>
-                <Button size="small" variant="contained" disabled={busy || !text.trim()} data-testid={`${testid}-send`} onClick={async () => {
+        <Box sx={{ mb: 1.5, border: 1, borderColor: note ? '#FFD54F' : '#CFD8DC', bgcolor: note ? '#FFFDF5' : 'background.paper', borderRadius: '10px', overflow: 'hidden',
+            '&:focus-within': { borderColor: note ? '#FFB300' : 'primary.main' } }}>
+            <InputBase fullWidth multiline minRows={3} maxRows={12} placeholder={label} value={text} onChange={e => setText(e.target.value)}
+                inputProps={{ 'data-testid': `${testid}-text`, maxLength: 8000, 'aria-label': label }} sx={{ px: 1.5, py: 1.25, fontSize: 14 }} />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1, py: 0.75, borderTop: 1, borderColor: note ? '#FFE082' : '#EEF4F8', bgcolor: note ? 'transparent' : '#F5F9FC' }}>
+                {!!templates?.length && (
+                    <TextField select size="small" variant="standard" value="" onChange={e => { const tp = templates.find(x => String(x.id) === e.target.value); if (tp) setText(tp.text); }}
+                        SelectProps={{ displayEmpty: true, renderValue: () => 'תבנית', disableUnderline: true } as object} sx={{ minWidth: 90, '& .MuiSelect-select': { fontSize: 13, color: 'text.secondary' } }}
+                        inputProps={{ 'data-testid': `${testid}-template` }}>
+                        {templates.map(tp => <MenuItem key={tp.id} value={String(tp.id)}>{tp.title}</MenuItem>)}
+                    </TextField>
+                )}
+                <Box sx={{ flex: 1 }} />
+                <Button size="small" variant="contained" color={note ? 'warning' : 'primary'} disabled={busy || !text.trim()} data-testid={`${testid}-send`} onClick={async () => {
                     if (confirm && !window.confirm(confirm)) return;
                     setBusy(true);
                     try { if (await onSend(text.trim())) setText(''); } finally { setBusy(false); }

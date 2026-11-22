@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — redesign after the owner's Claude Design handoff «Service Calls v2»** (frontend only; no API, permission or business-logic change).
+  - **Module header.** One shared header on every page (`SvcModuleNav`): the name, «עודכן מ-Priority…» as a dot, «מסך טלוויזיה», the settings gear, and tabs «תור הקריאות» / «היום שלי» / «לוח המנהל» / «יציאות, מעבדה והצעות» / «הסכמי שירות» / «דוחות». The per-page buttons and «לתור הקריאות» are gone.
+  - **State colours.** Every state has its own chip colour (`svcStyle.STATE_STYLE`, `SvcStateChip`); «משויכת» and «בטיפול» no longer look the same. SLA is a dot with text (green / amber «בסיכון» / red «חריגה»).
+  - **Queue.**
+    - States are tabs with a dot and a count.
+    - Visible filters: «הקריאות שלי», «הלקוח השיב», «חריגה מ-SLA». «★ VIP בלבד», «ללא טכנאי ב-Priority» and «בסיכון SLA» moved to «+ מסננים». «ניקוי» clears all.
+    - Fewer columns: «לקוח · נושא» (labels under it), «מצב» with «Priority: …» under it, «מטפל» with «קח אליי» right in the row, «SLA» with «יעד …», «נפתחה».
+    - The open row is highlighted. The empty state offers «ניקוי המסננים».
+  - **Side summary** (`SvcTicketPeek.tsx`). It opens on the RIGHT (owner 2026-11-22). The RTL theme flips horizontal anchors, so the code says `anchor="left"`.
+    - A fixed header: number, VIP, state, Priority, close; the subject and a meta line.
+    - The buttons, the details in two columns, and the last messages.
+  - **Ticket page.**
+    - Header: number, VIP, state, Priority, SLA, subject, and a meta line with a link to the customer's file.
+    - Work zone: only the main buttons of the moment. «עוד» opens «פעולה מוכנה…», «שחרור», «העברה…», «מאמר למאגר» and the special routes.
+    - The writes to Priority are one status line that opens on a click and opens by itself on a failure.
+    - Tabs «התכתבות» (the full text moved under it as «הצגת הטקסט המלא מ-Priority»), «פנימי», «זמנים», «ציר זמן» (a vertical timeline).
+    - Side column «פרטי הקריאה» in two columns. Framed reply box with the template in its bar; amber internal-note box.
+  - **«היום שלי».**
+    - Hand-overs waiting for me on top, with «קבלה» / «דחייה» right there (the same transfer API).
+    - Four numbers, and the day as an hours bar: work, the running timer, gaps.
+    - My tickets (open the ticket page) beside my tasks and visits.
+  - **«לוח המנהל».**
+    - A one-line duty strip; «שינוי תורנות» opens the form.
+    - «דורש תשומת לב עכשיו»: four tiles, red when not zero. A flow strip.
+    - «דורש החלטה» with «פתיחה». «הצוות» with a presence dot and a load bar per technician.
+    - «יומן כללים» is folded, with today's count; «בלי תנועה» opens it.
+  - Help: `service-calls/overview`, `manager`, `routes`, `settings`, `sla`, `presence`. e2e `service-calls.e2e.cjs`:
+    - filters through «+ מסננים»; filter totals from the grid footer (56px rows are virtualised);
+    - the summary must open on the right; «עוד» before the routes / KMS; the outbox line opened before reading it.
+
 - **«קריאות שירות» — stage 5c-3: «עדכון ללקוח» and the satisfaction survey, options** (migration `f2i4k6m8o0q2`: `svc_notices`, `svc_surveys`; both OFF by default).
   - **Owner decisions (2026-11-22).** By hand only; e-mail only; the technician edits and confirms; the survey is a link after closing.
   - **«עדכון ללקוח».** On the ticket page, «עדכון ללקוח…» opens a ready text that the technician edits and sends.
