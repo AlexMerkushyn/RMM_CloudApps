@@ -4,6 +4,9 @@ The queue's own tools (CONCEPT.md §9, stage 2e).
   «שיבוץ וניהול» / the settings (`can_share`). Only the known filter keys are kept (`normalize_view`).
 * Mass actions (Т05) with a preview and a result per ticket: «שיבוץ ל…» (a manager — `manager.is_manager`) and «שחרור» (only my
   own tickets). Each ticket goes through the same single action as from its card (version check, outbox), never a bulk UPDATE.
+* «שינוי מצב» (owner 2026-11-22): «נסגרה» / «ממתינה» for several tickets — only with `service_calls.bulk_state` (its own permission,
+  not given to the manager of the day), also tickets of others; each through `actions.move(bulk=True)`. The preview runs the same
+  refusals (`state_refusal`) so «יבוצע» means it will.
 """
 from __future__ import annotations
 
@@ -20,7 +23,8 @@ from app.services.service_calls.actions import CLOSED, ActionError
 VIEW_BOOLS = ("active", "vip", "mine", "replied", "no_technician")
 VIEWS_PER_USER = 30
 BULK_MAX = 100
-BULK_ACTIONS = {"assign": "שיבוץ ל…", "release": "שחרור", "tag_add": "הוספת תווית", "tag_remove": "הסרת תווית", "due": "מועד יעד"}
+BULK_ACTIONS = {"assign": "שיבוץ ל…", "release": "שחרור", "tag_add": "הוספת תווית", "tag_remove": "הסרת תווית", "due": "מועד יעד",
+                "state": "שינוי מצב"}
 
 
 SLA_FILTERS = {"breached": "חריגה מ-SLA", "risk": "בסיכון SLA"}
@@ -51,11 +55,48 @@ def can_share(user: User) -> bool:
     return user_can(user, "service_calls.assign", "write") or user_can(user, "service_calls.settings", "write")
 
 
+async def state_refusal(db: AsyncSession, t: SvcTicket, state: str) -> Optional[str]:
+    """Why `actions.move(bulk=True)` would refuse this ticket (None = it goes) — the preview's text, the same checks."""
+    from app.services.service_calls.actions import BULK_FROM_UNASSIGNED
+    if t.state == state:
+        return "כבר במצב הזה"
+    if state == "waiting" and not t.owner_id:
+        return "אין לה מטפל"
+    allowed = cfg.PERSON_MOVES.get(t.state, set()) | (BULK_FROM_UNASSIGNED if t.state == "unassigned" else set())
+    if state not in allowed:
+        return f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES.get(state, state)}»"
+    if state == "closed":
+        from app.services.service_calls.work import open_required
+        req = await open_required(db, t.id)
+        if req is not None:
+            return f"יש משימת חובה פתוחה: «{req.title[:60]}»"
+        if t.state == "lab":
+            from app.services.service_calls.routes import open_lab_job
+            if await open_lab_job(db, t.id):
+                return "המכשיר עוד במעבדה"
+    return None
+
+
 async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_user: Optional[User], rules: dict, dry_run: bool,
-               note: str = "", tag: str = "", due_at=None) -> dict:
+               note: str = "", tag: str = "", due_at=None, state: str = "", close_code: Optional[str] = None,
+               wait_reason: Optional[str] = None, follow_up_at=None) -> dict:
+    from datetime import datetime, timezone
+    from app.dependencies import user_can
     from app.services.service_calls import actions, labels, manager
     if action not in BULK_ACTIONS:
         raise ActionError(422, "פעולה לא מוכרת")
+    if action == "state":
+        if not user_can(me, "service_calls.bulk_state", "write"):
+            raise ActionError(403, "שינוי מצב לכמה קריאות — רק בהרשאה «שינוי מצב לכמה קריאות»")
+        if state not in actions.BULK_STATES:
+            raise ActionError(422, "בוחרים «נסגרה» או «ממתינה»")
+        if state == "closed" and close_code not in cfg.CLOSE_CODES:
+            raise ActionError(422, "בוחרים איך הקריאות נסגרו")
+        if state == "waiting":
+            if wait_reason not in cfg.WAIT_REASONS:
+                raise ActionError(422, "בוחרים סיבת המתנה")
+            if not follow_up_at or follow_up_at <= datetime.now(timezone.utc):
+                raise ActionError(422, "קובעים עד מתי ממתינים (מועד עתידי)")
     names = list(dict.fromkeys(d.strip().upper()[:16] for d in docnos if d and d.strip()))
     if not names:
         raise ActionError(422, "לא סומנו קריאות")
@@ -97,6 +138,15 @@ async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_us
                 rows.append({"docno": d, "ok": False, "text": "לא אצלך"})
                 continue
             plan = "מועד יעד: " + (due_at.astimezone(cfg.TZ).strftime("%d/%m %H:%M") if due_at else "בלי")
+        elif action == "state":
+            why = await state_refusal(db, t, state)
+            if why:
+                rows.append({"docno": d, "ok": False, "text": why})
+                continue
+            who = owners.get(t.owner_id) if t.owner_id and t.owner_id != me.id else None
+            plan = (f"תיסגר — {cfg.CLOSE_CODES[close_code]}" if state == "closed"
+                    else f"תעבור ל«ממתינה» — {cfg.WAIT_REASONS[wait_reason]} עד {follow_up_at.astimezone(cfg.TZ).strftime('%d/%m %H:%M')}")
+            plan += f" (מ«{cfg.STATES.get(t.state, t.state)}»" + (f", אצל {who})" if who else ")")
         else:
             if t.owner_id != me.id:
                 rows.append({"docno": d, "ok": False, "text": "לא אצלך"})
@@ -115,6 +165,10 @@ async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_us
                 await labels.set_tags(db, t, me, remove=[tag])
             elif action == "due":
                 await labels.set_due(db, t, me, due_at)
+            elif action == "state":
+                out = await actions.move(db, t, me, t.version, state, rules, wait_reason=wait_reason if state == "waiting" else None,
+                                         follow_up_at=follow_up_at if state == "waiting" else None,
+                                         close_code=close_code if state == "closed" else None, bulk=True)
             else:
                 out = await actions.release(db, t, me, t.version, rules, note)
             queued = queued or out is not None

@@ -28,13 +28,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('module-card-m365').waitFor({ timeout: 20000 });
         await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').first().waitFor({ timeout: 20000 });
         const cards = await page.locator('[data-testid^="module-card-"]').count();
-        check('hub: every module is a card', cards === 18, String(cards));   // = MODULES in components/Modules/catalog.tsx
+        check('hub: every module is a card', cards === 19, String(cards));   // = MODULES in components/Modules/catalog.tsx
         check('hub: three groups', await page.getByText('ענן, גיבוי ותשתית').count() === 1 && await page.getByText('כלי עבודה בפורטל').count() === 1);
         check('hub: shared connections first, without a switch', await page.getByText('חיבורים משותפים', { exact: true }).count() === 1
             && await page.getByTestId('module-switch-priority').count() === 0);
         await page.getByTestId('module-settings-priority').click();
         await page.getByTestId('priority-connection').waitFor();
-        check('Priority connection: one page, used by three modules', await page.getByTestId('priority-connection').getByText('למודול').count() === 3);
+        // Mail2Priority, WhatsApp, the employees sync, «קריאות שירות» and «עוזר קולי» (2026-11-22), each with its API calls
+        check('Priority connection: one page, used by five modules', await page.getByTestId('priority-connection').getByText('למודול').count() === 5);
+        check('Priority connection: API calls per module', await page.getByTestId('priority-calls-service_calls').count() === 1
+            && /קריאות API היום/.test(await page.getByTestId('priority-calls-total').innerText().catch(() => '')));
         await page.goto(`${BASE}/admin/modules`);
         await page.getByTestId('module-card-m365').waitFor();
         await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').first().waitFor({ timeout: 20000 });

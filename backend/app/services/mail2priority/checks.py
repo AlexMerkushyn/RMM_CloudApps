@@ -28,6 +28,8 @@ def check_priority(base_url: str, user: str, password: str) -> dict:
     if not user or not password:
         return _result(False, "יש למלא שם משתמש וסיסמת API", [])
     client = PriorityAPIClient(base_url, user, password, is_mock=False, timeout=CHECK_TIMEOUT)
+    from app.services.priority_sync.port import counter
+    client.on_call = counter("check")
     details: list[str] = []
     try:
         # $select is mandatory on PHONEBOOK: without it the portal passwords are returned

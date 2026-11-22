@@ -60,6 +60,7 @@ export interface SvcOutboxRow { id: number; payload: Record<string, string>; sta
 export interface SvcTicketList {
     total: number; page: number; page_size: number; rows: SvcTicketRow[]; by_state: Record<string, number>;
     states: Record<string, string>; synced_at: string | null; sync_ok: boolean | null; monitor_from: string | null;
+    close_codes: Record<string, string>; wait_reasons: Record<string, string>;
 }
 export interface SvcTicketCard extends SvcTicketRow {
     contact_phone: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;

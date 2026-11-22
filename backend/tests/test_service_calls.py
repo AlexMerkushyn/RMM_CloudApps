@@ -252,6 +252,7 @@ def env(app_client):
                              "tech": {"service_calls.work": "read"}, "none": {"documents": "read"},
                              "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
                              "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
+                             "bulker": {"service_calls.work": "write", "service_calls.bulk_state": "write"},
                              "tv": {"service_calls.tv": "read"},
                              "contract": {"service_calls.agreements": "write", "service_calls.work": "read"},
                              "folio": {"portfolio.service_calls": "read"},
@@ -2595,3 +2596,65 @@ def test_technician_rule_pairs_live_cases(env, monkeypatch):
     c.post(f"/api/service-calls/tickets/SVT26000042/outbox/{out[1]['id']}/cancel", headers=h["worker"])
     c.portal.call(_push, fake, ["SVT26000042"])
     assert card("SVT26000042")["outbox"][0]["state"] == "cancelled"
+
+
+def test_bulk_state_change(env, monkeypatch):
+    """Owner 2026-11-22: several tickets → «נסגרה» / «ממתינה» at once, only with its own permission `service_calls.bulk_state`
+    (not «שיבוץ וניהול», not the manager of the day) — also others' tickets and, for closing, tickets nobody took; preview first,
+    each ticket through `actions.move(bulk=True)` (its owner and Priority technician stay, the status goes through the outbox)."""
+    from app.models.service_calls import SvcOutbox
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    docs = ["SVT26000301", "SVT26000302", "SVT26000303"]
+    for d in docs:
+        fake.put(d, STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    card = c.get("/api/service-calls/tickets/SVT26000302", headers=h["worker"]).json()
+    c.post("/api/service-calls/tickets/SVT26000302/take", headers=h["worker"], json={"version": card["version"]})
+    close = {"action": "state", "docnos": docs[:2], "state": "closed", "close_code": "duplicate", "dry_run": True}
+    # its own permission: the worker and «שיבוץ וניהול» are refused
+    assert c.post("/api/service-calls/bulk", headers=h["worker"], json=close).status_code == 403
+    assert c.post("/api/service-calls/bulk", headers=h["lead"], json=close).status_code == 403
+    assert c.post("/api/service-calls/bulk", headers=h["bulker"], json={**close, "close_code": None}).status_code == 422
+    assert c.post("/api/service-calls/bulk", headers=h["bulker"], json={**close, "state": "in_progress"}).status_code == 422
+    # the preview changes nothing and says whose ticket it is
+    pv = c.post("/api/service-calls/bulk", headers=h["bulker"], json=close).json()
+    assert pv["ok"] == 2 and all(r["text"].startswith("תיסגר — כפילות") for r in pv["rows"])
+    assert "אצל svctest_worker" in {r["docno"]: r["text"] for r in pv["rows"]}["SVT26000302"]
+    assert c.get("/api/service-calls/tickets/SVT26000301", headers=h["tech"]).json()["state"] == "unassigned"
+    # «ממתינה» needs someone working on it and a future date
+    until = (now + timedelta(days=1)).isoformat()
+    wait = {"action": "state", "docnos": docs[:2], "state": "waiting", "wait_reason": "customer", "follow_up_at": until, "dry_run": True}
+    pv = c.post("/api/service-calls/bulk", headers=h["bulker"], json=wait).json()
+    assert {r["docno"]: r["ok"] for r in pv["rows"]} == {"SVT26000301": False, "SVT26000302": True}
+    assert {r["docno"]: r["text"] for r in pv["rows"]}["SVT26000301"] == "אין לה מטפל"
+    past = (now - timedelta(hours=1)).isoformat()
+    assert c.post("/api/service-calls/bulk", headers=h["bulker"], json={**wait, "follow_up_at": past}).status_code == 422
+    # the bulk right is not a single-ticket right: someone else's ticket from its card still needs «קח אליי»
+    t3 = c.get("/api/service-calls/tickets/SVT26000303", headers=h["bulker"]).json()
+    assert c.post("/api/service-calls/tickets/SVT26000303/state", headers=h["bulker"],
+                  json={"version": t3["version"], "state": "closed", "close_code": "duplicate"}).status_code in (409, 422)
+    # run: both closed, the owner stays, the status goes to the outbox (no technician for the one nobody took)
+    res = c.post("/api/service-calls/bulk", headers=h["bulker"], json={**close, "dry_run": False}).json()
+    assert res["ok"] == 2 and res["queued"]
+    t1, ev1 = c.portal.call(_ticket, "SVT26000301")
+    t2, _ = c.portal.call(_ticket, "SVT26000302")
+    assert t1.state == "closed" and t1.close_code == "duplicate" and t1.owner_id is None and "state" in ev1
+    assert t2.state == "closed" and str(t2.owner_id) == env.users["worker"]
+
+    async def outbox(tid):
+        async with AsyncSessionLocal() as db:
+            return [(o.action, o.payload) for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == tid).order_by(SvcOutbox.id))).scalars()]
+
+    async def bulk_event(tid):
+        async with AsyncSessionLocal() as db:
+            return [e.data for e in (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == tid, SvcEvent.kind == "state"))).scalars()]
+
+    assert c.portal.call(outbox, t1.id) == [("status", {"CALLSTATUSCODE": "נסגרה"})]
+    assert c.portal.call(bulk_event, t1.id)[-1].get("bulk") is True
+    # closed ones are skipped next time
+    again = c.post("/api/service-calls/bulk", headers=h["bulker"], json=close).json()
+    assert again["ok"] == 0 and all(r["text"] == "סגורה" for r in again["rows"])

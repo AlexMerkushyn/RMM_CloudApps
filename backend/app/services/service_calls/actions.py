@@ -20,6 +20,8 @@ from app.models.user import User
 from app.services.service_calls import settings as cfg
 
 CLOSED = ("closed", "final", "cancelled")
+BULK_STATES = ("closed", "waiting")           # the queue's mass «שינוי מצב» (service_calls.bulk_state)
+BULK_FROM_UNASSIGNED = {"closed"}             # …which may also close a ticket nobody has taken (junk, duplicates)
 EVENT_TEXT = {
     "taken": "נלקחה לטיפול",
     "state": "המצב השתנה",
@@ -179,14 +181,25 @@ async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: 
 
 async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: str, rules: dict,
                wait_reason: Optional[str] = None, follow_up_at: Optional[datetime] = None, close_code: Optional[str] = None,
-               override_reason: str = "") -> Optional[SvcOutbox]:
-    """`override_reason`: the manager of the day closes with an open required task (CONCEPT.md §9) — also a ticket of someone else."""
+               override_reason: str = "", bulk: bool = False) -> Optional[SvcOutbox]:
+    """`override_reason`: the manager of the day closes with an open required task (CONCEPT.md §9) — also a ticket of someone else.
+    `bulk`: the queue's mass «שינוי מצב» (`queue.bulk`, permission `service_calls.bulk_state`, owner 2026-11-22) — only «נסגרה» /
+    «ממתינה», also a ticket of someone else, «נסגרה» also from «ממתינה להקצאה»; the ticket keeps its owner and its technician in
+    Priority, and every other check of a single move stays (required task, the lab, the version)."""
     from app.services.service_calls import manager as mgr
+    if bulk:
+        from app.dependencies import user_can
+        if not user_can(user, "service_calls.bulk_state", "write"):
+            raise ActionError(403, "שינוי מצב לכמה קריאות — רק בהרשאה «שינוי מצב לכמה קריאות»")
+        if state not in BULK_STATES:
+            raise ActionError(422, "בשינוי לכמה קריאות — רק «נסגרה» או «ממתינה»")
+        if state == "waiting" and not t.owner_id:
+            raise ActionError(422, "אין לה מטפל — ל«ממתינה» עוברת רק קריאה שמישהו מטפל בה")
     override_reason = (override_reason or "").strip()
     override = bool(override_reason) and state == "closed" and await mgr.is_manager(db, user)
     if override_reason and not override:
         raise ActionError(403, "סגירה למרות משימת חובה — רק המנהל התורן (או מי שיש לו «שיבוץ וניהול»)")
-    if t.owner_id != user.id and not override:
+    if t.owner_id != user.id and not override and not bulk:
         raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
     if state in ("onsite", "quote", "lab"):
         raise ActionError(422, "למצב הזה עוברים דרך הטופס שלו")
@@ -200,7 +213,9 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         from app.services.service_calls.routes import open_lab_job
         if await open_lab_job(db, t.id):
             raise ActionError(422, "המכשיר עוד במעבדה — קודם «הוחזר ללקוח»")
-    if state not in cfg.PERSON_MOVES.get(t.state, set()):
+    if bulk and (t.state in CLOSED or not t.prio_active):
+        raise ActionError(409, "הקריאה סגורה")
+    if state not in cfg.PERSON_MOVES.get(t.state, set()) | (BULK_FROM_UNASSIGNED if bulk and t.state == "unassigned" else set()):
         raise ActionError(422, f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES.get(state, state)}»")
     values: dict = {"state": state, "state_since": datetime.now(timezone.utc), "wait_reason": None, "follow_up_at": None,
                     "last_tech_at": datetime.now(timezone.utc)}
@@ -229,8 +244,10 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     else:
         owner = (await db.get(User, t.owner_id)) if t.owner_id and t.owner_id != user.id else user
         await timer.stop_on_ticket(db, t, owner or user)
-    # the manager closing someone else's ticket keeps its technician in Priority (only the status changes)
-    tech_login = await login_of(db, t.owner_id if (override and t.owner_id) else user.id)
+    # the manager closing someone else's ticket keeps its technician in Priority (only the status changes); so does a mass change —
+    # and a ticket nobody has keeps Priority's technician as it is (status only)
+    tech_uid = t.owner_id if (override or bulk) and t.owner_id else (None if bulk else user.id)
+    tech_login = await login_of(db, tech_uid) if tech_uid else None
     out = await _enqueue(db, t, user, rules["write_status"].get(state) or None, tech_login)
     data = {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)}
     if wait_reason:
@@ -239,6 +256,8 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         data.update(code=cfg.CLOSE_CODES[close_code])
     if override:
         data.update(override=override_reason[:300], **({"task": override_task} if override_task else {}))
+    if bulk:
+        data.update(bulk=True)
     _event(db, t, user, "state", data)
     await db.commit()
     return out

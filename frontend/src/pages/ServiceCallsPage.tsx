@@ -31,6 +31,8 @@ import { STATE_DOT, SVC, cardSx } from '../components/ServiceCalls/svcStyle';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
+// owner 2026-11-22: the queue opens on «ממתינה להקצאה» (the most important list — its tab is first), «הכול» is the last tab
+const DEFAULT_STATE = 'unassigned';
 
 const day = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: '2-digit' }) : '—');
 const time = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
@@ -49,7 +51,8 @@ const ServiceCallsPage: React.FC = () => {
     const [loading, setLoading] = useState(false);
     const [q, setQ] = useState('');
     const [query, setQuery] = useState('');
-    const [state, setState] = useState<string>('');
+    // a link with its own filter (?sla= / ?tag= from the dashboard) shows every state — those tickets are not only unassigned
+    const [state, setState] = useState<string>(() => (params.get('sla') || params.get('tag') ? '' : DEFAULT_STATE));
     const [active, setActive] = useState(true);
     const [vip, setVip] = useState(false);
     const [noTech, setNoTech] = useState(false);
@@ -77,7 +80,16 @@ const ServiceCallsPage: React.FC = () => {
     const selected = selection.type === 'include' ? Array.from(selection.ids).map(String)
         : (data?.rows || []).map(r => r.docno).filter(d => !selection.ids.has(d));
 
-    useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
+    useEffect(() => {
+        const h = setTimeout(() => {
+            const next = q.trim();
+            // a search looks in every state: a number typed on the default tab would find nothing when the ticket is already taken
+            if (next && !query && state === DEFAULT_STATE) setState('');
+            setQuery(next);
+        }, 350);
+        return () => clearTimeout(h);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [q]);
     useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied, tag]);
     const load = useCallback(async () => {
         setLoading(true);
@@ -139,10 +151,10 @@ const ServiceCallsPage: React.FC = () => {
     ], [canWrite, take]);
 
     const total = data ? Object.values(data.by_state).reduce((a, b) => a + b, 0) : 0;
-    const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state) : [];
+    const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state || (s === DEFAULT_STATE && active)) : [];
     const hidden = Number(vip) + Number(noTech) + Number(sla === 'risk');
-    const anyFilter = !!(q || state || sla || vip || noTech || mine || replied || tag || !active);
-    const clear = () => { setQ(''); setQuery(''); setState(''); setSla(''); setVip(false); setNoTech(false); setMine(false); setReplied(false); setTag(''); setActive(true); };
+    const anyFilter = !!(q || state !== DEFAULT_STATE || sla || vip || noTech || mine || replied || tag || !active);
+    const clear = () => { setQ(''); setQuery(''); setState(DEFAULT_STATE); setSla(''); setVip(false); setNoTech(false); setMine(false); setReplied(false); setTag(''); setActive(true); };
     const NoRows = () => (
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 0.5 }}>
             <Typography color="text.secondary">אין קריאות שמתאימות לסינון.</Typography>
@@ -156,9 +168,8 @@ const ServiceCallsPage: React.FC = () => {
                 <Alert severity="warning" sx={{ mb: 2 }}>עוד לא נקבע «מעקב מתאריך» — הקריאות לא נקראות מ-Priority. {canSettings ? 'קובעים אותו בהגדרות המודול.' : 'פנו למנהל המערכת.'}</Alert>
             )}
             <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden' }}>
-                <Tabs value={state} onChange={(_, v) => setState(v)} variant="scrollable" allowScrollButtonsMobile data-testid="svc-states"
+                <Tabs value={data ? state : false} onChange={(_, v) => setState(v)} variant="scrollable" allowScrollButtonsMobile data-testid="svc-states"
                     sx={{ minHeight: 44, px: 1, borderBottom: 1, borderColor: SVC.border, '& .MuiTab-root': { minHeight: 44, px: 1.5, fontSize: 13.5, color: 'text.secondary' }, '& .Mui-selected': { color: 'primary.dark', fontWeight: 600 } }}>
-                    <Tab value="" label={<Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>הכול<Typography component="span" sx={{ fontSize: 12, color: SVC.hint }}>{data ? total : ''}</Typography></Box>} />
                     {data && states.map(s => (
                         <Tab key={s} value={s} label={<Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
                             <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: STATE_DOT[s] || '#B0BEC5' }} />
@@ -166,11 +177,12 @@ const ServiceCallsPage: React.FC = () => {
                             <Typography component="span" sx={{ fontSize: 12, color: SVC.hint }}>{data.by_state[s] || 0}</Typography>
                         </Box>} />
                     ))}
+                    <Tab value="" data-testid="svc-state-all" label={<Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>הכול<Typography component="span" sx={{ fontSize: 12, color: SVC.hint }}>{data ? total : ''}</Typography></Box>} />
                 </Tabs>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', p: 1.5 }}>
                     <TextField size="small" placeholder="חיפוש: מספר, לקוח, נושא, איש קשר, טלפון" value={q} onChange={e => setQ(e.target.value)} sx={{ flex: 1, minWidth: 220, maxWidth: 440, '& .MuiInputBase-root': { height: 36 } }}
                         InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} inputProps={{ 'data-testid': 'svc-search' }} />
-                    <ToggleButtonGroup size="small" exclusive value={active ? 'open' : 'closed'} onChange={(_, v) => v && setActive(v === 'open')} sx={{ height: 36 }}>
+                    <ToggleButtonGroup size="small" exclusive value={active ? 'open' : 'closed'} onChange={(_, v) => { if (!v) return; setActive(v === 'open'); setState(v === 'open' ? DEFAULT_STATE : ''); }} sx={{ height: 36 }}>
                         <ToggleButton value="open">פתוחות</ToggleButton>
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
@@ -192,11 +204,12 @@ const ServiceCallsPage: React.FC = () => {
                     <ViewsMenu current={current} onApply={applyView} />
                 </Box>
                 {canWrite && selected.length > 0 && (
-                    <BulkBar docnos={selected} canAssign={isManager} onClear={() => setSelection(NO_SELECTION)} onDone={() => { setSelection(NO_SELECTION); load(); }} />
+                    <BulkBar docnos={selected} canAssign={isManager} canState={checkPermission(user, 'service_calls.bulk_state', 'write')}
+                        closeCodes={data?.close_codes} waitReasons={data?.wait_reasons} onClear={() => setSelection(NO_SELECTION)} onDone={() => { setSelection(NO_SELECTION); load(); }} />
                 )}
                 <Box sx={{ height: { xs: 560, md: 'calc(100vh - 330px)' }, minHeight: 420, borderTop: 1, borderColor: SVC.border }}>
                     <DataGrid rows={data?.rows || []} columns={columns} getRowId={r => r.docno} loading={loading} rowCount={data?.total || 0}
-                        paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100, 200]}
+                        paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100]}
                         checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
                         disableColumnMenu disableRowSelectionOnClick rowHeight={56} columnHeaderHeight={38}
                         getRowClassName={p => (p.id === open ? 'svc-row-open' : '')} slots={{ noRowsOverlay: NoRows }}

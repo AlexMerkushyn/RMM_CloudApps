@@ -59,6 +59,18 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         // the queue
         await page.goto(`${BASE}/service-calls`);
         await page.getByTestId('svc-page').waitFor();
+        // owner 2026-11-22: the queue opens on «ממתינה להקצאה» (first tab), «הכול» is the last tab
+        await page.getByTestId('svc-states').getByRole('tab', { selected: true }).waitFor({ timeout: 20000 });   // after the data came
+        const tabNames = await page.getByTestId('svc-states').getByRole('tab').allInnerTexts();
+        const selectedTab = await page.getByTestId('svc-states').getByRole('tab', { selected: true }).innerText();
+        check('default tab «ממתינה להקצאה», first; «הכול» last', /^ממתינה להקצאה/.test(selectedTab) && /^ממתינה להקצאה/.test(tabNames[0]) && /^הכול/.test(tabNames[tabNames.length - 1]),
+            tabNames.map(t => t.replace(/\s+/g, ' ')).join(' | ').slice(0, 160));
+        const pager = await page.locator('.MuiTablePagination-root').innerText().catch(() => '');
+        await page.locator('.MuiTablePagination-select').first().click().catch(() => undefined);
+        const sizes = await page.getByRole('option').allInnerTexts().catch(() => []);
+        await page.keyboard.press('Escape');
+        check('page sizes up to 100 (the free grid refuses 200)', sizes.length > 0 && !sizes.includes('200'), `${sizes.join(',')} ${pager.slice(0, 30)}`);
+        await page.getByTestId('svc-state-all').click();
         await page.locator('.MuiDataGrid-row').first().waitFor({ timeout: 20000 });
         check('menu item «קריאות שירות»', await page.getByRole('link', { name: 'קריאות שירות' }).count() >= 1);
         check('freshness chip', /עודכן מ-Priority|הסנכרון האחרון נכשל/.test(await page.getByTestId('svc-freshness').innerText()));
@@ -114,6 +126,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('svc-back').click();
         await page.getByTestId('svc-search').waitFor();
         await page.getByTestId('svc-search').fill('');
+        await page.getByTestId('svc-state-all').click();
         // VIP and «סגורות»
         // the grid draws only the rows on screen (56px rows since the redesign) — compare the footer's total, not the drawn rows
         const footerTotal = async (n) => {
@@ -157,6 +170,18 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('svc-bulk-result').waitFor();
         check('mass «שחרור»: a preview per ticket', (await page.getByTestId('svc-bulk-result').innerText()).length > 0);
         await page.getByRole('button', { name: 'ביטול' }).click();
+        // «שינוי מצב» (owner 2026-11-22, its own permission — the e2e user is Creator): only the preview, never «ביצוע»
+        if (await page.getByTestId('svc-bulk-state').count()) {
+            await page.getByTestId('svc-bulk-state').click();
+            await page.getByTestId('svc-bulk-state-dialog').waitFor();
+            await page.getByTestId('svc-bulk-state-dialog').getByLabel('איך נסגרו').click();
+            await page.getByRole('option').first().click();
+            await page.getByTestId('svc-bulk-state-preview').click();
+            await page.getByTestId('svc-bulk-result').waitFor();
+            const pv = await page.getByTestId('svc-bulk-result').innerText();
+            check('mass «שינוי מצב»: a preview with the Priority warning', pv.includes('נכתב ל-Priority') && /תיסגר|דילוג|סגורה|כבר/.test(pv), pv.replace(/\n/g, ' ').slice(0, 140));
+            await page.getByRole('button', { name: 'ביטול' }).click();
+        } else check('mass «שינוי מצב» button (Creator has «שינוי מצב לכמה קריאות»)', false);
         await page.getByRole('button', { name: 'ניקוי הסימון' }).click();
         await page.getByTestId('svc-bulk').waitFor({ state: 'detached' });
         writes.length = 0;

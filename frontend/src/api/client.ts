@@ -172,6 +172,7 @@ export interface ModuleSettings {
 }
 
 /** The shared Priority connection (backend routers/priority_connection.py) */
+export interface PriorityUsageDay { day: string; total: number; modules: Record<string, number> }
 export interface PriorityConnection {
     base_url: string; api_user: string; api_pass_set: boolean; is_mock_mode: boolean; configured: boolean; updated_at: string | null;
     used_by: { key: string; label: string; on: boolean; note: string }[];
@@ -1076,6 +1077,7 @@ export const api = {
     getModules: () => client.get<ModuleSettings>('/system/modules').then(r => r.data),
     updateModules: (data: ModuleSettings) => client.put<ModuleSettings>('/system/modules', data).then(r => r.data),
     priorityConnection: () => client.get<PriorityConnection>('/priority-connection').then(r => r.data),
+    priorityUsage: () => client.get<{ days: PriorityUsageDay[] }>('/priority-connection/usage').then(r => r.data),
     savePriorityConnection: (body: { base_url: string; api_user: string; api_pass: string; is_mock_mode: boolean }) =>
         client.put<PriorityConnection>('/priority-connection', body).then(r => r.data),
     testPriorityConnection: (body: { base_url: string; api_user: string; api_pass: string }) =>
@@ -1730,7 +1732,8 @@ export const api = {
     svcViews: () => client.get<SvcViews>('/service-calls/views').then(r => r.data),
     svcViewSave: (name: string, query: SvcViewQuery, shared = false) => client.post<SvcViews>('/service-calls/views', { name, query, shared }).then(r => r.data),
     svcViewDelete: (id: number) => client.delete<SvcViews>(`/service-calls/views/${id}`).then(r => r.data),
-    svcBulk: (data: { action: 'assign' | 'release' | 'tag_add' | 'tag_remove' | 'due'; docnos: string[]; user_id?: string; note?: string; tag?: string; due_at?: string | null; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
+    svcBulk: (data: { action: 'assign' | 'release' | 'tag_add' | 'tag_remove' | 'due' | 'state'; docnos: string[]; user_id?: string; note?: string; tag?: string; due_at?: string | null;
+        state?: string; close_code?: string; wait_reason?: string; follow_up_at?: string; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
     svcTags: (docno: string, data: { add?: string[]; remove?: string[] }) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tags`, data).then(r => r.data),
     svcDue: (docno: string, due_at: string | null) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/due`, { due_at }).then(r => r.data),
     svcFileUpload: (docno: string, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/files`, fd).then(r => r.data); },

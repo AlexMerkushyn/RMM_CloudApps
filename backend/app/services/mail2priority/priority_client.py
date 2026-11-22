@@ -27,6 +27,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 import httpx
 
@@ -172,6 +173,9 @@ class PriorityAPIClient:
         # Matches excluded in the last lookup because of the client status: [(custname, status)]
         self.last_excluded: list[tuple[str, str]] = []
         self._http: httpx.Client | None = None
+        # portal addition (not in the original): called once per HTTP request sent — the API is paid per call, the portal
+        # counts them (`priority_sync.port.count`, «חיבור ל-Priority» → «קריאות API»). Never changes the request itself.
+        self.on_call: Callable[[], None] | None = None
 
         if not is_mock:
             self._http = httpx.Client(
@@ -216,6 +220,11 @@ class PriorityAPIClient:
         last_exc: PriorityError | None = None
 
         for attempt in range(1, retries + 1):
+            if self.on_call is not None:
+                try:
+                    self.on_call()
+                except Exception:
+                    pass
             try:
                 resp = self._http.request(method, self._url(path), params=params, content=content)
             except httpx.TransportError as exc:

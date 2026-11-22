@@ -38,7 +38,8 @@ GET  /service-calls/presence/{user_id}/history            own, or a manager — 
 GET  /service-calls/tv                                    service_calls.tv or service_calls.work (read) — «מסך טלוויזיה»
 POST /service-calls/transfers/{id}/accept|decline|cancel   the receiver / the sender or a manager — a hand-over with acceptance
 GET|POST /service-calls/views, DELETE /service-calls/views/{id}   saved queue views (own; shared — «שיבוץ וניהול» / settings)
-POST /service-calls/bulk                                  service_calls.work:write — «שיבוץ ל…» (a manager) / «שחרור» (own), preview first
+POST /service-calls/bulk                                  service_calls.work:write — «שיבוץ ל…» (a manager) / «שחרור» (own), preview first;
+                                                          «שינוי מצב» (action state) also needs service_calls.bulk_state
 GET /service-calls/checklists|action-templates (work:read), POST|PUT|DELETE …/{id} (settings:write) — checklists, «פעולות מוכנות»
 POST /service-calls/tickets/{docno}/checklist             service_calls.work:write — items → tasks (a checklist or a «נהלי עבודה» procedure)
 POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
@@ -262,7 +263,7 @@ async def tickets(
     by_state = dict((await db.execute(select(SvcTicket.state, func.count()).where(SvcTicket.prio_active.is_(active))
                                       .group_by(SvcTicket.state))).all())
     return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules) for r in rows],
-            "by_state": by_state, "states": cfg.STATES,
+            "by_state": by_state, "states": cfg.STATES, "close_codes": cfg.CLOSE_CODES, "wait_reasons": cfg.WAIT_REASONS,
             "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
             "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None}
 
@@ -1216,6 +1217,10 @@ class BulkIn(BaseModel):
     note: Optional[str] = Field(None, max_length=300)
     tag: Optional[str] = Field(None, max_length=60)
     due_at: Optional[datetime] = None
+    state: Optional[str] = Field(None, max_length=16)          # action «state»: «closed» / «waiting»
+    close_code: Optional[str] = Field(None, max_length=32)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    follow_up_at: Optional[datetime] = None
     dry_run: bool = True
 
 
@@ -1225,7 +1230,9 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     try:
         due = body.due_at.replace(tzinfo=body.due_at.tzinfo or cfg.TZ) if body.due_at else None
-        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "", body.tag or "", due)
+        until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
+        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "", body.tag or "", due,
+                               state=body.state or "", close_code=body.close_code, wait_reason=body.wait_reason, follow_up_at=until)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     if not body.dry_run:
@@ -1233,6 +1240,8 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
             _queue_push()
         await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_BULK", module="service_calls.work", status=200,
                               ip_address=client_ip(request), details={"action": body.action, "to": to.username if to else None,
+                                                                       **({"state": body.state, "close_code": body.close_code,
+                                                                           "wait_reason": body.wait_reason} if body.action == "state" else {}),
                                                                        "done": [r["docno"] for r in out["rows"] if r["ok"]][:100], "skipped": out["skipped"]})
     return out
 

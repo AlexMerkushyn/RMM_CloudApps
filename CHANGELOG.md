@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — mass «שינוי מצב» with its own permission** (owner 2026-11-22).
+  - Mark tickets in the queue → «שינוי מצב» → «נסגרה» (with «איך נסגרו») or «ממתינה» (reason and until when). «מה יקרה» shows each ticket first; «ביצוע» changes each one as from its own card and writes the status to Priority (while «כתיבה ל-Priority» is on).
+  - New permission `service_calls.bulk_state` «שינוי מצב לכמה קריאות» (none / write; not part of «שיבוץ וניהול», not given to the manager of the day). It allows others' tickets and closing tickets nobody took; «ממתינה» only for a ticket someone works on. The owner and the Priority technician stay; the required-task, lab and version checks stay. It does not allow changing someone else's ticket from its card.
+  - Backend: `queue.bulk(action="state")`, `queue.state_refusal` (the preview), `actions.move(bulk=True)`. Case `test_bulk_state_change`, mutation-checked.
+- **«קריאות שירות» — the queue opens on «ממתינה להקצאה»** (owner 2026-11-22): it is the first tab and the default; «הכול» is the last tab. A search started on the default tab moves to «הכול»; «סגורות» shows every state; a dashboard link with its own filter opens on «הכול».
+- **«קריאות שירות» — no «200» rows per page**: the free DataGrid refuses more than 100 per page, so the option did nothing. Now 25 / 50 / 100 (no other grid in the portal offered more).
+- **Priority — every paid call is counted, per module** (gaps found 2026-11-22).
+  - The shared client counts each HTTP request it sends (`PriorityAPIClient.on_call`, a portal addition; retries too): Mail2Priority, WhatsApp, «עוזר קולי» and the connection test now count like service calls and the employees sync.
+  - «חיבור ל-Priority» → «מי משתמש בחיבור»: «קריאות שירות» and «עוזר קולי» are listed (both use the connection and its MOCK), each module shows «היום / 14 ימים», plus the total of the day (`GET /priority-connection/usage`). The MOCK hint names all of them.
+  - The employees-sync card «קריאות ל-Priority (המודול הזה)» now sums only its own calls.
+- **WhatsApp — «מגבלת קריאות פתוחות» counts production's initial status**: the default statuses are «שיבוץ טכנאי», «שיבוץ לטכנאי», «קריאה חדשה» (it was the test company's only, so on production the limit counted nothing). The old default is upgraded by itself; a changed list stays.
+- Help: `service-calls/overview` (tabs, page size, «שינוי מצב»), `admin/priority-connection`, `admin/priority-api`, `bots/whatsapp-flow`, `users/permissions-reference`. The e2e `modules` expected 18 cards — now 19 (stale since «קריאות שירות» was added).
+
 - **«מרכז הידע»: a guide to Priority in the portal** — new article `admin/priority-api` («Priority בפורטל — שדות, API ואיפה הם משמשים», owner 2026-11-22). It covers:
   - who uses Priority (service calls, Mail2Priority, WhatsApp, voice assistant, employees and customers sync);
   - the connection, MOCK and call counting;

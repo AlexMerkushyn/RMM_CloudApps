@@ -42,11 +42,14 @@ const UsageCard: React.FC = () => {
     const load = useCallback(() => api.psUsage().then(setU).catch(() => undefined), []);
     useEffect(() => { load(); }, [load]);
     if (!u) return null;
-    const ops = Array.from(new Set(u.days.flatMap(d => Object.keys(d.calls))));
+    // only this module's ops — the same Redis day also counts «קריאות שירות», Mail2Priority, WhatsApp and «עוזר קולי»
+    // (all modules together: «חיבור ל-Priority» → «מי משתמש בחיבור»)
+    const ops = Array.from(new Set(u.days.flatMap(d => Object.keys(d.calls)))).filter(o => o in OPS);
+    const mine = (d: { calls: Record<string, number> }) => ops.reduce((a, o) => a + (d.calls[o] || 0), 0);
     return (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="ps-usage">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
-                <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>קריאות ל-Priority (המודול הזה) — 14 ימים: {u.days.reduce((a, d) => a + d.total, 0)}</Typography>
+                <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>קריאות ל-Priority (המודול הזה) — 14 ימים: {u.days.reduce((a, d) => a + mine(d), 0)}</Typography>
                 <Typography variant="body2" color="text.secondary">עותק הלקוחות: {dt(u.customers_fetched_at)}</Typography>
                 <Button size="small" disabled={busy} onClick={async () => {
                     setBusy(true);
@@ -56,13 +59,13 @@ const UsageCard: React.FC = () => {
                 }}>רענון עותק הלקוחות</Button>
             </Box>
             <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
-                הלקוחות נשמרים בפורטל ומתעדכנים בקריאה אחת; אנשי קשר נקראים 20 לקוחות בקריאה; מפתח איש קשר חדש מגיע בתשובה ליצירה. Mail2Priority ו-WhatsApp נספרים בנפרד.
+                הלקוחות נשמרים בפורטל ומתעדכנים בקריאה אחת; אנשי קשר נקראים 20 לקוחות בקריאה; מפתח איש קשר חדש מגיע בתשובה ליצירה. שאר המודולים נספרים בנפרד — הכול יחד ב«חיבור ל-Priority».
             </Typography>
             {ops.length === 0 ? <Typography variant="body2" color="text.secondary">אין קריאות</Typography> : (
                 <Box sx={{ overflow: 'auto' }}><Table size="small">
                     <TableHead><TableRow><TableCell>יום</TableCell>{ops.map(o => <TableCell key={o} sx={{ fontSize: 12 }}>{OPS[o] || o}</TableCell>)}<TableCell>סה"כ</TableCell></TableRow></TableHead>
-                    <TableBody>{u.days.filter(d => d.total).map(d => (
-                        <TableRow key={d.day}><TableCell>{new Date(d.day).toLocaleDateString('he-IL')}</TableCell>{ops.map(o => <TableCell key={o}>{d.calls[o] || ''}</TableCell>)}<TableCell sx={{ fontWeight: 700 }}>{d.total}</TableCell></TableRow>
+                    <TableBody>{u.days.filter(d => mine(d)).map(d => (
+                        <TableRow key={d.day}><TableCell>{new Date(d.day).toLocaleDateString('he-IL')}</TableCell>{ops.map(o => <TableCell key={o}>{d.calls[o] || ''}</TableCell>)}<TableCell sx={{ fontWeight: 700 }}>{mine(d)}</TableCell></TableRow>
                     ))}</TableBody>
                 </Table></Box>
             )}

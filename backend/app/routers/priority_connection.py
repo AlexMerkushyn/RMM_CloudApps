@@ -33,13 +33,22 @@ async def users_of(db: AsyncSession) -> list[dict]:
     from app.core.permissions import module_enabled
     from app.dependencies import get_module_settings
     from app.models.whatsapp import WhatsAppSettings
+    from app.models.service_calls import SvcSettings
+    from app.models.voice_ai import VoiceAiSettings
     ms = await get_module_settings(db)
     wa = await db.get(WhatsAppSettings, 1)
+    svc = await db.get(SvcSettings, 1)
+    voice = await db.get(VoiceAiSettings, 1)
     return [
         {"key": "mail2priority", "label": "Mail2Priority", "on": module_enabled(ms, "mail2priority"), "note": "פתיחת קריאות ממיילים"},
         {"key": "whatsapp", "label": "WhatsApp", "on": module_enabled(ms, "whatsapp") and (wa is None or wa.priority_source == "m2p"),
          "note": "פתיחת קריאות מ-WhatsApp" if wa is None or wa.priority_source == "m2p" else "משתמש בחיבור משלו"},
         {"key": "priority_sync", "label": "סנכרון עובדים ↔ Priority", "on": module_enabled(ms, "priority_sync"), "note": "אנשי קשר ולקוחות"},
+        {"key": "service_calls", "label": "קריאות שירות", "on": module_enabled(ms, "service_calls"),
+         "note": "קריאת הקריאות ותשובות" + ("; כתיבת סטטוס, טכנאי ותשובות ללקוח" if svc is not None and svc.writes_enabled
+                                             else " — «כתיבה ל-Priority» כבויה, רק קריאה")},
+        {"key": "voice_ai", "label": "עוזר קולי", "on": module_enabled(ms, "voice_ai") and bool(voice is not None and voice.enabled),
+         "note": "זיהוי המתקשר ופתיחת קריאה בסוף השיחה"},
     ]
 
 
@@ -48,6 +57,27 @@ def _out(row, used: list) -> dict:
             "api_pass_set": bool(row and row.priority_api_pass_enc), "is_mock_mode": bool(row.is_mock_mode) if row else True,
             "configured": bool(row and row.priority_base_url and row.priority_api_user and row.priority_api_pass_enc),
             "updated_at": row.updated_at.replace(tzinfo=timezone.utc).isoformat() if row and row.updated_at else None, "used_by": used}
+
+
+# which module made a counted call (`priority_sync.port.count` op → the module's key in `users_of`)
+OP_MODULE = {"m2p": "mail2priority", "wa": "whatsapp", "voice": "voice_ai", "check": "check"}
+
+
+def module_of(op: str) -> str:
+    return "service_calls" if op.startswith("svc_") else OP_MODULE.get(op, "priority_sync")
+
+
+@router.get("/usage")
+async def usage(_u: User = Depends(read)):
+    """Paid Priority calls per day and module, 14 days (Redis `prio:api:<UTC day>`; the client is counted per HTTP request)."""
+    from app.services.priority_sync.port import usage as days
+    out = []
+    for d in await run_in_threadpool(days, 14):
+        mods: dict[str, int] = {}
+        for op, n in d["calls"].items():
+            mods[module_of(op)] = mods.get(module_of(op), 0) + n
+        out.append({"day": d["day"], "total": d["total"], "modules": mods})
+    return {"days": out}
 
 
 @router.get("")
