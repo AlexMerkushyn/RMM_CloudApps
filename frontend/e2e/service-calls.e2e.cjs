@@ -99,7 +99,15 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('the side panel: «פרטי הקריאה» unfolds', (await page.getByTestId('svc-peek').innerText()).includes('מספר לקוח'));
         const box = await page.getByTestId('svc-peek').boundingBox();
         const vw = page.viewportSize().width;
-        check('the summary opens on the right (owner 2026-11-22)', box && Math.abs(box.x + box.width - vw) < 4, box ? `${Math.round(box.x)}+${Math.round(box.width)} of ${vw}` : 'no box');
+        // owner 2026-11-22 (the «Service Calls v2» design): on a wide screen the panel is a column on the right and the queue narrows beside it
+        const grid = await page.locator('.MuiDataGrid-root').boundingBox();
+        check('the summary is docked on the right, the queue narrows beside it',
+            box && grid && await page.getByTestId('svc-peek').getAttribute('data-docked') === '1' && box.x >= grid.x + grid.width - 2 && box.x + box.width > vw - 60 && grid.width > 400,
+            box && grid ? `peek ${Math.round(box.x)}+${Math.round(box.width)}, grid ${Math.round(grid.x)}+${Math.round(grid.width)} of ${vw}` : 'no box');
+        await page.keyboard.press('Escape');
+        await page.getByTestId('svc-peek').waitFor({ state: 'detached', timeout: 5000 }).then(() => check('Esc closes the docked panel', true), () => check('Esc closes the docked panel', false));
+        await page.locator('.MuiDataGrid-row').first().click();
+        await page.getByTestId('svc-peek').waitFor();
         await page.getByTestId('svc-open-page').click();
         await page.waitForURL(u => u.pathname === `/service-calls/ticket/${docno}`);
         await page.getByTestId('svc-card').waitFor();
@@ -219,7 +227,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('svc-reply-text').fill('שלום, בודקים את התקלה');
             await page.getByTestId('svc-reply-send').click();
             await page.getByTestId('svc-msg-reply').first().waitFor();
-            check('reply: shown as «טכנאי», «ממתין»', (await page.getByTestId('svc-msg-reply').first().innerText()).includes('ממתין'));
+            check('reply: shown as «טכנאי», «ממתין»', (await page.getByTestId('svc-msg-reply').last().innerText()).includes('ממתין'));
+            // owner 2026-11-22: a conversation — oldest first (our new reply is the last bubble), ours on the left, the reply box under it
+            const bubbles = page.getByTestId('svc-chat').locator('[data-testid^="svc-msg-"]');
+            const lastKind = await bubbles.last().getAttribute('data-testid');
+            const chatBox = await page.getByTestId('svc-chat').boundingBox();
+            const replyBox = await page.getByTestId('svc-msg-reply').last().boundingBox();
+            const composerBox = await page.getByTestId('svc-reply-text').boundingBox();
+            check('chat: the newest at the bottom, ours on the left, the reply box under the messages',
+                lastKind === 'svc-msg-reply' && replyBox && chatBox && replyBox.x - chatBox.x < 40 && composerBox && composerBox.y > replyBox.y
+                && (await page.getByTestId('svc-chat-count').innerText()).length > 0, `${lastKind}`);
             await page.getByRole('tab', { name: /^פנימי/ }).click();
             await page.getByTestId('svc-note-text').fill('לבדוק ספק כוח');
             await page.getByTestId('svc-note-send').click();

@@ -11,6 +11,7 @@ import type { SvcMessage, SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { ActionButton } from './SvcKits';
 import { MOVE_LABEL, OUT_COLOR, dt, localInput, payloadText } from './svcTicketUtil';
+import { SVC } from './svcStyle';
 
 export const Field: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, value }) => (
     <Box sx={{ display: 'flex', gap: 1, py: 0.5 }}>
@@ -211,31 +212,46 @@ export const OutboxList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
     );
 };
 
-const MSG_STYLE: Record<string, { bg: string; label: string }> = {
-    customer: { bg: '#F5F9FC', label: 'לקוח' },
-    reply: { bg: '#E1F5FE', label: 'טכנאי' },
-    unknown: { bg: '#F5F9FC', label: 'לא מזוהה' },
-    internal: { bg: '#FFF8E1', label: 'פנימי בלבד' },
+const MSG_STYLE: Record<string, { bg: string; border: string; label: string }> = {
+    customer: { bg: '#F5F7FA', border: '#E3E8EF', label: 'לקוח' },
+    reply: { bg: '#EAF7FC', border: '#B3E5FC', label: 'טכנאי' },
+    unknown: { bg: '#F5F7FA', border: '#E3E8EF', label: 'לא מזוהה' },
+    internal: { bg: '#FFF8E1', border: '#FFE082', label: 'פנימי בלבד' },
 };
 const SOURCE: Record<string, string> = { bots: 'מייל / WhatsApp / עוזר קולי', priority: 'Priority', portal: 'הפורטל', internal: 'הפורטל', unknown: '' };
 
-export const MessageList: React.FC<{ items: SvcMessage[]; empty: string }> = ({ items, empty }) => (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        {items.length === 0 && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
-        {items.map(m => (
-            <Box key={m.id} sx={{ px: 1.75, py: 1.25, borderRadius: '10px', bgcolor: MSG_STYLE[m.kind]?.bg }} data-testid={`svc-msg-${m.kind}`}>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 0.5 }}>
-                    <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{m.author || MSG_STYLE[m.kind]?.label}</Typography>
-                    <Typography sx={{ fontSize: 12, color: '#78909C' }}>{MSG_STYLE[m.kind]?.label}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
-                    {m.send_state && <Chip size="small" label={m.send_state} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} sx={{ height: 20 }} />}
-                    <Typography sx={{ flex: 1, textAlign: 'left', fontSize: 12, color: '#78909C' }}>{dt(m.at)}</Typography>
-                </Box>
-                <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>
-                {m.send_error && <Typography variant="caption" color="error" display="block">{m.send_error}</Typography>}
-            </Box>
-        ))}
-    </Box>
-);
+/**
+ * The messages. `chat` (owner 2026-11-22, the «Service Calls v2» design): a conversation — oldest first, the customer's
+ * bubbles on the right (the start), ours on the left (the end), at most 86% wide. Otherwise (internal notes) full width, newest first.
+ */
+export const MessageList: React.FC<{ items: SvcMessage[]; empty: string; chat?: boolean }> = ({ items, empty, chat }) => {
+    const list = chat ? [...items].reverse() : items;           // the API sends newest first
+    return (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+            {list.length === 0 && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
+            {list.map(m => {
+                const st = MSG_STYLE[m.kind] || MSG_STYLE.unknown;
+                return (
+                    <Box key={m.id} sx={{ display: 'flex', justifyContent: chat && m.kind === 'reply' ? 'flex-end' : 'flex-start' }}>
+                        <Box sx={{ maxWidth: chat ? '86%' : '100%', width: chat ? 'auto' : '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 0.75,
+                            px: 1.75, py: 1.25, borderRadius: '10px', bgcolor: st.bg, border: 1, borderColor: st.border }} data-testid={`svc-msg-${m.kind}`}>
+                            {/* one line: the author, «לקוח · מקור» (cut with «…» when narrow), the send state, the time at the far end */}
+                            <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'baseline', minWidth: 0 }}>
+                                <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>{m.author || st.label}</Typography>
+                                <Typography component="span" title={SOURCE[m.source] || undefined} sx={{ fontSize: 12.5, color: SVC.hint, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+                                    {st.label}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
+                                {m.send_state && <Chip size="small" label={m.send_state} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} sx={{ height: 20, alignSelf: 'center', flexShrink: 0 }} />}
+                                <Typography component="span" sx={{ ml: 'auto', pl: 1, fontSize: 12, color: SVC.hint, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', flexShrink: 0 }}>{dt(m.at)}</Typography>
+                            </Box>
+                            <Typography sx={{ fontSize: 14, lineHeight: 1.55, color: '#37474F', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>
+                            {m.send_error && <Typography variant="caption" color="error" display="block">{m.send_error}</Typography>}
+                        </Box>
+                    </Box>
+                );
+            })}
+        </Box>
+    );
+};
 
 /** The reply box (redesign 2026-11-22): a framed text area, the template picker and the send button in its bottom bar. */
 export const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean>; templates?: { id: number; title: string; text: string }[]; initialText?: string; tone?: 'reply' | 'note' }> = ({ label, button, testid, confirm, onSend, templates, initialText, tone = 'reply' }) => {

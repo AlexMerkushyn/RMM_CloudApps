@@ -116,17 +116,24 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
             </Tabs>
             <Box sx={{ p: { xs: 1.5, md: 2 }, ...pad }}>
                 {tab === 'chat' && <Box data-testid="svc-chat">
-                    {t.mine && t.prio_active && <DraftButton t={t} onDraft={text => setDraft(d => ({ text, n: d.n + 1 }))} />}
-                    {t.mine && t.prio_active && <Composer key={draft.n} initialText={draft.text} label="תשובה ללקוח…" button="שליחה ללקוח" testid="svc-reply"
-                        confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
-                        templates={t.templates} onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />}
-                    <MessageList items={chat} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
-                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', mt: 1.5 }}>
+                    {/* owner 2026-11-22 («Service Calls v2»): a conversation, oldest first, the reply box under it */}
+                    <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mb: 1.25 }}>
+                        <Typography sx={{ fontSize: 15, fontWeight: 600 }}>היסטוריית התכתבות</Typography>
+                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-chat-count">{chat.length === 1 ? 'הודעה אחת' : `${chat.length} הודעות`}</Typography>
+                    </Box>
+                    <MessageList chat items={chat} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
+                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', mt: 1.25 }}>
                         {t.full_text && <Button size="small" variant="text" onClick={() => setFull(!full)} sx={{ fontSize: 13, px: 0.5, minWidth: 0 }} data-testid="svc-full-toggle">
                             {full ? 'הסתרת הטקסט המלא' : 'הצגת הטקסט המלא מ-Priority'}</Button>}
                         {t.body_read_at && <Typography variant="caption" color="text.secondary">הטקסט נקרא מ-Priority {dt(t.body_read_at)}</Typography>}
                     </Box>
                     {full && t.full_text && <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', bgcolor: SVC.elevated, p: 1.5, borderRadius: 2, mt: 1 }} data-testid="svc-full">{t.full_text}</Typography>}
+                    {t.mine && t.prio_active && <Box sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: SVC.border }}>
+                        <DraftButton t={t} onDraft={text => setDraft(d => ({ text, n: d.n + 1 }))} />
+                        <Composer key={draft.n} initialText={draft.text} label="תשובה ללקוח… (תתווסף לטקסט הקריאה ב-Priority)" button="שליחה ללקוח" testid="svc-reply"
+                            confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
+                            templates={t.templates} onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />
+                    </Box>}
                 </Box>}
                 {tab === 'internal' && <Box data-testid="svc-internal">
                     <TaskList t={t} onCard={onCard} />

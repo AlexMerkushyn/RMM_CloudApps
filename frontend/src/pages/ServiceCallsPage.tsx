@@ -8,7 +8,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
+    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, useMediaQuery, useTheme, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
     ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel } from '@mui/x-data-grid';
@@ -62,6 +62,14 @@ const ServiceCallsPage: React.FC = () => {
     const [tag, setTag] = useState<string>(() => params.get('tag') || '');
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     const open = params.get('t');
+    const theme = useTheme();
+    const docked = useMediaQuery(theme.breakpoints.up('lg'));     // ≥1200px: the ticket beside the queue
+    useEffect(() => {      // Esc closes the docked panel like it closed the drawer (not while a dialog / menu of it is open)
+        if (!open || !docked) return;
+        const h = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.MuiModal-root:not(.MuiModal-hidden)')) setParams({}); };
+        window.addEventListener('keydown', h);
+        return () => window.removeEventListener('keydown', h);
+    }, [open, docked, setParams]);
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
     const [more, setMore] = useState<HTMLElement | null>(null);
@@ -167,7 +175,14 @@ const ServiceCallsPage: React.FC = () => {
             {data && !data.monitor_from && (
                 <Alert severity="warning" sx={{ mb: 2 }}>עוד לא נקבע «מעקב מתאריך» — הקריאות לא נקראות מ-Priority. {canSettings ? 'קובעים אותו בהגדרות המודול.' : 'פנו למנהל המערכת.'}</Alert>
             )}
-            <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden' }}>
+            {/* a wide screen: the ticket is a column on the right and the queue narrows (owner 2026-11-22); narrower — a drawer over it */}
+            <Box sx={{ display: 'flex', gap: 2, alignItems: 'stretch' }}>
+            {open && docked && (
+                <Paper variant="outlined" sx={{ ...cardSx, width: { lg: 480, xl: 540 }, flexShrink: 0, position: 'relative', overflow: 'hidden' }} data-testid="svc-peek-dock">
+                    <Box sx={{ position: 'absolute', inset: 0 }}><TicketPeek docked docno={open} onClose={() => setParams({})} onChanged={load} /></Box>
+                </Paper>
+            )}
+            <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden', flex: 1, minWidth: 0 }}>
                 <Tabs value={data ? state : false} onChange={(_, v) => setState(v)} variant="scrollable" allowScrollButtonsMobile data-testid="svc-states"
                     sx={{ minHeight: 44, px: 1, borderBottom: 1, borderColor: SVC.border, '& .MuiTab-root': { minHeight: 44, px: 1.5, fontSize: 13.5, color: 'text.secondary' }, '& .Mui-selected': { color: 'primary.dark', fontWeight: 600 } }}>
                     {data && states.map(s => (
@@ -226,10 +241,11 @@ const ServiceCallsPage: React.FC = () => {
                         }} />
                 </Box>
             </Paper>
+            </Box>
             <CallTicketsDialog callId={params.get('call')} canWrite={canWrite} onClose={() => setParams({})} />
             {/* the RTL theme flips horizontal anchors: «left» is drawn on the right side of the screen (owner 2026-11-22: the summary opens on the right) */}
-            <Drawer anchor="left" open={!!open} onClose={() => setParams({})} slotProps={{ paper: { sx: { boxShadow: '0 8px 24px rgba(0,168,232,.16)' } } }}>
-                {open && <TicketPeek docno={open} onClose={() => setParams({})} onChanged={load} />}
+            <Drawer anchor="left" open={!!open && !docked} onClose={() => setParams({})} slotProps={{ paper: { sx: { boxShadow: '0 8px 24px rgba(0,168,232,.16)' } } }}>
+                {open && !docked && <TicketPeek docno={open} onClose={() => setParams({})} onChanged={load} />}
             </Drawer>
         </Box>
     );
