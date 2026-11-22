@@ -54,6 +54,13 @@ DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], 
 # what the portal writes to Priority when a person moves a ticket (state → CALLSTATUSCODE; "" = do not change the status);
 # «unassigned» = «שחרור» (the ticket goes back to the pool; the technician goes back to the first «nobody yet» login).
 # Codes that exist in both companies; production also has «ממתין ללקוח» — the owner may choose it for «waiting».
+# Priority's own rule (owner 2026-11-22): assigning a technician moves the ticket to this status by itself, and its workflow
+# refuses that jump from «שיבוץ לטכנאי». The portal therefore writes the technician only at «תחילת טיפול» and, for another status,
+# as two writes (the technician, then the status) — actions._plan. Empty = Priority has no such rule (one write with both).
+DEFAULT_TECH_SETS_STATUS = "תחילת טיפול"
+# «שחרור» goes through this status first when Priority is elsewhere (live test 2026-11-22: «הקפאה» → «החזרה לשיבוץ» is refused,
+# «הקפאה» → «תחילת טיפול» → «החזרה לשיבוץ» goes). Empty = straight to the «unassigned» status.
+DEFAULT_RELEASE_VIA = "תחילת טיפול"
 DEFAULT_WRITE_STATUS = {"unassigned": "החזרה לשיבוץ", "assigned": "לביצוע", "in_progress": "תחילת טיפול", "waiting": "הקפאה", "closed": "נסגרה",
                         "onsite": "", "quote": "", "lab": ""}
 WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיעה", "lab": "מעבדה", "phone": "טלפון", "other": "אחר"}
@@ -158,6 +165,10 @@ def normalize_rules(raw: Optional[dict]) -> dict:
     out = {k: (_codes(raw[k]) if k in raw else list(v)) for k, v in DEFAULT_RULES.items()}
     ws = raw.get("write_status") if isinstance(raw.get("write_status"), dict) else {}
     out["write_status"] = {st: (str(ws[st]).strip()[:32] if st in ws and ws[st] is not None else code) for st, code in DEFAULT_WRITE_STATUS.items()}
+    tss = raw.get("technician_sets_status", DEFAULT_TECH_SETS_STATUS)
+    out["technician_sets_status"] = str(tss).strip()[:32] if tss is not None else ""
+    via = raw.get("release_via", DEFAULT_RELEASE_VIA)
+    out["release_via"] = str(via).strip()[:32] if via is not None else ""
     return out
 
 
@@ -428,7 +439,7 @@ def validate_update(body: dict) -> dict:
     if "rules" in body:
         if not isinstance(body["rules"], dict):
             raise SettingsError("כללים לא תקינים")
-        keys = set(DEFAULT_RULES) | {"write_status"}
+        keys = set(DEFAULT_RULES) | {"write_status", "technician_sets_status", "release_via"}
         out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in keys}})
     if "auto_rules" in body:
         if not isinstance(body["auto_rules"], dict):

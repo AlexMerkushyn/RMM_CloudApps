@@ -94,28 +94,62 @@ async def _bump(db: AsyncSession, t: SvcTicket, version: int, **values) -> None:
         raise ActionError(409, "הקריאה עודכנה בינתיים" + (f" — היא אצל {who.username}" if who else "") + ". רעננו ונסו שוב")
 
 
-async def _expected(db: AsyncSession, t: SvcTicket) -> tuple[Optional[str], Optional[str]]:
+def _after(payload: dict, status: Optional[str], rules: Optional[dict]) -> Optional[str]:
+    """Priority's status after one write: its status, or — a technician without a status — the status Priority's own rule sets."""
+    if payload.get("CALLSTATUSCODE"):
+        return payload["CALLSTATUSCODE"]
+    if payload.get("TECHNICIANLOGIN") and rules and rules.get("technician_sets_status") \
+            and payload["TECHNICIANLOGIN"] not in rules.get("unassigned_logins", []):     # «מעבדה» does not fire it (live, 2026-11-22)
+        return rules["technician_sets_status"]
+    return status
+
+
+async def _expected(db: AsyncSession, t: SvcTicket, rules: Optional[dict] = None) -> tuple[Optional[str], Optional[str]]:
     """(status, technician) Priority will have when the writes still waiting are sent — the next write compares to these."""
     status, tech = t.prio_status, t.prio_technician
     for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id, SvcOutbox.state == "pending")
                                .order_by(SvcOutbox.id))).scalars().all():
-        status = (o.payload or {}).get("CALLSTATUSCODE", status)
+        status = _after(o.payload or {}, status, rules)
         tech = (o.payload or {}).get("TECHNICIANLOGIN", tech)
     return status, tech
 
 
-async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, status: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
-    exp_status, exp_tech = await _expected(db, t)
-    payload = {}
+def _plan(status: Optional[str], technician: Optional[str], exp_status: Optional[str], exp_tech: Optional[str], rules: dict) -> list[dict]:
+    """The writes for a change (owner 2026-11-22, Priority's rule «a technician → תחילת טיפול» — `technician_sets_status`):
+    * no rule, or no technician change: one write with what changed;
+    * the end status IS the rule's status: one write with both (Priority allows it — SC26000016);
+    * a real technician and an end status before the work starts («לביצוע», «החזרה לשיבוץ»…): the technician waits for «תחילת טיפול»;
+    * any other end status: the technician first (Priority moves to the rule's status), then the status."""
+    payload: dict = {}
     if status and status != exp_status:
         payload["CALLSTATUSCODE"] = status
-    if technician and technician != exp_tech:
+    tech_change = bool(technician) and technician != exp_tech
+    if tech_change:
         payload["TECHNICIANLOGIN"] = technician
-    if not payload:
-        return None
-    row = SvcOutbox(ticket_id=t.id, action="status", payload=payload, expect_status=exp_status,
-                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
-    db.add(row)
+    rule = rules.get("technician_sets_status") or ""
+    if not payload or not rule or not tech_change:
+        return [payload] if payload else []
+    end = status or exp_status
+    if end == rule:
+        return [payload]
+    before_start = {rules["write_status"].get("assigned"), rules["write_status"].get("unassigned")} - {"", None}
+    if end in before_start and technician not in rules.get("unassigned_logins", []):
+        return [{"CALLSTATUSCODE": status}] if status and status != exp_status else []
+    return [{"TECHNICIANLOGIN": technician}, {"CALLSTATUSCODE": end}] if end else [{"TECHNICIANLOGIN": technician}]
+
+
+async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, status: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
+    from app.services.service_calls.sync import get_or_create
+    rules = cfg.normalize_rules((await get_or_create(db)).rules)
+    exp_status, exp_tech = await _expected(db, t, rules)
+    row = None
+    for i, payload in enumerate(_plan(status, technician, exp_status, exp_tech, rules)):
+        # the second step of a pair («status_next») has no expectation of its own: what Priority does after the technician is its rule's
+        # business (the live test: a real technician → «תחילת טיפול», «מעבדה» → no change); it goes right after the first one was sent
+        row = SvcOutbox(ticket_id=t.id, action="status" if i == 0 else "status_next", payload=payload, expect_status=exp_status if i == 0 else None,
+                        idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
+        db.add(row)
+        exp_status = _after(payload, exp_status, rules)
     return row
 
 
@@ -289,7 +323,17 @@ async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rule
     from app.services.service_calls import timer
     await timer.stop_on_ticket(db, t, user)
     nobody = (rules.get("unassigned_logins") or [None])[0]
-    out = await _enqueue(db, t, user, rules["write_status"].get("unassigned") or None, nobody)
+    from app.services.service_calls.sync import get_or_create
+    status_map = cfg.normalize_status_map((await get_or_create(db)).status_map)
+    exp_status, _ = await _expected(db, t, rules)
+    # Priority already «waiting for assignment» (e.g. the bots' «שיבוץ לטכנאי»): the status stays — its workflow refuses
+    # «שיבוץ לטכנאי» → «החזרה לשיבוץ» (live test SC26000068, 2026-11-22)
+    status = None if exp_status and cfg.state_for(exp_status, status_map, True) == "unassigned" else (rules["write_status"].get("unassigned") or None)
+    via = rules.get("release_via") or ""
+    if status and via and exp_status != via:
+        # through «תחילת טיפול» first: Priority's workflow refuses «הקפאה» → «החזרה לשיבוץ» (live test 2026-11-22)
+        await _enqueue(db, t, user, via, None)
+    out = await _enqueue(db, t, user, status, nobody)
     _event(db, t, user, "released", {"before": cfg.STATES.get(before), **({"reason": reason.strip()[:300]} if reason.strip() else {})})
     await db.commit()
     return out

@@ -256,7 +256,7 @@ export const SvcStatusMapPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     );
 };
 
-const RULES: [Exclude<keyof SvcRules, 'write_status'>, string, string][] = [
+const RULES: [Exclude<keyof SvcRules, 'write_status' | 'technician_sets_status' | 'release_via'>, string, string][] = [
     ['vip_call_types', 'סוגי קריאה שמסמנים VIP', 'ב-Priority של הארגון VIP מסומן בשדה «סוג קריאה» (CALLTYPECODE)'],
     ['vip_statuses', 'סטטוסים שמסמנים VIP', 'למשל «שירות VIP», אם הוא קיים ב-Priority'],
     ['unassigned_logins', 'שמות טכנאי שמשמעותם «עוד לא שובץ»', 'הבוטים פותחים כל קריאה עם הטכנאי «מעבדה» — קריאה כזו עוד לא שובצה לאף אחד'],
@@ -288,6 +288,14 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                         renderInput={p => <TextField {...p} label={s.states[st] || st} />} />
                 ))}
             </Box>
+            <Autocomplete freeSolo size="small" options={Object.keys(s.status_map)} value={rules.technician_sets_status} disabled={!canWrite} sx={{ mb: 2 }}
+                onInputChange={(_, v) => setRules({ ...rules, technician_sets_status: v })}
+                renderInput={p => <TextField {...p} label="הסטטוס ש-Priority קובע לבד כשמשבצים טכנאי" inputProps={{ ...p.inputProps, 'data-testid': 'svc-tech-sets-status' }}
+                    helperText="ב-Priority של הארגון יש כלל: שיבוץ טכנאי מעביר את הקריאה ל«תחילת טיפול». לכן «קח אליי» ו«שיבוץ ל…» כותבים רק «לביצוע», הטכנאי נכתב ב«תחילת טיפול», ולמצב אחר — קודם הטכנאי ואז הסטטוס. ריק = אין כלל כזה (סטטוס וטכנאי יחד)." />} />
+            <Autocomplete freeSolo size="small" options={Object.keys(s.status_map)} value={rules.release_via} disabled={!canWrite} sx={{ mb: 2 }}
+                onInputChange={(_, v) => setRules({ ...rules, release_via: v })}
+                renderInput={p => <TextField {...p} label="«שחרור» עובר דרך הסטטוס" inputProps={{ ...p.inputProps, 'data-testid': 'svc-release-via' }}
+                    helperText="תהליך העבודה ב-Priority לא מאפשר «הקפאה» ← «החזרה לשיבוץ», אבל מאפשר דרך «תחילת טיפול». ב«שחרור» הפורטל כותב קודם את הסטטוס הזה. ריק = ישר ל«החזרה לשיבוץ»." />} />
             {canWrite && <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
         </Panel>
     );

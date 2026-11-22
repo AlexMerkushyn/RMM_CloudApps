@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — writes to Priority follow its own rule «a technician → «תחילת טיפול»»** (owner 2026-11-22, without changing Priority).
+  - «קח אליי» / «שיבוץ ל…» write only «לביצוע». The technician is written with «תחילת טיפול» in one write.
+  - For any other status: two writes, the technician first and then the status. The second one (`status_next`) goes right after the first was sent, with no expectation and no GET; it waits if the first failed and is cancelled with it.
+  - «שחרור» goes through «תחילת טיפול» (the workflow refuses «הקפאה» → «החזרה לשיבוץ»). It writes no status when Priority already waits for assignment («שיבוץ לטכנאי» → «החזרה לשיבוץ» is refused too).
+  - New settings in «VIP ו«עוד לא שובץ»»: «הסטטוס ש-Priority קובע לבד כשמשבצים טכנאי» and ««שחרור» עובר דרך הסטטוס» (both «תחילת טיפול»; empty = no such rule).
+  - Checked live on the test company with the owner's permission (SC26000068): «קח אליי» → «תחילת טיפול» → «המתנה» → «שחרור» all written. The workflow map is in `docs/service_calls/PRIORITY_FIELDS.md` §6.
+  - `FakeClient` now plays the rule and the refused moves. Cases `test_plan_writes_with_priority_technician_rule` and `test_technician_rule_pairs_live_cases`, mutation-checked.
+
 - **«קריאות שירות» — a write built on a refused one no longer goes to Priority** (SC26000068, dev, 2026-11-22).
   - What happened: «קח אליי» queued «לביצוע» + the technician, and «תחילת טיפול» right after it (expecting «לביצוע»). Priority refused the first (its workflow). The second then went, found «שיבוץ לטכנאי», and showed a false «מישהו שינה אותו בינתיים».
   - Now (`outbox.push`): such a write waits, without a paid GET, with «ממתין: עדכון קודם של הקריאה לא עבר ב-Priority — «שוב» או «ביטול» עליו, ואז זה יישלח». «שוב» on the refused one sends both in order.
