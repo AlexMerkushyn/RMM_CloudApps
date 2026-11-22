@@ -75,11 +75,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await shot('queue');
         // the side summary (owner 2026-11-21: main details + «פתיחת דף הקריאה»), then the ticket page
         await page.locator('.MuiDataGrid-row').first().click();
-        await page.getByTestId('svc-peek').getByText('הודעות אחרונות').waitFor();
+        await page.getByTestId('svc-peek').getByRole('tab', { name: /^התכתבות/ }).waitFor();
         const peek = await page.getByTestId('svc-peek').innerText();
         check('the summary: number, Priority status, customer', peek.includes(docno) && peek.includes('Priority:') && peek.includes('לקוח'), peek.slice(0, 120).replace(/\n/g, ' '));
         check('the summary is in the address (?t=)', page.url().includes(`t=${docno}`));
-        check('the summary has no tabs / composer (the work is on the page)', await page.getByTestId('svc-peek').getByRole('tab').count() === 0);
+        // owner 2026-11-22: the side panel works like the design's card (tabs, actions, folded details) and «דף מלא» opens the page
+        check('the side panel: the four tabs', await page.getByTestId('svc-peek').getByRole('tab').count() === 4);
+        await page.getByTestId('svc-peek').getByRole('tab', { name: 'ציר זמן' }).click();
+        await page.getByTestId('svc-peek').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
+        await page.getByTestId('svc-peek-details').click();
+        check('the side panel: «פרטי הקריאה» unfolds', (await page.getByTestId('svc-peek').innerText()).includes('מספר לקוח'));
         const box = await page.getByTestId('svc-peek').boundingBox();
         const vw = page.viewportSize().width;
         check('the summary opens on the right (owner 2026-11-22)', box && Math.abs(box.x + box.width - vw) < 4, box ? `${Math.round(box.x)}+${Math.round(box.width)} of ${vw}` : 'no box');

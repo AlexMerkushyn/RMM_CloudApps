@@ -81,6 +81,36 @@ const TargetRow: React.FC<{ label: string; st: SvcSlaTarget }> = ({ label, st })
     );
 };
 
+/** The compact SLA of the side panel (redesign 2026-11-22): each target as a label, what is left and a 5px bar, side by side. */
+export const SlaBars: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
+    const s = t.sla_card;
+    if (!s) return null;
+    const rows = Object.entries(s.status).filter((e): e is [string, SvcSlaTarget] => typeof e[1] === 'object' && e[1] !== null);
+    if (!rows.length) return null;
+    return (
+        <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(rows.length, 3)}, 1fr)`, gap: 1.5, mb: 1.5 }} data-testid="svc-sla-bars">
+            {rows.map(([k, st]) => {
+                const color = st.breached ? '#D32F2F' : st.pct >= 80 ? '#FFB300' : '#00A8E8';
+                const text = st.met_at ? (st.breached ? 'עמד באיחור' : 'עמד') : st.final ? (st.breached ? 'לא עמד' : 'נסגרה') : st.paused ? 'השעון עצר'
+                    : st.breached ? 'חריגה' : st.due_at ? `עד ${dt(st.due_at)}` : `${st.pct}%`;
+                return (
+                    <Tooltip key={k} title={`${s.labels[k] || k} · ${st.pct}%`}>
+                        <Box sx={{ minWidth: 0 }}>
+                            <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'baseline' }}>
+                                <Typography noWrap sx={{ fontSize: 12, color: '#78909C', flexShrink: 0 }}>{s.labels[k] || k}</Typography>
+                                <Typography noWrap sx={{ fontSize: 12.5, fontWeight: 500, color: st.breached ? '#D32F2F' : st.pct >= 80 && !st.met_at ? '#B26A00' : 'text.primary' }}>{text}</Typography>
+                            </Box>
+                            <Box sx={{ height: 5, borderRadius: 3, bgcolor: '#EEF4F8', mt: 0.5, overflow: 'hidden' }}>
+                                <Box sx={{ height: '100%', width: `${Math.min(st.pct, 100)}%`, bgcolor: color }} />
+                            </Box>
+                        </Box>
+                    </Tooltip>
+                );
+            })}
+        </Box>
+    );
+};
+
 /** the card: the ticket's own terms (taken when it arrived), the targets, the breaches */
 export const SlaPanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();

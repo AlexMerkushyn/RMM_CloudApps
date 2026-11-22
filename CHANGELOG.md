@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — the queue's side panel works like the design's card** (owner 2026-11-22; it was a summary only).
+  - Width 560, from the right. Fixed header: number, VIP, state, Priority, subject, meta line, **«דף מלא»** to the full ticket page, close.
+  - Body:
+    - the work zone: compact SLA bars (`SlaBars`), the main buttons with «עוד», the writes to Priority;
+    - «פרטי הקריאה» folded: details, labels / followers, routes, devices, calls, «עדכון ללקוח», Claude;
+    - the tabs «התכתבות» / «פנימי» / «זמנים» / «ציר זמן», with the tab row sticky.
+  - Every action refreshes the queue row.
+  - The page and the panel share `components/ServiceCalls/SvcTicketView.tsx` (`TicketBadges`, `TicketMeta`, `TicketWork`, `TicketDetailsGrid`, `TicketTabs`). Same API and server checks.
+  - «הצגת הטקסט המלא מ-Priority» and «ניקוי המסננים» are MUI text buttons: the portal's global `button` style painted them blue.
+  - Help `service-calls/overview` («החלון בצד ודף הקריאה»). e2e: the panel has the four tabs and the timeline, and «פרטי הקריאה» unfolds (70/70).
+
 - **«קריאות שירות» — redesign after the owner's Claude Design handoff «Service Calls v2»** (frontend only; no API, permission or business-logic change).
   - **Module header.** One shared header on every page (`SvcModuleNav`): the name, «עודכן מ-Priority…» as a dot, «מסך טלוויזיה», the settings gear, and tabs «תור הקריאות» / «היום שלי» / «לוח המנהל» / «יציאות, מעבדה והצעות» / «הסכמי שירות» / «דוחות». The per-page buttons and «לתור הקריאות» are gone.
   - **State colours.** Every state has its own chip colour (`svcStyle.STATE_STYLE`, `SvcStateChip`); «משויכת» and «בטיפול» no longer look the same. SLA is a dot with text (green / amber «בסיכון» / red «חריגה»).

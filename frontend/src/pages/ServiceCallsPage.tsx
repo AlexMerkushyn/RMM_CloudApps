@@ -8,7 +8,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, InputAdornment, Link, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
+    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
     ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel } from '@mui/x-data-grid';
@@ -146,7 +146,7 @@ const ServiceCallsPage: React.FC = () => {
     const NoRows = () => (
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 0.5 }}>
             <Typography color="text.secondary">אין קריאות שמתאימות לסינון.</Typography>
-            {anyFilter && <Link component="button" onClick={clear}>ניקוי המסננים</Link>}
+            {anyFilter && <Button size="small" variant="text" onClick={clear}>ניקוי המסננים</Button>}
         </Box>
     );
     return (
