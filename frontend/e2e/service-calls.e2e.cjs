@@ -382,8 +382,13 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('settings: «כללים אוטומטיים» lists the rules', (await page.getByTestId('svc-auto-rules').innerText()).includes('קריאה בלי תנועה'));
         await page.getByRole('tab', { name: 'אפשרויות' }).click();
         await page.getByTestId('svc-options-ai').waitFor();
+        check('settings: «אפשרויות» → «עדכון ללקוח וסקר שביעות רצון»', await page.getByTestId('svc-options-notify').count() === 1);
         check('settings: «אפשרויות» → «Claude בקריאות» (looked at, not switched)', (await page.getByTestId('svc-options-ai').innerText()).includes('הצעה בלבד'));
         await shot('settings');
+        // the public survey page (5c-3): no menus; a link that does not exist says so (read-only, nothing answered)
+        await page.goto(`${BASE}/survey/${'A'.repeat(43)}`);
+        await page.getByTestId('survey-page').getByText('הקישור לא תקין').waitFor({ timeout: 15000 });
+        check('survey page: public, without the portal menus; a bad link → «הקישור לא תקין»', await page.locator('header').count() === 0);
         check('nothing was written', writes.length === 0, writes.join(' | '));
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
     } catch (e) {

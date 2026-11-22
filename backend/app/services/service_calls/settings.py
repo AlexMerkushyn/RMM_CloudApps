@@ -232,7 +232,10 @@ def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
 # The stage-5 options (owner 2026-11-21: «делаем как опция») — every one is OFF until an admin turns it on.
 # ai: Claude for a ticket (assist.py) — a summary, a draft reply, similar solved tickets; only suggestions a technician edits.
 AI_MODELS = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5"}
-DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}}
+# notify: «עדכון ללקוח» — an e-mail by hand (owner 2026-11-21: by hand only, e-mail, the technician edits and sends) — notices.py.
+# survey: a satisfaction survey link added to that e-mail for a closed ticket; `public_url` is the https address customers can open.
+DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
+                   "survey": {"enabled": False, "days": 14, "public_url": ""}}
 
 
 def normalize_options(raw: Any, strict: bool = False) -> dict:
@@ -246,6 +249,32 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
             out["ai"]["model"] = ai["model"]
         elif strict:
             raise SettingsError("מודל Claude לא מוכר")
+    nt = raw.get("notify") if isinstance(raw.get("notify"), dict) else {}
+    if "enabled" in nt:
+        out["notify"]["enabled"] = bool(nt["enabled"])
+    sv = raw.get("survey") if isinstance(raw.get("survey"), dict) else {}
+    if "public_url" in sv:
+        url = str(sv["public_url"] or "").strip().rstrip("/")
+        if url and not re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d{2,5})?(/[\w\-./]*)?", url):
+            if strict:
+                raise SettingsError("הכתובת הציבורית: https://… בלבד")
+            url = ""
+        out["survey"]["public_url"] = url
+    if "days" in sv:
+        try:
+            d = int(sv["days"])
+        except (TypeError, ValueError):
+            d = 0
+        if 1 <= d <= 60:
+            out["survey"]["days"] = d
+        elif strict:
+            raise SettingsError("תוקף הסקר: בין 1 ל-60 ימים")
+    if "enabled" in sv:
+        out["survey"]["enabled"] = bool(sv["enabled"])
+    if strict and out["survey"]["enabled"] and not out["survey"]["public_url"]:
+        raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
+    if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:
+        raise SettingsError("הסקר נשלח עם «עדכון ללקוח» — מפעילים קודם את «עדכון ללקוח»")
     return out
 
 

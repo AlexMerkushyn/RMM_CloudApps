@@ -603,7 +603,8 @@ export const SvcOptionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
     const { s, save } = useSvcSettings();
     if (!s) return null;
     const ai = s.options.ai;
-    return (
+    return (<>
+        <SvcNoticeOptions canWrite={canWrite} s={s} save={save} />
         <Panel title="Claude בקריאות" testid="svc-options-ai">
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
                 בדף הקריאה: «סיכום», «פתרונות דומים» (קריאות סגורות שהפורטל מצא) ו«טיוטה עם Claude» לתשובה ללקוח. הכול הצעה בלבד —
@@ -619,6 +620,35 @@ export const SvcOptionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     {Object.entries(s.ai_models).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                 </TextField>
             </Box>
+        </Panel>
+    </>);
+};
+
+/** «עדכון ללקוח» (by hand, e-mail) and the satisfaction survey (a link for a closed ticket) */
+const SvcNoticeOptions: React.FC<{ canWrite: boolean; s: SvcSettings; save: (d: SvcSettingsIn) => Promise<boolean> }> = ({ canWrite, s, save }) => {
+    const nt = s.options.notify, sv = s.options.survey;
+    const [url, setUrl] = useState(sv.public_url);
+    const [days, setDays] = useState(String(sv.days));
+    return (
+        <Panel title="עדכון ללקוח וסקר שביעות רצון" testid="svc-options-notify">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                «עדכון ללקוח» — בדף הקריאה, מי שהקריאה אצלו (או המנהל התורן) פותח טקסט מוכן, עורך ושולח מייל לאיש הקשר — רק לכתובת שלו ב«עובדים»,
+                מהדואר היוצא של המערכת. שום דבר לא נשלח לבד. לקריאה סגורה אפשר לצרף קישור לסקר: דירוג 1–5 והערה, פעם אחת, בדף ציבורי בלי כניסה.
+            </Typography>
+            <FormControlLabel disabled={!canWrite} control={<Switch checked={nt.enabled} onChange={e => save({ options: { ...s.options, notify: { enabled: e.target.checked }, survey: e.target.checked ? sv : { ...sv, enabled: false } } })} />}
+                label="עדכון ללקוח" data-testid="svc-notify-enabled" />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', mt: 1 }}>
+                <FormControlLabel disabled={!canWrite || !nt.enabled || !sv.public_url} control={<Switch checked={sv.enabled} onChange={e => save({ options: { ...s.options, survey: { ...sv, enabled: e.target.checked } } })} />}
+                    label="סקר שביעות רצון" />
+                <TextField size="small" label="הכתובת הציבורית (https)" placeholder="https://portal.example.co.il" value={url} disabled={!canWrite} sx={{ minWidth: 280, flex: 1 }}
+                    onChange={e => setUrl(e.target.value)} inputProps={{ dir: 'ltr' }} />
+                <TextField size="small" type="number" label="תוקף (ימים)" value={days} disabled={!canWrite} sx={{ width: 120 }} onChange={e => setDays(e.target.value)} />
+                {canWrite && <Button size="small" variant="outlined" disabled={url === sv.public_url && days === String(sv.days)}
+                    onClick={() => save({ options: { ...s.options, survey: { ...sv, public_url: url.trim(), days: Number(days) } } })}>שמירה</Button>}
+            </Box>
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                הכתובת שהלקוחות פותחים: הקישור הוא «הכתובת/survey/…». אם הפורטל מאחורי Cloudflare Access — צריך לפתוח בלי כניסה את /survey/ ואת /api/public/survey/ (Bypass) בהגדרות הגישה מרחוק וב-Cloudflare.
+            </Typography>
         </Panel>
     );
 };

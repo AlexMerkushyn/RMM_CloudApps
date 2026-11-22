@@ -612,3 +612,36 @@ class SvcFile(Base):
     at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     removed_at = Column(DateTime(timezone=True), nullable=True)
     removed_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class SvcNotice(Base):
+    """«עדכון ללקוח» (stage 5c-3; owner 2026-11-21: by hand only, e-mail, the technician edits and sends) — one e-mail to the ticket's
+    contact (the e-mail in «עובדים» only — never a typed address), through the system outgoing mail. Never deleted."""
+    __tablename__ = "svc_notices"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    to_email = Column(String(255), nullable=False)
+    subject = Column(String(200), nullable=False)
+    body = Column(Text, nullable=False)
+    survey_id = Column(BigInteger, ForeignKey("svc_surveys.id", ondelete="SET NULL"), nullable=True)
+    state = Column(String(10), nullable=False)                   # sent / failed
+    error = Column(Text, nullable=True)
+    sent_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    sent_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcSurvey(Base):
+    """The satisfaction survey of a closed ticket (stage 5c-3; owner: a link after closing, 1–5 and a comment). One per ticket; only the
+    SHA-256 of the link's token is kept; answered once, before `expires_at`. The public page is /survey/<token>."""
+    __tablename__ = "svc_surveys"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, unique=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    rating = Column(Integer, nullable=True)
+    comment = Column(Text, nullable=True)
+    answered_at = Column(DateTime(timezone=True), nullable=True, index=True)

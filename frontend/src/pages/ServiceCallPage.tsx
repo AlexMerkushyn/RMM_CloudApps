@@ -29,6 +29,7 @@ import { INTERNAL_ACCEPT } from '../components/ServiceCalls/svcFileTypes';
 import { Composer, Field, MessageList, OutboxList, TicketActions } from '../components/ServiceCalls/SvcTicketParts';
 import { STATE_COLOR, dt } from '../components/ServiceCalls/svcTicketUtil';
 import { AssistPanel, DraftButton } from '../components/ServiceCalls/SvcAssist';
+import { NoticePanel } from '../components/ServiceCalls/SvcNotice';
 
 const Section: React.FC<{ title?: string; children: React.ReactNode; testId?: string }> = ({ title, children, testId }) => (
     <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 1.5, md: 2 }, mb: 2 }} data-testid={testId}>
@@ -149,6 +150,7 @@ const ServiceCallPage: React.FC = () => {
                             <LabelsBar t={t} canWrite={canWrite} onCard={onCard} />
                             <FollowBar t={t} onCard={onCard} />
                         </Section>
+                        <NoticePanel t={t} onCard={onCard} />
                         <AssistPanel t={t} />
                         <SlaPanel t={t} onCard={onCard} />
                         <CallsBlock t={t} onCard={onCard} />

@@ -2388,3 +2388,94 @@ def test_ai_assist_option(env, monkeypatch):
 
 async def _async(v):
     return v
+
+
+def test_notice_and_survey_options(env, monkeypatch):
+    """5c-3: «עדכון ללקוח» — by hand, e-mail, only to the contact's e-mail in «עובדים», only the owner / the manager, option off → 409;
+    the survey link only for a closed ticket, only the token's hash stored, answered once, 410 when expired; the public page needs no
+    sign-in and exposes only the number and subject; a low rating rings the owner's bell."""
+    import re as _re
+    import uuid as _uuid
+    from app.models.employee import Employee
+    from app.models.service_calls import SvcSurvey
+    from app.routers import service_calls as router
+    from app.services.service_calls import notices
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    mails: list = []
+
+    async def fake_deliver(db, to, subject, html_body):
+        if "SMTP-FAIL" in subject:
+            raise OSError("connection refused")
+        mails.append((to, subject, html_body))
+    monkeypatch.setattr(notices, "_deliver", fake_deliver)
+    fake = FakeClient()
+    fake.put("SVT26000271", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="אין אינטרנט", NAME="רונית")
+    c.portal.call(_run, "full", fake, now)
+
+    async def tie(email):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000271"))).scalars().one()
+            e = Employee(company_id=_uuid.UUID(env.cid), full_name="רונית SVT", email=email)
+            db.add(e)
+            await db.flush()
+            t.employee_id = e.id
+            await db.commit()
+    url = "/api/service-calls/tickets/SVT26000271/notice"
+    card = c.get("/api/service-calls/tickets/SVT26000271", headers=h["worker"]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000271/take", headers=h["worker"], json={"version": card["version"]}).json()
+    msg = {"subject": "עדכון", "body": "שלום <script>x</script>"}
+    assert c.post(url, headers=h["worker"], json=msg).status_code == 409                                  # option off
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"survey": {"enabled": True, "public_url": "https://x.example"}}}).status_code == 422   # notify first
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"notify": {"enabled": True}, "survey": {"enabled": True, "public_url": "http://x.example"}}}).status_code == 422
+    st = c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"notify": {"enabled": True}, "survey": {"enabled": True, "public_url": "https://portal.example.co.il/", "days": 14}}}).json()
+    assert st["options"]["survey"]["public_url"] == "https://portal.example.co.il"
+    assert c.post(url, headers=h["worker"], json=msg).status_code == 422                                  # no e-mail in «עובדים»
+    c.portal.call(tie, "ronit@customer.example")
+    pv = c.get(url, headers=h["worker"]).json()
+    assert pv["to"] == "ronit@customer.example" and pv["can_send"] and "SVT26000271" in pv["subject"] and not pv["survey_possible"]
+    assert c.post(url, headers=h["other"], json=msg).status_code == 403                                   # not his ticket
+    assert c.post(url, headers=h["worker"], json={**msg, "survey": True}).status_code == 422             # the ticket is open
+    card = c.post(url, headers=h["worker"], json={**msg, "to": "evil@x.example"}).json()                  # a typed address is ignored
+    to, subj, body_html = mails[-1]
+    assert to == "ronit@customer.example" and "&lt;script&gt;" in body_html and "<script>" not in body_html and "survey" not in body_html
+    assert card["notify"]["notices"][0]["state"] == "sent" and any(e["kind"] == "notice" for e in card["events"])
+    card = c.post(url, headers=h["lead"], json={"subject": "SMTP-FAIL", "body": "x"}).json()               # the manager may; a failure is recorded
+    assert card["notify"]["notices"][0]["state"] == "failed" and "connection refused" in card["notify"]["notices"][0]["error"]
+    # close it → the survey link
+    card = c.post("/api/service-calls/tickets/SVT26000271/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"}).json()
+    assert card["state"] == "closed"
+    assert c.get(url, headers=h["worker"]).json()["survey_possible"]
+    c.post(url, headers=h["worker"], json={**msg, "survey": True})
+    link = _re.search(r'href="(https://portal\.example\.co\.il/survey/([\w-]+))"', mails[-1][2])
+    assert link, mails[-1][2]
+    token = link.group(2)
+
+    async def stored():
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(select(SvcSurvey).join(SvcTicket, SvcTicket.id == SvcSurvey.ticket_id).where(SvcTicket.docno == "SVT26000271"))).scalars().one()
+    sv = c.portal.call(stored)
+    assert sv.token_hash != token and len(sv.token_hash) == 64                                            # only the hash
+    # the public page: no sign-in
+    pub = c.get(f"/api/public/survey/{token}").json()
+    assert pub == {"docno": "SVT26000271", "details": "אין אינטרנט", "answered": False, "rating": None}
+    assert c.get("/api/public/survey/" + "A" * 43).status_code == 404 and c.get("/api/public/survey/short").status_code == 404
+    assert c.post(f"/api/public/survey/{token}", json={"rating": 9}).status_code == 422
+    assert c.post(f"/api/public/survey/{token}", json={"rating": 2, "comment": "לקח הרבה זמן"}).json()["ok"]
+    assert c.post(f"/api/public/survey/{token}", json={"rating": 5}).status_code == 409                   # once
+    assert c.post(url, headers=h["worker"], json={**msg, "survey": True}).status_code == 409             # answered — no new link
+    card = c.get("/api/service-calls/tickets/SVT26000271", headers=h["worker"]).json()
+    assert card["notify"]["survey"]["rating"] == 2 and any(e["kind"] == "survey" for e in card["events"])
+    bell = [i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"]]
+    assert "דירוג נמוך בסקר: SVT26000271 (2/5)" in bell
+    # an expired link: 410; the option off: 404
+    async def expire():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SvcSurvey, sv.id)
+            row.answered_at, row.rating, row.expires_at = None, None, now - timedelta(days=1)
+            await db.commit()
+    c.portal.call(expire)
+    assert c.get(f"/api/public/survey/{token}").status_code == 410
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"notify": {"enabled": True}, "survey": {"enabled": False}}})
+    assert c.get(f"/api/public/survey/{token}").status_code == 404

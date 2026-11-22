@@ -39,6 +39,7 @@ const ServiceCallsMyDayPage = React.lazy(() => import('./pages/ServiceCallsMyDay
 const ServiceCallsAgreementsPage = React.lazy(() => import('./pages/ServiceCallsAgreementsPage'));
 const ServiceCallsReportsPage = React.lazy(() => import('./pages/ServiceCallsReportsPage'));
 const ServiceCallPage = React.lazy(() => import('./pages/ServiceCallPage'));
+const SurveyPage = React.lazy(() => import('./pages/SurveyPage'));
 const ServiceCallsTvPage = React.lazy(() => import('./pages/ServiceCallsTvPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
@@ -66,6 +67,14 @@ const ForceChangeHandler = () => {
 /** «מרכז הידע» (/help) is a portal of its own — opened in a new window, without the portal's menus (pages/HelpPortal.tsx) */
 const HelpGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { pathname } = useLocation();
+  if (pathname.startsWith('/survey/')) {
+    // the customer's satisfaction survey of «קריאות שירות» — public (the link's token is the key), no sign-in, no menus (pages/SurveyPage.tsx)
+    return (
+      <React.Suspense fallback={<Box display="flex" justifyContent="center" mt={6}><CircularProgress /></Box>}>
+        <Routes><Route path="/survey/:token" element={<SurveyPage />} /></Routes>
+      </React.Suspense>
+    );
+  }
   if (pathname === '/service-calls/tv') {
     // «מסך טלוויזיה» of «קריאות שירות» — a full screen of its own, without the portal's menus (pages/ServiceCallsTvPage.tsx)
     return (

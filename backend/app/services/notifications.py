@@ -290,6 +290,13 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": link, "at": t.follow_up_at.isoformat()})
+    # the satisfaction survey (stage 5c-3): a low rating (1–3) on a ticket of mine, for 7 days after the answer
+    from app.models.service_calls import SvcSurvey
+    for sv, t in (await db.execute(select(SvcSurvey, SvcTicket).join(SvcTicket, SvcTicket.id == SvcSurvey.ticket_id)
+                                   .where(SvcTicket.owner_id == user.id, SvcSurvey.rating <= 3, SvcSurvey.answered_at >= now - timedelta(days=7)))).all():
+        out.append({"key": f"svc:survey:{sv.id}", "kind": "service_calls", "severity": "warn",
+                    "title": f"דירוג נמוך בסקר: {t.docno} ({sv.rating}/5)", "text": (sv.comment or t.details or "")[:160],
+                    "link": f"/service-calls/ticket/{t.docno}", "at": sv.answered_at.isoformat()})
     # «מועד יעד» (stage 5a-5): my open tickets whose internal target date passed
     for t in mine:
         if t.due_at and t.due_at <= now and t.state not in ("closed", "final", "cancelled"):

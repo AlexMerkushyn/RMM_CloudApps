@@ -66,6 +66,7 @@ from app.services.service_calls import incidents
 from app.services.service_calls import labels as svc_labels
 from app.services.service_calls import files as svc_files
 from app.services.service_calls import assist as svc_assist
+from app.services.service_calls import notices as svc_notices
 from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -332,6 +333,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "calls": await svc_calls.card(db, t, me),
         "files": await _files_of(db, me, ticket_id=t.id, kinds=("internal",)),
         "ai_on": (await svc_assist.options(db))["enabled"],
+        "notify": await svc_notices.card(db, t, me),
         "devices": await svc_assets.card(db, t, me),
         "kms_on": await _kms_on(db),
         "incident": await incidents.card(db, t),
@@ -2339,3 +2341,29 @@ async def ticket_assist(docno: str, kind: str, request: Request, body: AssistIn 
     await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_AI", module="service_calls", status=200,
                           ip_address=client_ip(request), details={"docno": t.docno, "kind": kind, "model": out.get("model"), "usage": out.get("usage")})
     return out
+
+
+# ---------- «עדכון ללקוח» and the survey link (stage 5c-3, options — off by default): by hand, e-mail, owner / manager ----------
+
+class NoticeIn(BaseModel):
+    subject: str = Field(..., max_length=svc_notices.SUBJECT_MAX)
+    body: str = Field(..., max_length=svc_notices.BODY_MAX)
+    survey: bool = False
+
+
+@router.get("/tickets/{docno}/notice")
+async def ticket_notice_preview(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await svc_notices.preview(db, await _get(db, docno), me)
+
+
+@router.post("/tickets/{docno}/notice")
+async def ticket_notice_send(docno: str, body: NoticeIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        n = await svc_notices.send(db, t, me, body.subject, body.body, body.survey)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_NOTICE", module="service_calls",
+                          status=200 if n.state == "sent" else 502, ip_address=client_ip(request),
+                          details={"docno": t.docno, "to": n.to_email, "survey": bool(n.survey_id), "state": n.state})
+    return await ticket(docno, db, me)

@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5c-3: «עדכון ללקוח» and the satisfaction survey, options** (migration `f2i4k6m8o0q2`: `svc_notices`, `svc_surveys`; both OFF by default).
+  - **Owner decisions (2026-11-22).** By hand only; e-mail only; the technician edits and confirms; the survey is a link after closing.
+  - **«עדכון ללקוח».** On the ticket page, «עדכון ללקוח…» opens a ready text that the technician edits and sends.
+    - Sent through the system outgoing mail, only to the contact's e-mail in «עובדים» (never a typed address).
+    - Only the owner or the manager of the day can send.
+    - Every e-mail is kept («נשלח» / «נכשל» with the reason), shown in the timeline and audited as `SERVICE_CALLS_NOTICE`. Nothing goes to Priority.
+  - **Survey.** For a closed ticket the e-mail may carry a link to the public page `/survey/<token>`: 1–5 and a comment, answered once, valid «תוקף (ימים)» (14).
+    - Only the SHA-256 of the token is stored; a new link replaces an unanswered one.
+    - A rating of 1–3 rings the owner's bell for a week.
+    - It needs «הכתובת הציבורית (https)».
+    - Behind Cloudflare Access, `/survey/` and `/api/public/survey/` need a Bypass. This is the owner's setting; the portal does not change it.
+  - **Backend.**
+    - New module `services/service_calls/notices.py` and new router `routers/service_calls_public.py` (no sign-in, 404 / 410).
+    - Settings `options.notify` / `options.survey`.
+    - New endpoints: `GET` / `POST /tickets/{docno}/notice`.
+    - The card gets `notify`.
+  - **Frontend.** `SvcNotice.tsx` (`NoticePanel`), `pages/SurveyPage.tsx` (a page of its own, without the portal menus), and the «אפשרויות» panel.
+  - **Tests.** New `test_notice_and_survey_options` (mail replaced by a fake), mutation-checked. The token-format check cannot be told apart, because an unknown token is 404 anyway.
+
 - **«קריאות שירות» — stage 5c-2: Claude for a ticket, an option** (migration `e1h3j5l7n9p1`: `svc_settings.options`; OFF by default).
   - **Setting.** New settings tab «אפשרויות» → «Claude בקריאות» (on / off and «מודל»).
   - **On the ticket page:**
