@@ -38,7 +38,8 @@ GET  /service-calls/presence/{user_id}/history            own, or a manager — 
 GET  /service-calls/tv                                    service_calls.tv or service_calls.work (read) — «מסך טלוויזיה»
 POST /service-calls/transfers/{id}/accept|decline|cancel   the receiver / the sender or a manager — a hand-over with acceptance
 GET|POST /service-calls/views, DELETE /service-calls/views/{id}   saved queue views (own; shared — «שיבוץ וניהול» / settings)
-POST /service-calls/bulk                                  service_calls.work:write — «שיבוץ ל…» (a manager) / «שחרור» (own), preview first
+POST /service-calls/bulk                                  service_calls.work:write — «שיבוץ ל…» (a manager) / «שחרור» (own), preview first;
+                                                          «שינוי מצב» (action state) also needs service_calls.bulk_state
 GET /service-calls/checklists|action-templates (work:read), POST|PUT|DELETE …/{id} (settings:write) — checklists, «פעולות מוכנות»
 POST /service-calls/tickets/{docno}/checklist             service_calls.work:write — items → tasks (a checklist or a «נהלי עבודה» procedure)
 POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
@@ -48,13 +49,13 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_any_permission, check_permission, client_ip
+from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user
 from app.models.company import Company
 from app.models.employee import Employee
 from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTask, SvcTechnician,
@@ -63,6 +64,10 @@ from app.models.user import User
 from app.services.service_calls import settings as cfg
 from app.services.service_calls import assets as svc_assets
 from app.services.service_calls import incidents
+from app.services.service_calls import labels as svc_labels
+from app.services.service_calls import files as svc_files
+from app.services.service_calls import assist as svc_assist
+from app.services.service_calls import notices as svc_notices
 from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -195,6 +200,7 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "synced_at": _iso(t.synced_at), "version": t.version,
         "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
         "sla": sla.brief(t.sla_status),
+        "tags": t.tags or [], "due_at": _iso(t.due_at),
     }
 
 
@@ -210,6 +216,7 @@ async def tickets(
     mine: bool = False,
     replied: bool = False,
     sla_filter: Optional[str] = Query(None, alias="sla", max_length=12),
+    tag: Optional[str] = Query(None, max_length=60),
     page: int = Query(0, ge=0),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
@@ -223,6 +230,8 @@ async def tickets(
         conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
     if state:
         conds.append(SvcTicket.state == state)
+    if tag and tag.strip():
+        conds.append(SvcTicket.tags.contains([tag.strip()[:30]]))
     if sla_filter in queue.SLA_FILTERS:
         warn = cfg.normalize_sla((await sync.get_or_create(db)).sla)["warn_pct"]
         conds.append(sla.queue_cond(sla_filter, warn[-1] if warn else 80))
@@ -254,7 +263,7 @@ async def tickets(
     by_state = dict((await db.execute(select(SvcTicket.state, func.count()).where(SvcTicket.prio_active.is_(active))
                                       .group_by(SvcTicket.state))).all())
     return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules) for r in rows],
-            "by_state": by_state, "states": cfg.STATES,
+            "by_state": by_state, "states": cfg.STATES, "close_codes": cfg.CLOSE_CODES, "wait_reasons": cfg.WAIT_REASONS,
             "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
             "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None}
 
@@ -310,7 +319,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "body_read_at": _iso(t.body_read_at), "last_customer_at": _iso(t.last_customer_at), "last_tech_at": _iso(t.last_tech_at),
         "full_text": snap.text if snap else None,
         "work_kinds": cfg.WORK_KINDS,
-        "visit": await _visit_of(db, t.id), "quote": await _quote_of(db, t.id), "lab": await _lab_of(db, t.id),
+        "visit": await _visit_of(db, t.id), "quote": await _quote_of(db, t.id, me), "lab": await _lab_of(db, t.id),
         "visit_outcomes": cfg.VISIT_OUTCOMES, "quote_steps": cfg.QUOTE_STEPS, "lab_steps": cfg.LAB_STEPS,
         "default_address": await routes.default_address(db, t.company_id) if t.state in cfg.ROUTE_FROM else None,
         "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
@@ -323,9 +332,14 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
                     "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
         "sla_card": await sla.card(db, t),
         "calls": await svc_calls.card(db, t, me),
+        "files": await _files_of(db, me, ticket_id=t.id, kinds=("internal",)),
+        "ai_on": (await svc_assist.options(db))["enabled"],
+        "notify": await svc_notices.card(db, t, me),
         "devices": await svc_assets.card(db, t, me),
         "kms_on": await _kms_on(db),
         "incident": await incidents.card(db, t),
+        "team": await _team_card(db, t, me),
+        "can_due": await svc_labels.can_due(db, t, me),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -352,6 +366,7 @@ class MoveIn(BaseModel):
     wait_reason: Optional[str] = Field(None, max_length=32)
     follow_up_at: Optional[datetime] = None
     close_code: Optional[str] = Field(None, max_length=32)
+    override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
 
 
 async def _act(db: AsyncSession, fn, *args, **kw):
@@ -378,7 +393,7 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
     t = await _get(db, docno)
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
-    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code)
+    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason)
     return await ticket(docno, db, me)
 
 
@@ -429,11 +444,25 @@ async def reply(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me
     return await ticket(docno, db, me)
 
 
+class MentionIn(BaseModel):
+    user_id: str = Field(..., max_length=64)
+    kind: str = Field("info", pattern="^(info|answer)$")
+    due_at: Optional[datetime] = None
+
+
+class NoteIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+    mentions: list[MentionIn] = Field(default_factory=list, max_length=10)
+
+
 @router.post("/tickets/{docno}/notes")
-async def add_note(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+async def add_note(docno: str, body: NoteIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """An internal note; its mentions («לידיעה» / «נדרשת תשובה עד», stage 5a-3) go to the colleagues' bell."""
+    from app.services.service_calls import mentions
     t = await _get(db, docno)
     try:
-        await actions.note(db, t, me, body.text)
+        ms = [{"user_id": m.user_id, "kind": m.kind, "due_at": (m.due_at.replace(tzinfo=m.due_at.tzinfo or cfg.TZ) if m.due_at else None)} for m in body.mentions]
+        await mentions.note(db, t, me, body.text, ms)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)
@@ -609,9 +638,18 @@ def _quote_row(q: SvcQuote, names: dict) -> dict:
             "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set()))}
 
 
-async def _quote_of(db: AsyncSession, tid: int) -> Optional[dict]:
+async def _quote_of(db: AsyncSession, tid: int, me: Optional[User] = None) -> Optional[dict]:
     q = (await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == tid).order_by(SvcQuote.id.desc()).limit(1))).scalars().first()
-    return _quote_row(q, await _names(db)) if q else None
+    if not q:
+        return None
+    return {**_quote_row(q, await _names(db)), "files": await _files_of(db, me, quote_id=q.id) if me else []}
+
+
+async def _files_of(db: AsyncSession, me: User, **where) -> list[dict]:
+    """The visible files of a ticket / quote, each with `can_remove` (the uploader or the manager — stage 5b-1)."""
+    rows = await svc_files.of(db, await _names(db), **where)
+    mgr = await manager.is_manager(db, me) if rows else False
+    return [{**r, "can_remove": mgr or r["by_id"] == str(me.id)} for r in rows]
 
 
 def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict) -> dict:
@@ -1177,6 +1215,12 @@ class BulkIn(BaseModel):
     docnos: list[str] = Field(..., max_length=queue.BULK_MAX)
     user_id: Optional[UUID] = None
     note: Optional[str] = Field(None, max_length=300)
+    tag: Optional[str] = Field(None, max_length=60)
+    due_at: Optional[datetime] = None
+    state: Optional[str] = Field(None, max_length=16)          # action «state»: «closed» / «waiting»
+    close_code: Optional[str] = Field(None, max_length=32)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    follow_up_at: Optional[datetime] = None
     dry_run: bool = True
 
 
@@ -1185,7 +1229,10 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
     to = await db.get(User, body.user_id) if body.user_id else None
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     try:
-        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "")
+        due = body.due_at.replace(tzinfo=body.due_at.tzinfo or cfg.TZ) if body.due_at else None
+        until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
+        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "", body.tag or "", due,
+                               state=body.state or "", close_code=body.close_code, wait_reason=body.wait_reason, follow_up_at=until)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     if not body.dry_run:
@@ -1193,6 +1240,8 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
             _queue_push()
         await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_BULK", module="service_calls.work", status=200,
                               ip_address=client_ip(request), details={"action": body.action, "to": to.username if to else None,
+                                                                       **({"state": body.state, "close_code": body.close_code,
+                                                                           "wait_reason": body.wait_reason} if body.action == "state" else {}),
                                                                        "done": [r["docno"] for r in out["rows"] if r["ok"]][:100], "skipped": out["skipped"]})
     return out
 
@@ -1458,7 +1507,17 @@ async def agreements_list(company_id: Optional[UUID] = None, db: AsyncSession = 
     from app.models.service_calls import SvcPlan
     plans = (await db.execute(select(SvcPlan).order_by(SvcPlan.name))).scalars().all()
     companies = [{"id": str(i), "name": n} for i, n in (await db.execute(select(Company.id, Company.name).order_by(Company.name))).all()]
-    return {"agreements": await agreements.listing(db, _today(), company_id), "plans": [agreements.plan_row(p) for p in plans],
+    rows = await agreements.listing(db, _today(), company_id)
+    if rows:
+        from app.models.service_calls import SvcFile
+        names = await _names(db)
+        by_ag: dict = {}
+        for f in (await db.execute(select(SvcFile).where(SvcFile.agreement_id.in_([r["id"] for r in rows]), SvcFile.removed_at.is_(None))
+                                   .order_by(SvcFile.id))).scalars().all():
+            by_ag.setdefault(f.agreement_id, []).append(svc_files.row(f, names))
+        for r in rows:
+            r["files"] = by_ag.get(r["id"], [])
+    return {"agreements": rows, "plans": [agreements.plan_row(p) for p in plans],
             "companies": companies, "can_write": user_can(me, "service_calls.agreements", "write"),
             "labels": {"levels": cfg.SLA_LEVELS, "stops": cfg.SLA_STOPS, "hours": cfg.SLA_HOURS, "bank_periods": cfg.BANK_PERIODS,
                        "status": agreements.STATUS_LABELS}}
@@ -1655,6 +1714,7 @@ async def report_tickets(metric: str = Query(..., max_length=20), key: Optional[
 
 @router.get("/reports/export")
 async def report_export(request: Request, kind: str = Query("tickets", pattern="^(tickets|time)$"), metric: str = Query("received", max_length=20),
+                        fmt: str = Query("csv", alias="format", pattern="^(csv|xlsx)$"),
                         key: Optional[str] = Query(None, max_length=64), date_from: Optional[date] = None, date_to: Optional[date] = None,
                         company_id: Optional[UUID] = None, owner_id: Optional[UUID] = None, vip: bool = False,
                         db: AsyncSession = Depends(get_db), me: User = Depends(reports_read)):
@@ -1675,20 +1735,37 @@ async def report_export(request: Request, kind: str = Query("tickets", pattern="
     else:
         data = await _drill(db, me, f, metric, key)
         headers = ["מספר", "לקוח", "נושא", "מצב", "VIP", "אצל", "דחיפות", "נפתחה", "תגובה ראשונה", "נסגרה", "SLA", "איש קשר"]
-        fmt = lambda v: il(datetime.fromisoformat(v)) if v else ""      # noqa: E731
+        ts = lambda v: il(datetime.fromisoformat(v)) if v else ""       # noqa: E731
         rows = [[r["docno"], r["company"] or "", r["details"] or "", r["state_label"], "כן" if r["vip"] else "", r["owner"] or "", r["level"] or "",
-                 fmt(r["started_at"]), fmt(r["first_response_at"]), fmt(r["closed_at"]),
+                 ts(r["started_at"]), ts(r["first_response_at"]), ts(r["closed_at"]),
                  ("חריגה" if (r["sla"] or {}).get("breached") else f"{r['sla']['pct']}%" if r["sla"] and r["sla"].get("pct") is not None else ""),
                  r["contact_name"] or ""] for r in data]
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_EXPORT", module="service_calls.reports", status=200,
+                          ip_address=client_ip(request), details={"kind": kind, "metric": metric if kind == "tickets" else None, "rows": len(rows),
+                                                                  "format": fmt, "from": f.date_from.isoformat(), "to": f.date_to.isoformat()})
+    name = f"service-calls-{kind}-{f.date_from.isoformat()}-{f.date_to.isoformat()}"
+    if fmt == "xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Tickets" if kind == "tickets" else "Time"
+        ws.sheet_view.rightToLeft = True
+        ws.append(safe_row(headers))
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for r in rows:
+            ws.append(safe_row(r))
+        ws.freeze_panes = "A2"
+        buf = io.BytesIO()
+        wb.save(buf)
+        return Response(content=buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f"attachment; filename={name}.xlsx"})
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(safe_row(headers))
     w.writerows(safe_rows(rows))
-    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_EXPORT", module="service_calls.reports", status=200,
-                          ip_address=client_ip(request), details={"kind": kind, "metric": metric if kind == "tickets" else None, "rows": len(rows),
-                                                                  "from": f.date_from.isoformat(), "to": f.date_to.isoformat()})
-    name = f"service-calls-{kind}-{f.date_from.isoformat()}-{f.date_to.isoformat()}.csv"
-    return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename={name}"})
+    return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename={name}.csv"})
 
 
 # ---------- «בריאות הסנכרון» and the history import (stage 3d) ----------
@@ -1970,3 +2047,332 @@ async def incident_close(incident_id: int, request: Request, db: AsyncSession = 
     await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
                           ip_address=client_ip(request), details={"action": "close", "incident_id": inc.id})
     return await incidents.detail(db, inc)
+
+
+# ---------- «התקשרות» from a ticket through the PBX (owner 2026-11-21) ----------
+
+class TicketDialIn(BaseModel):
+    which: str = Field("contact", pattern="^(contact|employee_work|employee_mobile)$")
+    device: Optional[str] = Field(None, max_length=64)
+
+
+async def _ticket_numbers(db: AsyncSession, t) -> dict:
+    """The numbers the portal may dial for a ticket — only its own records, never one typed by hand."""
+    from app.routers.telephony_dial import dial_number
+    out = {}
+    if t.contact_phone and dial_number(t.contact_phone):
+        out["contact"] = t.contact_phone
+    if t.employee_id:
+        emp = await db.get(Employee, t.employee_id)
+        if emp is not None:
+            if emp.work_phone and dial_number(emp.work_phone):
+                out["employee_work"] = emp.work_phone
+            if emp.mobile_phone and dial_number(emp.mobile_phone):
+                out["employee_mobile"] = emp.mobile_phone
+    return out
+
+
+@router.get("/tickets/{docno}/dial")
+async def ticket_dial_options(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """What «התקשרות דרך המרכזייה» may call: the ticket's numbers (labels), and whether I can (module, rights, my number)."""
+    from app.dependencies import user_can
+    t = await _get(db, docno)
+    ok = await svc_calls.telephony_on(db) and bool(me.pbx_extension) and (user_can(me, "telephony.calls_own", "read") or user_can(me, "telephony.calls_all", "read"))
+    labels = {"contact": "איש הקשר בקריאה", "employee_work": "טלפון בעבודה (עובדים)", "employee_mobile": "נייד (עובדים)"}
+    nums = await _ticket_numbers(db, t) if ok else {}
+    return {"can": ok and bool(nums), "numbers": [{"which": k, "label": labels[k], "number": v} for k, v in nums.items()]}
+
+
+@router.post("/tickets/{docno}/dial")
+async def ticket_dial(docno: str, body: TicketDialIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """The PBX rings my phone, then dials the ticket's contact (helper ≥ 9) — the same rules and audit as «התקשרות» in the journal."""
+    from app.dependencies import user_can
+    from app.routers.telephony_dial import originate
+    if not await svc_calls.telephony_on(db):
+        raise HTTPException(status_code=409, detail="המודול «טלפוניה» כבוי")
+    if not (user_can(me, "telephony.calls_own", "read") or user_can(me, "telephony.calls_all", "read")):
+        raise HTTPException(status_code=403, detail="התקשרות דרך המרכזייה — למי שיש לו «יומן השיחות שלי» או «יומן כל השיחות»")
+    t = await _get(db, docno)
+    number = (await _ticket_numbers(db, t)).get(body.which)
+    if not number:
+        raise HTTPException(status_code=422, detail="אין לקריאה מספר כזה שאפשר להתקשר אליו")
+    res = await originate(db, me, number, body.device, client_ip(request), target_id=t.docno, extra={"source": "service_calls", "which": body.which})
+    db.add(SvcEvent(ticket_id=t.id, kind="call_dialed", source="portal", user_id=me.id, at=datetime.now(timezone.utc), data={"which": body.which}))
+    await db.commit()
+    return res
+
+
+# ---------- the lab's intake receipt (stage 5a-2, CONCEPT.md §6.3) ----------
+
+def _qr_data_url(url: str) -> str:
+    """A PNG data URL of a portal link (http or https) — for the printed receipt only."""
+    import base64
+    import io
+
+    import qrcode
+    from qrcode.constants import ERROR_CORRECT_M
+    q = qrcode.QRCode(error_correction=ERROR_CORRECT_M, box_size=6, border=2)
+    q.add_data(url)
+    q.make(fit=True)
+    buf = io.BytesIO()
+    q.make_image(fill_color="black", back_color="white").save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+@router.get("/lab/{job_id}/receipt")
+async def lab_receipt(job_id: int, request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    """«קבלה למעבדה» to print: the ticket number, the customer, the device, what came with it, the date, a QR link to the ticket.
+    Never a contact's name / phone and never an internal note (§6.3)."""
+    from app.services.portal_address import browser_base
+    j = await db.get(SvcLabJob, job_id)
+    if j is None:
+        raise HTTPException(status_code=404, detail="העבודה לא נמצאה")
+    t = await db.get(SvcTicket, j.ticket_id)
+    a = await db.get(SvcAsset, j.asset_id) if j.asset_id else None
+    co = await db.get(Company, t.company_id) if t.company_id else None
+    company = co.name if co else t.cust_des
+    base = (await browser_base(db, request)).rstrip("/")
+    link = f"{base}/service-calls?t={t.docno}"
+    names = await _names(db)
+    return {"docno": t.docno, "company": company, "details": t.details, "received_at": _iso(j.received_at), "received_by": names.get(j.received_by),
+            "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
+            "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
+            "link": link, "qr": _qr_data_url(link)}
+
+
+# ---------- followers and mentions (stage 5a-3) ----------
+
+async def _team_card(db: AsyncSession, t, me: User) -> dict:
+    from app.services.service_calls import mentions
+    await mentions.touch(db, t, me)            # a follower opened the card: what he saw is not new any more
+    return await mentions.card(db, t, me)
+
+
+class FollowIn(BaseModel):
+    on: bool = True
+    user_id: Optional[str] = Field(None, max_length=64)
+
+
+@router.post("/tickets/{docno}/follow")
+async def ticket_follow(docno: str, body: FollowIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.services.service_calls import mentions
+    t = await _get(db, docno)
+    try:
+        await mentions.follow(db, t, me, body.on, body.user_id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class AnswerIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+
+
+@router.post("/mentions/{mention_id}/answer")
+async def mention_answer(mention_id: int, body: AnswerIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    from app.services.service_calls import mentions
+    try:
+        t = await mentions.answer(db, mention_id, me, body.text)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/mentions/{mention_id}/seen")
+async def mention_seen(mention_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.services.service_calls import mentions
+    try:
+        t = await mentions.seen(db, mention_id, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(t.docno, db, me)
+
+
+# ---------- «תוויות» and «מועד יעד» (stage 5a-5) ----------
+
+class TagsIn(BaseModel):
+    add: list[str] = Field(default_factory=list, max_length=10)
+    remove: list[str] = Field(default_factory=list, max_length=10)
+
+
+@router.put("/tickets/{docno}/tags")
+async def ticket_tags(docno: str, body: TagsIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await svc_labels.set_tags(db, t, me, body.add, body.remove)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class DueIn(BaseModel):
+    due_at: Optional[datetime] = None
+
+
+@router.put("/tickets/{docno}/due")
+async def ticket_due(docno: str, body: DueIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    due = body.due_at.replace(tzinfo=body.due_at.tzinfo or cfg.TZ) if body.due_at else None
+    try:
+        await svc_labels.set_due(db, t, me, due)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.get("/tags")
+async def tags_in_use(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return {"tags": await svc_labels.popular(db)}
+
+
+# ---------- files (stage 5b-1): internal ticket files, the quote's PDF / approval, signed agreements — never to Priority ----------
+
+async def _upload_bytes(file: UploadFile) -> tuple[str, bytes]:
+    try:
+        data = await file.read(svc_files.MAX_BYTES + 1)
+    finally:
+        await file.close()
+    return file.filename or "", data
+
+
+async def _file_audit(request: Request, user: User, action: str, f) -> None:
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="service_calls", status=200,
+                          ip_address=client_ip(request),
+                          details={"file_id": f.id, "kind": f.kind, "name": f.filename, "size": f.size, "ticket_id": f.ticket_id,
+                                   "quote_id": f.quote_id, "agreement_id": f.agreement_id})
+
+
+@router.post("/tickets/{docno}/files")
+async def ticket_file_upload(docno: str, request: Request, file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                             me: User = Depends(work_write)):
+    """An internal file of the ticket («עבודה פנימית») — stays in the portal, like an internal note."""
+    t = await _get(db, docno)
+    name, data = await _upload_bytes(file)
+    try:
+        f = await svc_files.save(db, me, "internal", name, data, ticket_id=t.id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _file_audit(request, me, "SERVICE_CALLS_FILE", f)
+    return await ticket(docno, db, me)
+
+
+@router.post("/quotes/{quote_id}/files")
+async def quote_file_upload(quote_id: int, request: Request, kind: str = Form(...), file: UploadFile = File(...),
+                            db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """The quote's PDF made in Priority («quote», step «נשלחה») or the customer's approval («quote_ok», step «אושרה»)."""
+    q = await db.get(SvcQuote, quote_id)
+    if q is None:
+        raise HTTPException(status_code=404, detail="ההצעה לא נמצאה")
+    if kind not in ("quote", "quote_ok"):
+        raise HTTPException(status_code=422, detail="סוג קובץ לא מוכר")
+    name, data = await _upload_bytes(file)
+    try:
+        f = await svc_files.save(db, me, kind, name, data, ticket_id=q.ticket_id, quote_id=q.id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _file_audit(request, me, "SERVICE_CALLS_FILE", f)
+    t = await db.get(SvcTicket, q.ticket_id)
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/agreements/{agreement_id}/files")
+async def agreement_file_upload(agreement_id: int, request: Request, file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                                user: User = Depends(agreements_write)):
+    ag = await _agreement(db, agreement_id)
+    name, data = await _upload_bytes(file)
+    try:
+        f = await svc_files.save(db, user, "agreement", name, data, agreement_id=ag.id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _file_audit(request, user, "SERVICE_CALLS_FILE", f)
+    return await agreements_list(None, db, user)
+
+
+async def _file_for(db: AsyncSession, file_id: int, user: User, write: bool):
+    """The file and whether this user may act on it: a ticket's file under «service_calls.work», an agreement under
+    «service_calls.agreements»; removing a ticket's file — its uploader or the manager. 404 for a hidden file or no right."""
+    from app.dependencies import user_can
+    from app.models.service_calls import SvcFile
+    f = await db.get(SvcFile, file_id)
+    if f is None or f.removed_at is not None:
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    level = "write" if write else "read"
+    if f.kind == "agreement":
+        if not user_can(user, "service_calls.agreements", level):
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    else:
+        if not user_can(user, "service_calls.work", level):
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+        if write and f.uploaded_by != user.id and not await manager.is_manager(db, user):
+            raise HTTPException(status_code=403, detail="רק מי שהעלה את הקובץ או המנהל התורן")
+    return f
+
+
+@router.get("/files/{file_id}")
+async def file_download(file_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(get_current_user)):
+    from urllib.parse import quote as _q
+    from fastapi.responses import FileResponse
+    f = await _file_for(db, file_id, me, write=False)
+    path = svc_files.path_of(f)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא בשרת")
+    return FileResponse(path, media_type=f.mime, headers={
+        "Content-Disposition": f"attachment; filename=file.{svc_files.ext_of(f.filename)}; filename*=UTF-8''{_q(f.filename)}",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+
+
+@router.delete("/files/{file_id}")
+async def file_remove(file_id: int, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(get_current_user)):
+    f = await _file_for(db, file_id, me, write=True)
+    await svc_files.remove(db, me, f)
+    await _file_audit(request, me, "SERVICE_CALLS_FILE_REMOVE", f)
+    return {"ok": True}
+
+
+# ---------- Claude for a ticket (stage 5c-2, an option — off by default): suggestions only, nothing stored or sent ----------
+
+class AssistIn(BaseModel):
+    instruction: str = Field("", max_length=500)
+
+
+@router.post("/tickets/{docno}/assist/{kind}")
+async def ticket_assist(docno: str, kind: str, request: Request, body: AssistIn = Body(default_factory=AssistIn),
+                        db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """«סיכום» / «טיוטת תשובה» (only who may write) / «פתרונות דומים». The text leaves scrubbed; the result is only shown."""
+    from app.dependencies import user_can
+    if kind == "draft" and not user_can(me, "service_calls.work", "write"):
+        raise HTTPException(status_code=403, detail="טיוטת תשובה — רק למי שעובד על קריאות")
+    t = await _get(db, docno)
+    try:
+        out = await svc_assist.run(db, t, kind, body.instruction)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_AI", module="service_calls", status=200,
+                          ip_address=client_ip(request), details={"docno": t.docno, "kind": kind, "model": out.get("model"), "usage": out.get("usage")})
+    return out
+
+
+# ---------- «עדכון ללקוח» and the survey link (stage 5c-3, options — off by default): by hand, e-mail, owner / manager ----------
+
+class NoticeIn(BaseModel):
+    subject: str = Field(..., max_length=svc_notices.SUBJECT_MAX)
+    body: str = Field(..., max_length=svc_notices.BODY_MAX)
+    survey: bool = False
+
+
+@router.get("/tickets/{docno}/notice")
+async def ticket_notice_preview(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await svc_notices.preview(db, await _get(db, docno), me)
+
+
+@router.post("/tickets/{docno}/notice")
+async def ticket_notice_send(docno: str, body: NoticeIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        n = await svc_notices.send(db, t, me, body.subject, body.body, body.survey)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_NOTICE", module="service_calls",
+                          status=200 if n.state == "sent" else 502, ip_address=client_ip(request),
+                          details={"docno": t.docno, "to": n.to_email, "survey": bool(n.survey_id), "state": n.state})
+    return await ticket(docno, db, me)

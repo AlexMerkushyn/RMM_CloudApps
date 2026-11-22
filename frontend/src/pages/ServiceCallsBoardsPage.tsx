@@ -10,10 +10,12 @@ import {
 import { Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
+import { ReceiptButton } from '../components/ServiceCalls/SvcReceipt';
 import type { SvcLab, SvcQuote, SvcVisit } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
 import { LabSteps, QuoteSteps } from '../components/ServiceCalls/SvcRoutes';
+import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 
 const d = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL') : '—');
 const todayIso = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -150,6 +152,7 @@ const LabBoard: React.FC = () => {
                                 <Typography variant="caption" color={daysSince(j.received_at) > 7 ? 'error' : 'text.secondary'} display="block">
                                     {daysSince(j.received_at)} ימים במעבדה{j.part ? ` · חלק: ${j.part}${j.part_eta ? ` (צפי ${d(j.part_eta)})` : ''}` : ''}
                                 </Typography>
+                                <ReceiptButton jobId={j.id} />
                                 <LabSteps j={j} steps={data.steps} onDone={load} />
                             </Paper>
                         ))}
@@ -200,10 +203,7 @@ const ServiceCallsBoardsPage: React.FC = () => {
     const tab = params.get('tab') || 'field';
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-boards">
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
-                <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>קריאות שירות — יציאות, מעבדה והצעות</Typography>
-                <Button component={RouterLink} to="/service-calls" size="small" variant="outlined">לתור הקריאות</Button>
-            </Box>
+            <SvcModuleNav />
             <Tabs value={tab} onChange={(_, v) => setParams({ tab: v })} variant="scrollable" sx={{ mb: 2 }}>
                 <Tab value="field" label="יציאות לשטח" />
                 <Tab value="my" label="היציאה שלי" />

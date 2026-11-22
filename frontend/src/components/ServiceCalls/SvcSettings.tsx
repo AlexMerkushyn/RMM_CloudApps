@@ -256,7 +256,7 @@ export const SvcStatusMapPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     );
 };
 
-const RULES: [Exclude<keyof SvcRules, 'write_status'>, string, string][] = [
+const RULES: [Exclude<keyof SvcRules, 'write_status' | 'technician_sets_status' | 'release_via'>, string, string][] = [
     ['vip_call_types', 'סוגי קריאה שמסמנים VIP', 'ב-Priority של הארגון VIP מסומן בשדה «סוג קריאה» (CALLTYPECODE)'],
     ['vip_statuses', 'סטטוסים שמסמנים VIP', 'למשל «שירות VIP», אם הוא קיים ב-Priority'],
     ['unassigned_logins', 'שמות טכנאי שמשמעותם «עוד לא שובץ»', 'הבוטים פותחים כל קריאה עם הטכנאי «מעבדה» — קריאה כזו עוד לא שובצה לאף אחד'],
@@ -288,6 +288,14 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                         renderInput={p => <TextField {...p} label={s.states[st] || st} />} />
                 ))}
             </Box>
+            <Autocomplete freeSolo size="small" options={Object.keys(s.status_map)} value={rules.technician_sets_status} disabled={!canWrite} sx={{ mb: 2 }}
+                onInputChange={(_, v) => setRules({ ...rules, technician_sets_status: v })}
+                renderInput={p => <TextField {...p} label="הסטטוס ש-Priority קובע לבד כשמשבצים טכנאי" inputProps={{ ...p.inputProps, 'data-testid': 'svc-tech-sets-status' }}
+                    helperText="ב-Priority של הארגון יש כלל: שיבוץ טכנאי מעביר את הקריאה ל«תחילת טיפול». לכן «קח אליי» ו«שיבוץ ל…» כותבים רק «לביצוע», הטכנאי נכתב ב«תחילת טיפול», ולמצב אחר — קודם הטכנאי ואז הסטטוס. ריק = אין כלל כזה (סטטוס וטכנאי יחד)." />} />
+            <Autocomplete freeSolo size="small" options={Object.keys(s.status_map)} value={rules.release_via} disabled={!canWrite} sx={{ mb: 2 }}
+                onInputChange={(_, v) => setRules({ ...rules, release_via: v })}
+                renderInput={p => <TextField {...p} label="«שחרור» עובר דרך הסטטוס" inputProps={{ ...p.inputProps, 'data-testid': 'svc-release-via' }}
+                    helperText="תהליך העבודה ב-Priority לא מאפשר «הקפאה» ← «החזרה לשיבוץ», אבל מאפשר דרך «תחילת טיפול». ב«שחרור» הפורטל כותב קודם את הסטטוס הזה. ריק = ישר ל«החזרה לשיבוץ»." />} />
             {canWrite && <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
         </Panel>
     );
@@ -555,7 +563,7 @@ export const SvcActionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
 };
 
 
-const AUTO_LIMITS: [string, string, string][] = [['vip_untaken_min', 'vip_untaken', 'דקות'], ['stale_hours', 'stale', 'שעות'], ['pool_days', 'pool_old', 'ימים']];
+const AUTO_LIMITS: [string, string, string][] = [['vip_untaken_min', 'vip_untaken', 'דקות'], ['stale_hours', 'stale', 'שעות'], ['pool_days', 'pool_old', 'ימים'], ['vip_factor_pct', '', '%']];
 
 /** «כללים אוטומטיים»: what the rules look for and when — they only record («יומן כללים») and notify; never change a ticket */
 export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
@@ -582,11 +590,73 @@ export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
                     </Box>
                 );
             })}
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', py: 0.5 }}>
+                <Typography variant="body2" sx={{ minWidth: 260 }}>מקדם VIP</Typography>
+                <TextField size="small" type="number" label="%" value={val('vip_factor_pct')} disabled={!canWrite} sx={{ width: 120 }}
+                    onChange={e => setNums({ ...nums, vip_factor_pct: e.target.value })} inputProps={{ 'data-testid': 'svc-auto-vip_factor_pct' }} />
+                <Typography variant="caption" color="text.secondary">לקריאת VIP «בלי מטפל» ו«בלי תנועה» מתריעים אחרי האחוז הזה מהזמן (ברירת מחדל 50%)</Typography>
+            </Box>
             {canWrite && <Box sx={{ mt: 1 }}>
                 <Button size="small" variant="contained" disabled={!dirty} onClick={async () => {
                     if (await save({ auto_rules: { ...ar, ...Object.fromEntries(AUTO_LIMITS.map(([k]) => [k, Number(val(k))])) } })) setNums({});
                 }}>שמירת הזמנים</Button>
             </Box>}
+        </Panel>
+    );
+};
+
+
+/** «אפשרויות» (stage 5, owner 2026-11-21: options, each OFF until turned on here). Claude for a ticket — suggestions a technician edits. */
+export const SvcOptionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    if (!s) return null;
+    const ai = s.options.ai;
+    return (<>
+        <SvcNoticeOptions canWrite={canWrite} s={s} save={save} />
+        <Panel title="Claude בקריאות" testid="svc-options-ai">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                בדף הקריאה: «סיכום», «פתרונות דומים» (קריאות סגורות שהפורטל מצא) ו«טיוטה עם Claude» לתשובה ללקוח. הכול הצעה בלבד —
+                שום דבר לא נשמר ולא נשלח בלי שהטכנאי עורך ולוחץ «שליחה ללקוח». לפני השליחה ל-Anthropic הפורטל מסיר מהטקסט שמות של הלקוח,
+                אנשי הקשר והעובדים, מספר הקריאה, טלפונים, מיילים, כתובות IP, קישורים, סיסמאות ומחרוזות ארוכות. המפתח והחשבון — של «עוזר קולי»;
+                העלות נספרת שם. כל בקשה נרשמת ביומן הפעולות.
+            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+                <FormControlLabel disabled={!canWrite} control={<Switch checked={ai.enabled} onChange={e => save({ options: { ...s.options, ai: { ...ai, enabled: e.target.checked } } })} />}
+                    label="Claude בקריאות" data-testid="svc-ai-enabled" />
+                <TextField select size="small" label="מודל" value={ai.model} disabled={!canWrite} sx={{ minWidth: 200 }}
+                    onChange={e => save({ options: { ...s.options, ai: { ...ai, model: e.target.value } } })}>
+                    {Object.entries(s.ai_models).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                </TextField>
+            </Box>
+        </Panel>
+    </>);
+};
+
+/** «עדכון ללקוח» (by hand, e-mail) and the satisfaction survey (a link for a closed ticket) */
+const SvcNoticeOptions: React.FC<{ canWrite: boolean; s: SvcSettings; save: (d: SvcSettingsIn) => Promise<boolean> }> = ({ canWrite, s, save }) => {
+    const nt = s.options.notify, sv = s.options.survey;
+    const [url, setUrl] = useState(sv.public_url);
+    const [days, setDays] = useState(String(sv.days));
+    return (
+        <Panel title="עדכון ללקוח וסקר שביעות רצון" testid="svc-options-notify">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                «עדכון ללקוח» — בדף הקריאה, מי שהקריאה אצלו (או המנהל התורן) פותח טקסט מוכן, עורך ושולח מייל לאיש הקשר — רק לכתובת שלו ב«עובדים»,
+                מהדואר היוצא של המערכת. שום דבר לא נשלח לבד. לקריאה סגורה אפשר לצרף קישור לסקר: דירוג 1–5 והערה, פעם אחת, בדף ציבורי בלי כניסה.
+            </Typography>
+            <FormControlLabel disabled={!canWrite} control={<Switch checked={nt.enabled} onChange={e => save({ options: { ...s.options, notify: { enabled: e.target.checked }, survey: e.target.checked ? sv : { ...sv, enabled: false } } })} />}
+                label="עדכון ללקוח" data-testid="svc-notify-enabled" />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', mt: 1 }}>
+                <FormControlLabel disabled={!canWrite || !nt.enabled || !sv.public_url} control={<Switch checked={sv.enabled} onChange={e => save({ options: { ...s.options, survey: { ...sv, enabled: e.target.checked } } })} />}
+                    label="סקר שביעות רצון" />
+                <TextField size="small" label="הכתובת הציבורית (https)" placeholder="https://portal.example.co.il" value={url} disabled={!canWrite} sx={{ minWidth: 280, flex: 1 }}
+                    onChange={e => setUrl(e.target.value)} inputProps={{ dir: 'ltr' }} />
+                <TextField size="small" type="number" label="תוקף (ימים)" value={days} disabled={!canWrite} sx={{ width: 120 }} onChange={e => setDays(e.target.value)} />
+                {canWrite && <Button size="small" variant="outlined" disabled={url === sv.public_url && days === String(sv.days)}
+                    onClick={() => save({ options: { ...s.options, survey: { ...sv, public_url: url.trim(), days: Number(days) } } })}>שמירה</Button>}
+            </Box>
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                הכתובת שהלקוחות פותחים: הקישור הוא «הכתובת/survey/…». אם הפורטל מאחורי Cloudflare Access — צריך לפתוח בלי כניסה את /survey/ ואת /api/public/survey/ (Bypass) בהגדרות הגישה מרחוק וב-Cloudflare.
+            </Typography>
         </Panel>
     );
 };

@@ -34,7 +34,10 @@ OPEN_EXCLUDE = ("closed", "final", "cancelled")
 AGES = (("lt1", "פחות מיום", 0, 1), ("d1_3", "1–3 ימים", 1, 3), ("d3_7", "3–7 ימים", 3, 7), ("gt7", "יותר מ-7 ימים", 7, None))
 MAX_DAYS = 366
 DRILL_LIMIT = 500
-METRICS = {"received": "נפתחו", "closed": "נסגרו", "cancelled": "בוטלו", "backlog_age": "פתוחות לפי גיל", "backlog_state": "פתוחות לפי מצב",
+CHANNELS = {"whatsapp": "WhatsApp", "mail": "מייל", "voice": "עוזר קולי", "phone": "טלפון", "bots": "בוט אחר", "priority": "Priority (משרד / תוכנה)"}
+PHONE_BEFORE = timedelta(minutes=30)
+REPEAT_DAYS = 30
+METRICS = {"channel": "ערוץ", "repeat": "תקלה חוזרת במכשיר", "received": "נפתחו", "closed": "נסגרו", "cancelled": "בוטלו", "backlog_age": "פתוחות לפי גיל", "backlog_state": "פתוחות לפי מצב",
            "sla_met": "עמדו ביעד", "sla_late": "לא עמדו ביעד", "sla_open": "בחריגה עכשיו", "company": "לקוח", "technician": "אצל",
            "reopened": "נפתחו מחדש", "vip": "VIP"}
 
@@ -84,6 +87,59 @@ def make_filters(date_from: Optional[date], date_to: Optional[date], company_id=
 
 def closed_moment():
     return func.coalesce(SvcTicket.closed_at, SvcTicket.state_since)
+
+
+async def channels_of(db: AsyncSession, tickets: list[SvcTicket]) -> dict:
+    """docno → the channel the ticket came from, from the portal's own records (Т42 «ערוצים»): the WhatsApp bot, Mail2Priority,
+    «עוזר קולי» (they keep the ticket number they opened), a call tied to the ticket that began up to 30 min before it opened
+    («טלפון»), another portal bot (SUSERLOGIN ODATA), else Priority itself (the office / the customers' program)."""
+    from app.models.mail2priority import Mail2PriorityEmail
+    from app.models.service_calls import SvcCallLink
+    from app.models.voice_ai import VoiceAiCall
+    from app.models.whatsapp import WhatsAppConversation
+    from app.models.pbx import PbxCall
+    docs = [t.docno for t in tickets]
+    if not docs:
+        return {}
+    wa = set((await db.execute(select(WhatsAppConversation.ticket_no).where(WhatsAppConversation.ticket_no.in_(docs)))).scalars())
+    mail = set((await db.execute(select(Mail2PriorityEmail.ticket_no).where(Mail2PriorityEmail.ticket_no.in_(docs)))).scalars())
+    voice = set((await db.execute(select(VoiceAiCall.ticket_no).where(VoiceAiCall.ticket_no.in_(docs)))).scalars())
+    by_id = {t.id: t for t in tickets}
+    phone = set()
+    for tid, started in (await db.execute(select(SvcCallLink.ticket_id, PbxCall.started_at).join(PbxCall, PbxCall.id == SvcCallLink.call_id)
+                                          .where(SvcCallLink.ticket_id.in_(list(by_id))))).all():
+        t = by_id[tid]
+        if t.started_at and started and t.started_at - PHONE_BEFORE <= started <= t.started_at + timedelta(minutes=5):
+            phone.add(t.docno)
+    out = {}
+    for t in tickets:
+        d = t.docno
+        out[d] = ("whatsapp" if d in wa else "mail" if d in mail else "voice" if d in voice else "phone" if d in phone
+                  else "bots" if (t.prio_opened_by or "").upper() == "ODATA" else "priority")
+    return out
+
+
+async def repeats_of(db: AsyncSession, tickets: list[SvcTicket]) -> set:
+    """Т40: tickets whose tied device (the same source + key, or serial) had another ticket within REPEAT_DAYS before."""
+    from app.models.service_calls import SvcTicketAsset
+    ids = [t.id for t in tickets]
+    if not ids:
+        return set()
+    mine = (await db.execute(select(SvcTicketAsset).where(SvcTicketAsset.ticket_id.in_(ids)))).scalars().all()
+    if not mine:
+        return set()
+    starts = {t.id: t.started_at for t in tickets}
+    out = set()
+    for a in mine:
+        st = starts.get(a.ticket_id)
+        if not st:
+            continue
+        cond = or_(and_(SvcTicketAsset.source == a.source, SvcTicketAsset.key == a.key), *([SvcTicketAsset.serial == a.serial] if a.serial else []))
+        prev = (await db.execute(select(func.count()).select_from(SvcTicketAsset).join(SvcTicket, SvcTicket.id == SvcTicketAsset.ticket_id).where(
+            cond, SvcTicket.id != a.ticket_id, SvcTicket.started_at < st, SvcTicket.started_at >= st - timedelta(days=REPEAT_DAYS)))).scalar() or 0
+        if prev:
+            out.add(a.ticket_id)
+    return out
 
 
 def _stats(values: list[float]) -> dict:
@@ -199,6 +255,9 @@ async def summary(db: AsyncSession, f: Filters, now: Optional[datetime] = None) 
     accept_min = [(tr.decided_at - tr.created_at).total_seconds() / 60 for tr in trs if tr.state == "accepted" and tr.decided_at]
     reopened = (await db.execute(select(func.count()).select_from(SvcEvent).join(SvcTicket, SvcTicket.id == SvcEvent.ticket_id)
                                  .where(*tc, SvcEvent.kind == "reopened", in_period(SvcEvent.at)))).scalar() or 0
+    chan = await channels_of(db, list(received))
+    channels = [{"key": k, "label": lbl, "count": sum(1 for v in chan.values() if v == k)} for k, lbl in CHANNELS.items()]
+    repeat_ids = await repeats_of(db, list(received))
     last = (srow.last_sync or {}) if srow else {}
     partial = bool(srow is None or not srow.monitor_from or srow.monitor_from > f.date_from or last.get("ok") is False)
     avg = lambda xs: round(sum(xs) / len(xs), 1) if xs else None          # noqa: E731
@@ -206,7 +265,8 @@ async def summary(db: AsyncSession, f: Filters, now: Optional[datetime] = None) 
         "filters": {"date_from": f.date_from.isoformat(), "date_to": f.date_to.isoformat(), "company_id": str(f.company_id) if f.company_id else None,
                     "owner_id": str(f.owner_id) if f.owner_id else None, "vip": f.vip},
         "totals": {"received": len(received), "closed": len(closed), "cancelled": cancelled, "open_now": len(open_rows), "reopened": reopened,
-                   "vip_received": sum(1 for t in received if t.vip)},
+                   "vip_received": sum(1 for t in received if t.vip), "repeats": len(repeat_ids)},
+        "channels": [c for c in channels if c["count"]],
         "by_day": list(by_day.values()),
         "backlog": {"ages": [{"key": k, "label": lbl, "count": ages[k]} for k, lbl, *_ in AGES],
                     "states": [{"key": s, "label": cfg.STATES.get(s, s), "count": n} for s, n in sorted(states.items(), key=lambda x: -x[1])]},
@@ -239,7 +299,7 @@ async def tickets(db: AsyncSession, f: Filters, metric: str, key: Optional[str] 
     period = lambda col: and_(col >= f.start, col < f.end)          # noqa: E731
     open_q = and_(SvcTicket.prio_active.is_(True), SvcTicket.state.not_in(OPEN_EXCLUDE))
     q = select(SvcTicket).where(*tc)
-    if metric in ("received", "sla_met", "sla_late", "sla_open", "company", "vip"):
+    if metric in ("received", "sla_met", "sla_late", "sla_open", "company", "vip", "channel", "repeat"):
         q = q.where(period(SvcTicket.started_at))
     if metric == "closed":
         q = q.where(SvcTicket.state.in_(DONE), period(closed_moment()))
@@ -274,7 +334,16 @@ async def tickets(db: AsyncSession, f: Filters, metric: str, key: Optional[str] 
         q = q.where(SvcTicket.vip.is_(True))
     elif metric == "reopened":
         q = q.where(SvcTicket.id.in_(select(SvcEvent.ticket_id).where(SvcEvent.kind == "reopened", period(SvcEvent.at))))
-    rows = (await db.execute(q.order_by(SvcTicket.started_at.desc().nullslast()).limit(DRILL_LIMIT * 3 if metric.startswith("sla_") else DRILL_LIMIT))).scalars().all()
+    wide = metric.startswith("sla_") or metric in ("channel", "repeat")         # filtered after the query
+    rows = (await db.execute(q.order_by(SvcTicket.started_at.desc().nullslast()).limit(DRILL_LIMIT * 6 if wide else DRILL_LIMIT))).scalars().all()
+    if metric == "channel":
+        if key not in CHANNELS:
+            raise ReportError("ערוץ לא מוכר")
+        chan = await channels_of(db, list(rows))
+        return [t for t in rows if chan.get(t.docno) == key][:DRILL_LIMIT]
+    if metric == "repeat":
+        rep_ids = await repeats_of(db, list(rows))
+        return [t for t in rows if t.id in rep_ids][:DRILL_LIMIT]
     if metric.startswith("sla_"):
         if key not in cfg.SLA_TARGETS:
             raise ReportError("יעד לא מוכר")

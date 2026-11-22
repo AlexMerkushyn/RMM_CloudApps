@@ -1,0 +1,16 @@
+/** Shared helpers of the ticket views (queue, side summary, ticket page) — «קריאות שירות». */
+export const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+export const ago = (v?: string | null) => {
+    if (!v) return 'אף פעם';
+    const m = Math.round((Date.now() - new Date(v).getTime()) / 60000);
+    return m < 1 ? 'עכשיו' : m < 60 ? `לפני ${m} דק׳` : m < 1440 ? `לפני ${Math.round(m / 60)} שע׳` : `לפני ${Math.round(m / 1440)} ימים`;
+};
+export const STATE_ORDER = ['unassigned', 'assigned', 'in_progress', 'waiting', 'onsite', 'quote', 'lab', 'closed', 'final', 'cancelled'];
+export const STATE_COLOR: Record<string, 'default' | 'warning' | 'info' | 'success' | 'secondary' | 'primary'> = {
+    unassigned: 'warning', assigned: 'info', in_progress: 'primary', waiting: 'default', onsite: 'secondary', quote: 'secondary', lab: 'secondary',
+    closed: 'success', final: 'success', cancelled: 'default',
+};
+export const MOVE_LABEL: Record<string, string> = { in_progress: 'תחילת טיפול', waiting: 'המתנה…', closed: 'נסגרה…' };
+export const OUT_COLOR: Record<string, 'default' | 'warning' | 'success' | 'error'> = { pending: 'warning', sent: 'success', failed: 'error', conflict: 'error', cancelled: 'default' };
+export const payloadText = (p: Record<string, string>) => [p.CALLSTATUSCODE && `סטטוס ← ${p.CALLSTATUSCODE}`, p.TECHNICIANLOGIN && `טכנאי ← ${p.TECHNICIANLOGIN}`].filter(Boolean).join(' · ');
+export const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);

@@ -69,6 +69,10 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "צפייה: תור הקריאות וכרטיס הקריאה (מ-Priority); עריכה: «קח אליי», מעבר בין מצבים ועדכון הסטטוס והטכנאי ב-Priority"},
             {"key": "service_calls.assign", "label": "שיבוץ וניהול", "module": "service_calls", "levels": ["none", "write"],
              "description": "קביעת מנהל תורן, שיבוץ קריאה לכל אחד (גם קריאה שאצל מישהו אחר) ותכנון יציאות לאחרים. המנהל התורן מקבל את אותן יכולות ליום שלו בלי ההרשאה"},
+            {"key": "service_calls.bulk_state", "label": "שינוי מצב לכמה קריאות", "module": "service_calls", "levels": ["none", "write"],
+             "description": "בתור הקריאות: מסמנים כמה קריאות ומשנים להן את המצב בבת אחת — «נסגרה» (עם איך נסגרה) או «ממתינה» (סיבה ועד מתי), "
+                            "גם לקריאות של אחרים ולקריאות בלי מטפל (סגירה בלבד). קודם תצוגה מקדימה; כל קריאה עוברת כמו מהכרטיס שלה ונכתבת ל-Priority. "
+                            "דורשת גם «עבודה על קריאות» בעריכה. המנהל התורן לא מקבל אותה ליום שלו"},
             {"key": "service_calls.agreements", "label": "הסכמי שירות ו-SLA", "module": "service_calls",
              "description": "צפייה: הסכמי השירות של הלקוחות, התוכניות ויעדי ה-SLA; עריכה: יצירה ועדכון של הסכמים ותוכניות (כל שמירה נשמרת כגרסה)"},
             {"key": "service_calls.reports", "label": "דוחות קריאות שירות", "module": "service_calls", "levels": ["none", "read"],
@@ -460,6 +464,7 @@ _LEGACY_SOURCES = {
     "voice_ai.settings": None,
     "service_calls.work": None,
     "service_calls.assign": None,
+    "service_calls.bulk_state": None,     # 2026-11-22: only groups that are given it (Creator always)
     "service_calls.agreements": None,
     "service_calls.reports": None,
     "service_calls.tv": None,

@@ -118,7 +118,11 @@ def test_shared_priority_connection(ctx):
     try:
         assert client.get("/api/priority-connection", headers=h["m365"]).status_code == 403
         g = client.get("/api/priority-connection", headers=h["admin"]).json()
-        assert {u["key"] for u in g["used_by"]} == {"mail2priority", "whatsapp", "priority_sync"} and "api_pass" not in g
+        # every module that calls Priority through the connection (service calls and the voice assistant too — 2026-11-22)
+        assert {u["key"] for u in g["used_by"]} == {"mail2priority", "whatsapp", "priority_sync", "service_calls", "voice_ai"} and "api_pass" not in g
+        assert client.get("/api/priority-connection/usage", headers=h["m365"]).status_code == 403
+        days = client.get("/api/priority-connection/usage", headers=h["admin"]).json()["days"]
+        assert len(days) == 14 and all(sum(d["modules"].values()) == d["total"] for d in days)
         r = client.put("/api/priority-connection", headers=h["admin"],
                        json={"base_url": "https://prio.example.com/odata/Priority/tabula.ini/demo", "api_user": "api", "api_pass": "p", "is_mock_mode": True})
         assert r.status_code == 200 and r.json()["base_url"].endswith("/demo/") and r.json()["configured"] and r.json()["is_mock_mode"]
@@ -128,3 +132,40 @@ def test_shared_priority_connection(ctx):
         assert all(n["key"] == "priority" for n in st["priority_sync"]["needs"])
     finally:
         client.portal.call(restore, saved)
+
+
+def test_priority_calls_counted_per_module():
+    """2026-11-22: every HTTP request of the shared Priority client is a paid call — Mail2Priority («m2p»), WhatsApp («wa»),
+    «עוזר קולי» («voice») and the connection test count through `on_call` (retries too); MOCK sends and counts nothing."""
+    import httpx
+    from app.routers.priority_connection import module_of
+    from app.services.mail2priority.priority_client import PriorityAPIClient, PriorityError
+    from app.services.voice_ai.actions import priority_client
+    from app.services.whatsapp.priority_ops import client_from
+    assert [module_of(o) for o in ("svc_list", "m2p", "wa", "voice", "check", "contacts_batch")] == \
+        ["service_calls", "mail2priority", "whatsapp", "voice_ai", "check", "priority_sync"]
+    calls = []
+    c = PriorityAPIClient("https://prio.example.com/odata/", "u", "p", is_mock=False)
+    c.on_call = lambda: calls.append(1)
+    answers = iter([httpx.Response(503, text="busy"), httpx.Response(200, json={"value": []})])
+    c._http = httpx.Client(transport=httpx.MockTransport(lambda req: next(answers)))
+    import app.services.mail2priority.priority_client as pc
+    sleep, pc.time.sleep = pc.time.sleep, lambda s: None
+    try:
+        assert c._request("GET", "PHONEBOOK", retries=2) == {"value": []}
+    finally:
+        pc.time.sleep = sleep
+    assert len(calls) == 2                       # the 503 and the retry — both reached Priority
+    c.on_call = lambda: (_ for _ in ()).throw(RuntimeError("redis down"))
+    c._http = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(400, text="bad")))
+    try:
+        c._request("GET", "PHONEBOOK", retries=1)
+        raise AssertionError("expected PriorityError")
+    except PriorityError:
+        pass                                     # a failing counter never fails / changes the call
+    # the modules' clients carry their own counter
+    wa = client_from({"is_mock": True})
+    assert wa.on_call is not None
+    from types import SimpleNamespace
+    voice = priority_client(SimpleNamespace(priority_base_url="", priority_api_user="", priority_api_pass_enc=None, is_mock_mode=True))
+    assert voice is not None and voice.on_call is not None

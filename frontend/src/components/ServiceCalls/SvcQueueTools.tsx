@@ -1,10 +1,12 @@
 /**
  * «קריאות שירות» — the queue's tools (CONCEPT.md §9, stage 2e): saved views («תצוגות», personal or shared) and mass actions on
  * the marked tickets («שיבוץ ל…» for a manager, «שחרור» of my own) — always a preview first, then a result per ticket.
+ * «שינוי מצב» (owner 2026-11-22): «נסגרה» / «ממתינה» for several tickets — only with «שינוי מצב לכמה קריאות»
+ * (`service_calls.bulk_state`); the server decides per ticket (backend `queue.bulk` → `actions.move(bulk=True)`).
  */
 import React, { useEffect, useState } from 'react';
 import {
-    Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, ListItemText, Menu, MenuItem,
+    Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, ListItemText, Menu, MenuItem,
     Paper, TextField, Typography,
 } from '@mui/material';
 import { Bookmark as BookmarkIcon, DeleteOutline as DeleteIcon } from '@mui/icons-material';
@@ -62,24 +64,54 @@ export const ViewsMenu: React.FC<{ current: SvcViewQuery; onApply: (q: SvcViewQu
     );
 };
 
-/** a bar over the queue while tickets are marked: «שיבוץ ל…» (a manager) / «שחרור» (my own), preview → result per ticket */
-export const BulkBar: React.FC<{ docnos: string[]; canAssign: boolean; onDone: () => void; onClear: () => void }> = ({ docnos, canAssign, onDone, onClear }) => {
+/** a bar over the queue while tickets are marked: «שיבוץ ל…» (a manager) / «שחרור» (my own) / a label / «מועד יעד» (mine, or a manager),
+ *  preview → result per ticket */
+type BulkAction = 'assign' | 'release' | 'tag_add' | 'tag_remove' | 'due' | 'state';
+const BULK_TITLE: Record<BulkAction, string> = { assign: 'שיבוץ ל…', release: 'שחרור', tag_add: 'הוספת תווית', tag_remove: 'הסרת תווית', due: 'מועד יעד', state: 'שינוי מצב' };
+const BULK_STATES: Record<string, string> = { closed: 'נסגרה', waiting: 'ממתינה' };
+
+interface BulkStateForm { state: string; close_code: string; wait_reason: string; until: string }
+
+export const BulkBar: React.FC<{
+    docnos: string[]; canAssign: boolean; onDone: () => void; onClear: () => void;
+    canState?: boolean; closeCodes?: Record<string, string>; waitReasons?: Record<string, string>;
+}> = ({ docnos, canAssign, onDone, onClear, canState = false, closeCodes = {}, waitReasons = {} }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
     const [to, setTo] = useState('');
     const [res, setRes] = useState<SvcBulkResult | null>(null);
-    const [action, setAction] = useState<'assign' | 'release'>('assign');
+    const [action, setAction] = useState<BulkAction>('assign');
+    const [tag, setTag] = useState('');
+    const [due, setDue] = useState('');
+    const [known, setKnown] = useState<string[]>([]);
     const [busy, setBusy] = useState(false);
+    const [stateOpen, setStateOpen] = useState(false);
+    const [sf, setSf] = useState<BulkStateForm>({ state: 'closed', close_code: '', wait_reason: '', until: '' });
+    const stateReady = sf.state === 'closed' ? !!sf.close_code : !!(sf.wait_reason && sf.until);
     useEffect(() => {
         if (!canAssign) return undefined;
         let alive = true;
         api.svcPeople().then(x => { if (alive) setPeople(x); }).catch(() => undefined);
         return () => { alive = false; };
     }, [canAssign]);
-    const go = async (act: 'assign' | 'release', dry: boolean) => {
+    useEffect(() => {
+        let alive = true;
+        api.svcTagsInUse().then(x => { if (alive) setKnown(x.tags); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, []);
+    const go = async (act: BulkAction, dry: boolean) => {
         setBusy(true);
         try {
-            const r = await api.svcBulk({ action: act, docnos, user_id: act === 'assign' ? to : undefined, dry_run: dry });
+            const r = await api.svcBulk({
+                action: act, docnos, user_id: act === 'assign' ? to : undefined, dry_run: dry,
+                tag: act === 'tag_add' || act === 'tag_remove' ? tag.trim() : undefined,
+                due_at: act === 'due' ? (due ? new Date(due).toISOString() : null) : undefined,
+                ...(act === 'state' ? {
+                    state: sf.state, close_code: sf.state === 'closed' ? sf.close_code : undefined,
+                    wait_reason: sf.state === 'waiting' ? sf.wait_reason : undefined,
+                    follow_up_at: sf.state === 'waiting' && sf.until ? new Date(sf.until).toISOString() : undefined,
+                } : {}),
+            });
             setAction(act);
             setRes(r);
             if (!dry) onDone();
@@ -95,11 +127,53 @@ export const BulkBar: React.FC<{ docnos: string[]; canAssign: boolean; onDone: (
                 <Button size="small" variant="outlined" disabled={busy || !to} onClick={() => go('assign', true)} data-testid="svc-bulk-assign">שיבוץ ל…</Button>
             </>}
             <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('release', true)} data-testid="svc-bulk-release">שחרור</Button>
+            <TextField size="small" label="תווית" value={tag} onChange={e => setTag(e.target.value)} sx={{ width: 140 }}
+                       slotProps={{ htmlInput: { list: 'svc-bulk-tags', maxLength: 30, 'data-testid': 'svc-bulk-tag' } }} />
+            <datalist id="svc-bulk-tags">{known.map(t => <option key={t} value={t} />)}</datalist>
+            <Button size="small" variant="outlined" disabled={busy || !tag.trim()} onClick={() => go('tag_add', true)} data-testid="svc-bulk-tag-add">הוספת תווית</Button>
+            <Button size="small" variant="outlined" color="inherit" disabled={busy || !tag.trim()} onClick={() => go('tag_remove', true)}>הסרת תווית</Button>
+            <TextField size="small" type="datetime-local" label="מועד יעד" value={due} onChange={e => setDue(e.target.value)} sx={{ width: 200 }}
+                       slotProps={{ inputLabel: { shrink: true } }} />
+            <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('due', true)}>{due ? 'קביעת מועד יעד' : 'ניקוי מועד יעד'}</Button>
+            {canState && <Button size="small" variant="outlined" disabled={busy} onClick={() => setStateOpen(true)} data-testid="svc-bulk-state">שינוי מצב</Button>}
             {canAssign && <IncidentBulkButton docnos={docnos} onDone={onDone} />}
+            <Dialog open={stateOpen} onClose={() => setStateOpen(false)} maxWidth="xs" fullWidth>
+                <DialogTitle>שינוי מצב ל-{docnos.length} קריאות</DialogTitle>
+                <DialogContent sx={{ display: 'grid', gap: 2, pt: '8px !important' }} data-testid="svc-bulk-state-dialog">
+                    <TextField select size="small" label="מצב חדש" value={sf.state} onChange={e => setSf({ ...sf, state: e.target.value })}
+                               slotProps={{ htmlInput: { 'data-testid': 'svc-bulk-state-to' } }}>
+                        {Object.entries(BULK_STATES).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                    </TextField>
+                    {sf.state === 'closed' ? (
+                        <TextField select size="small" label="איך נסגרו" value={sf.close_code} onChange={e => setSf({ ...sf, close_code: e.target.value })}
+                                   slotProps={{ htmlInput: { 'data-testid': 'svc-bulk-close-code' } }}>
+                            {Object.entries(closeCodes).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                        </TextField>
+                    ) : <>
+                        <TextField select size="small" label="סיבת המתנה" value={sf.wait_reason} onChange={e => setSf({ ...sf, wait_reason: e.target.value })}>
+                            {Object.entries(waitReasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                        </TextField>
+                        <TextField size="small" type="datetime-local" label="עד מתי" value={sf.until} onChange={e => setSf({ ...sf, until: e.target.value })}
+                                   slotProps={{ inputLabel: { shrink: true } }} />
+                    </>}
+                    <Typography variant="body2" color="text.secondary">
+                        {sf.state === 'closed' ? 'נסגרות גם קריאות של אחרים וקריאות בלי מטפל. ' : 'רק קריאות שמישהו מטפל בהן. '}
+                        המטפל נשאר כפי שהוא. קודם רואים מה יקרה לכל קריאה.
+                    </Typography>
+                </DialogContent>
+                <DialogActions>
+                    <Button color="inherit" onClick={() => setStateOpen(false)}>ביטול</Button>
+                    <Button variant="contained" disabled={busy || !stateReady} data-testid="svc-bulk-state-preview"
+                            onClick={() => { setStateOpen(false); go('state', true); }}>מה יקרה</Button>
+                </DialogActions>
+            </Dialog>
             <Button size="small" onClick={onClear}>ניקוי הסימון</Button>
             <Dialog open={!!res} onClose={() => setRes(null)} maxWidth="sm" fullWidth>
-                <DialogTitle>{action === 'assign' ? 'שיבוץ ל…' : 'שחרור'} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>
+                <DialogTitle>{BULK_TITLE[action]} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>
                 <DialogContent data-testid="svc-bulk-result">
+                    {action === 'state' && res?.dry_run && <Alert severity="warning" sx={{ mb: 1 }}>
+                        כל קריאה עוברת ל«{BULK_STATES[sf.state]}» כאילו שינו אותה מהכרטיס שלה, והסטטוס נכתב ל-Priority (כש«כתיבה ל-Priority» פעילה).
+                    </Alert>}
                     {res?.rows.map(r => (
                         <Box key={r.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>
                             <bdi dir="ltr" style={{ minWidth: 110 }}>{r.docno}</bdi>

@@ -38,6 +38,8 @@ const ServiceCallsDashboardPage = React.lazy(() => import('./pages/ServiceCallsD
 const ServiceCallsMyDayPage = React.lazy(() => import('./pages/ServiceCallsMyDayPage'));
 const ServiceCallsAgreementsPage = React.lazy(() => import('./pages/ServiceCallsAgreementsPage'));
 const ServiceCallsReportsPage = React.lazy(() => import('./pages/ServiceCallsReportsPage'));
+const ServiceCallPage = React.lazy(() => import('./pages/ServiceCallPage'));
+const SurveyPage = React.lazy(() => import('./pages/SurveyPage'));
 const ServiceCallsTvPage = React.lazy(() => import('./pages/ServiceCallsTvPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
@@ -65,6 +67,14 @@ const ForceChangeHandler = () => {
 /** «מרכז הידע» (/help) is a portal of its own — opened in a new window, without the portal's menus (pages/HelpPortal.tsx) */
 const HelpGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { pathname } = useLocation();
+  if (pathname.startsWith('/survey/')) {
+    // the customer's satisfaction survey of «קריאות שירות» — public (the link's token is the key), no sign-in, no menus (pages/SurveyPage.tsx)
+    return (
+      <React.Suspense fallback={<Box display="flex" justifyContent="center" mt={6}><CircularProgress /></Box>}>
+        <Routes><Route path="/survey/:token" element={<SurveyPage />} /></Routes>
+      </React.Suspense>
+    );
+  }
   if (pathname === '/service-calls/tv') {
     // «מסך טלוויזיה» of «קריאות שירות» — a full screen of its own, without the portal's menus (pages/ServiceCallsTvPage.tsx)
     return (
@@ -154,6 +164,7 @@ function App() {
                       <Route path="/firewall/*" element={<RequireAuth permission="firewall" module="firewall"><FirewallPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
                       <Route path="/service-calls" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsPage /></RequireAuth>} />
+                      <Route path="/service-calls/ticket/:docno" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallPage /></RequireAuth>} />
                       <Route path="/service-calls/boards" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsBoardsPage /></RequireAuth>} />
                       <Route path="/service-calls/dashboard" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsDashboardPage /></RequireAuth>} />
                       <Route path="/service-calls/my-day" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsMyDayPage /></RequireAuth>} />

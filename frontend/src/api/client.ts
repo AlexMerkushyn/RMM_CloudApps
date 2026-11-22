@@ -81,7 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcDevice, SvcCallTicket, SvcHealth, SvcReport, SvcReportQuery, SvcReportRow, SvcCompanyView, SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcAssistResult, SvcNoticePreview, SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcDevice, SvcCallTicket, SvcHealth, SvcReport, SvcReportQuery, SvcReportRow, SvcCompanyView, SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -172,6 +172,7 @@ export interface ModuleSettings {
 }
 
 /** The shared Priority connection (backend routers/priority_connection.py) */
+export interface PriorityUsageDay { day: string; total: number; modules: Record<string, number> }
 export interface PriorityConnection {
     base_url: string; api_user: string; api_pass_set: boolean; is_mock_mode: boolean; configured: boolean; updated_at: string | null;
     used_by: { key: string; label: string; on: boolean; note: string }[];
@@ -1076,6 +1077,7 @@ export const api = {
     getModules: () => client.get<ModuleSettings>('/system/modules').then(r => r.data),
     updateModules: (data: ModuleSettings) => client.put<ModuleSettings>('/system/modules', data).then(r => r.data),
     priorityConnection: () => client.get<PriorityConnection>('/priority-connection').then(r => r.data),
+    priorityUsage: () => client.get<{ days: PriorityUsageDay[] }>('/priority-connection/usage').then(r => r.data),
     savePriorityConnection: (body: { base_url: string; api_user: string; api_pass: string; is_mock_mode: boolean }) =>
         client.put<PriorityConnection>('/priority-connection', body).then(r => r.data),
     testPriorityConnection: (body: { base_url: string; api_user: string; api_pass: string }) =>
@@ -1648,11 +1650,15 @@ export const api = {
     svcTickets: (params: SvcTicketQuery) => client.get<SvcTicketList>('/service-calls/tickets', { params }).then(r => r.data),
     svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
     svcTake: (docno: string, version: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/take`, { version }).then(r => r.data),
-    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; follow_up_at?: string; close_code?: string }) =>
+    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; follow_up_at?: string; close_code?: string; override_reason?: string }) =>
         client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
     svcOutboxRetry: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/retry`).then(r => r.data),
     svcReply: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply`, { text }).then(r => r.data),
-    svcNote: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notes`, { text }).then(r => r.data),
+    svcNote: (docno: string, text: string, mentions: { user_id: string; kind: 'info' | 'answer'; due_at?: string }[] = []) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notes`, { text, mentions }).then(r => r.data),
+    svcFollow: (docno: string, on: boolean, userId?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/follow`, { on, user_id: userId || null }).then(r => r.data),
+    svcMentionAnswer: (id: number, text: string) => client.post<SvcTicketCard>(`/service-calls/mentions/${id}/answer`, { text }).then(r => r.data),
+    svcMentionSeen: (id: number) => client.post<SvcTicketCard>(`/service-calls/mentions/${id}/seen`).then(r => r.data),
     svcRelease: (docno: string, version: number, reason?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/release`, { version, reason }).then(r => r.data),
     svcTransfer: (docno: string, version: number, data: SvcTransferIn) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/transfer`, { version, ...data }).then(r => r.data),
     svcTransferAct: (id: number, act: 'accept' | 'decline' | 'cancel', answer?: string) => client.post<SvcTicketCard>(`/service-calls/transfers/${id}/${act}`, act === 'decline' ? { answer } : {}).then(r => r.data),
@@ -1668,9 +1674,9 @@ export const api = {
     svcReport: (params: SvcReportQuery) => client.get<SvcReport>('/service-calls/reports/summary', { params }).then(r => r.data),
     svcReportTickets: (params: SvcReportQuery & { metric: string; key?: string }) =>
         client.get<{ metric: string; label: string; rows: SvcReportRow[]; limit: number; can_open: boolean }>('/service-calls/reports/tickets', { params }).then(r => r.data),
-    svcReportExport: async (params: SvcReportQuery & { kind: 'tickets' | 'time'; metric?: string; key?: string }) => {
+    svcReportExport: async (params: SvcReportQuery & { kind: 'tickets' | 'time'; metric?: string; key?: string; format?: 'csv' | 'xlsx' }) => {
         const r = await client.get('/service-calls/reports/export', { params, responseType: 'blob' });
-        const url = window.URL.createObjectURL(new Blob([r.data], { type: 'text/csv' }));
+        const url = window.URL.createObjectURL(new Blob([r.data], { type: params.format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv' }));
         const name = /filename=([^;]+)/.exec(String(r.headers['content-disposition'] || ''))?.[1]?.replace(/"/g, '').trim();
         const a = document.createElement('a');
         a.href = url;
@@ -1699,6 +1705,12 @@ export const api = {
     svcIncidentRemove: (id: number, docno: string) => client.delete<SvcIncident>(`/service-calls/incidents/${id}/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
     svcIncidentUpdate: (id: number, text: string, dry_run: boolean) => client.post<SvcIncidentPlan>(`/service-calls/incidents/${id}/update`, { text, dry_run }).then(r => r.data),
     svcIncidentClose: (id: number) => client.post<SvcIncident>(`/service-calls/incidents/${id}/close`).then(r => r.data),
+    svcDialOptions: (docno: string) => client.get<{ can: boolean; numbers: { which: string; label: string; number: string }[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/dial`).then(r => r.data),
+    svcDial: (docno: string, which: string, device?: string | null) =>
+        client.post<{ ext: string; number: string; device: string | null }>(`/service-calls/tickets/${encodeURIComponent(docno)}/dial`, { which, device: device || null }).then(r => r.data),
+    svcLabReceipt: (jobId: number) => client.get<{ docno: string; company: string | null; details: string | null; received_at: string | null; received_by: string | null;
+        device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null;
+        complaint: string | null; how_arrived: string | null; link: string; qr: string }>(`/service-calls/lab/${jobId}/receipt`).then(r => r.data),
     svcHealth: () => client.get<SvcHealth>('/service-calls/health').then(r => r.data),
     svcHistoryStart: (months: number) => client.post<SvcHealth>('/service-calls/history/start', { months }).then(r => r.data),
     svcHistoryCancel: () => client.post<SvcHealth>('/service-calls/history/cancel').then(r => r.data),
@@ -1720,7 +1732,29 @@ export const api = {
     svcViews: () => client.get<SvcViews>('/service-calls/views').then(r => r.data),
     svcViewSave: (name: string, query: SvcViewQuery, shared = false) => client.post<SvcViews>('/service-calls/views', { name, query, shared }).then(r => r.data),
     svcViewDelete: (id: number) => client.delete<SvcViews>(`/service-calls/views/${id}`).then(r => r.data),
-    svcBulk: (data: { action: 'assign' | 'release'; docnos: string[]; user_id?: string; note?: string; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
+    svcBulk: (data: { action: 'assign' | 'release' | 'tag_add' | 'tag_remove' | 'due' | 'state'; docnos: string[]; user_id?: string; note?: string; tag?: string; due_at?: string | null;
+        state?: string; close_code?: string; wait_reason?: string; follow_up_at?: string; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
+    svcTags: (docno: string, data: { add?: string[]; remove?: string[] }) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tags`, data).then(r => r.data),
+    svcDue: (docno: string, due_at: string | null) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/due`, { due_at }).then(r => r.data),
+    svcFileUpload: (docno: string, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/files`, fd).then(r => r.data); },
+    svcQuoteFileUpload: (quoteId: number, kind: 'quote' | 'quote_ok', file: File) => { const fd = new FormData(); fd.append('file', file); fd.append('kind', kind); return client.post<SvcTicketCard>(`/service-calls/quotes/${quoteId}/files`, fd).then(r => r.data); },
+    svcAgreementFileUpload: (agreementId: number, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcAgreements>(`/service-calls/agreements/${agreementId}/files`, fd).then(r => r.data); },
+    svcFileRemove: (id: number) => client.delete(`/service-calls/files/${id}`).then(r => r.data),
+    svcFileDownload: async (id: number, name: string) => {
+        const r = await client.get(`/service-calls/files/${id}`, { responseType: 'blob' });
+        const url = window.URL.createObjectURL(r.data as Blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
+    svcAssist: (docno: string, kind: 'summary' | 'draft' | 'similar', instruction = '') => client.post<SvcAssistResult>(`/service-calls/tickets/${encodeURIComponent(docno)}/assist/${kind}`, { instruction }).then(r => r.data),
+    svcNoticePreview: (docno: string) => client.get<SvcNoticePreview>(`/service-calls/tickets/${encodeURIComponent(docno)}/notice`).then(r => r.data),
+    svcNoticeSend: (docno: string, data: { subject: string; body: string; survey: boolean }) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notice`, data).then(r => r.data),
+    surveyGet: (token: string) => client.get<{ docno: string; details: string | null; answered: boolean; rating: number | null }>(`/public/survey/${encodeURIComponent(token)}`).then(r => r.data),
+    surveyAnswer: (token: string, rating: number, comment: string) => client.post<{ ok: boolean }>(`/public/survey/${encodeURIComponent(token)}`, { rating, comment }).then(r => r.data),
+    svcTagsInUse: () => client.get<{ tags: string[] }>('/service-calls/tags').then(r => r.data),
     svcPeople: () => client.get<{ id: string; name: string; username: string }[]>('/service-calls/people').then(r => r.data),
     svcTimerStart: (docno: string, sw = false) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/timer/start`, { switch: sw }).then(r => r.data),
     svcTimerStop: (data: { description?: string; kind?: string }) => client.post<SvcMyTimer>('/service-calls/timer/stop', data).then(r => r.data),

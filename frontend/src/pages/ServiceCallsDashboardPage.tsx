@@ -1,13 +1,14 @@
 /**
  * «קריאות שירות» — «לוח המנהל» (CONCEPT.md §12–§14, stage 2b): the manager of the day, the tiles, the team's load, the
  * customers' load and «דורש החלטה». Our copy only (routers/service_calls.py /dashboard, /duty).
+ * Redesign 2026-11-22 (the owner's «Service Calls v2» handoff): a one-line duty strip («שינוי תורנות» opens the form), «דורש תשומת לב
+ * עכשיו» (four tiles, red when not zero), the flow strip, then «דורש החלטה» beside the team with a load bar per technician; the rules
+ * journal is folded (open from «בלי תנועה» or #svc-journal).
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
-import {
-    Box, Button, Chip, CircularProgress, Link, MenuItem, Paper, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
-} from '@mui/material';
-import { Star as StarIcon } from '@mui/icons-material';
+import { Link as RouterLink, useLocation } from 'react-router-dom';
+import { Box, Button, Chip, CircularProgress, Collapse, Link, MenuItem, Paper, TextField, Tooltip, Typography } from '@mui/material';
+import { ExpandLess as LessIcon, ExpandMore as ExpandIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import type { SvcDashboard, SvcDuty } from '../types/serviceCalls';
@@ -15,16 +16,22 @@ import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
 import { PresencePanel } from '../components/ServiceCalls/SvcPresence';
 import { IncidentsPanel } from '../components/ServiceCalls/SvcIncidents';
+import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
+import { SVC, cardSx } from '../components/ServiceCalls/svcStyle';
 
-const TILES: [string, string, string][] = [
-    ['open', 'פתוחות', '/service-calls'], ['unassigned', 'בלי מטפל', '/service-calls'], ['vip_unassigned', 'VIP בלי מטפל', '/service-calls'],
-    ['in_progress', 'בטיפול', '/service-calls'], ['replied', 'הלקוח השיב', '/service-calls'], ['follow_up_due', 'מועד מעקב הגיע', '/service-calls'],
-    ['onsite_pool', 'ממתינות להגעה', '/service-calls/boards?tab=field'], ['lab', 'במעבדה', '/service-calls/boards?tab=lab'],
-    ['quotes_open', 'הצעות פתוחות', '/service-calls/boards?tab=quotes'], ['writes_failed', 'עדכונים שלא עברו', '/service-calls'],
-    ['sla_breached', 'חריגה מ-SLA', '/service-calls?sla=breached'], ['sla_risk', 'בסיכון SLA', '/service-calls?sla=risk'],
-    ['stale', 'בלי תנועה', '#svc-journal'],
+const ATTENTION: [string, string, string][] = [
+    ['vip_unassigned', 'VIP בלי מטפל', '/service-calls'], ['sla_breached', 'חריגה מ-SLA', '/service-calls?sla=breached'],
+    ['writes_failed', 'עדכונים שלא עברו', '/service-calls'], ['stale', 'בלי תנועה', '#svc-journal'],
 ];
-const STATE: Record<string, string> = { assigned: 'משויכות', in_progress: 'בטיפול', waiting: 'ממתינות', onsite: 'הגעה', quote: 'הצעה', lab: 'מעבדה' };
+const FLOW: [string, string, string][] = [
+    ['open', 'פתוחות', '/service-calls'], ['unassigned', 'בלי מטפל', '/service-calls'], ['in_progress', 'בטיפול', '/service-calls'],
+    ['replied', 'הלקוח השיב', '/service-calls'], ['follow_up_due', 'מועד מעקב הגיע', '/service-calls'], ['sla_risk', 'בסיכון SLA', '/service-calls?sla=risk'],
+    ['onsite_pool', 'ממתינות להגעה', '/service-calls/boards?tab=field'], ['lab', 'במעבדה', '/service-calls/boards?tab=lab'],
+    ['quotes_open', 'הצעות פתוחות', '/service-calls/boards?tab=quotes'],
+];
+/** The load bar of a technician: assigned / in progress / waiting (everything else is counted with «waiting»). */
+const LOAD: [string, string, string][] = [['assigned', 'משויכות', '#00A8E8'], ['in_progress', 'בטיפול', '#0277BD'], ['waiting', 'ממתינות ואחרות', '#B0BEC5']];
+const PRESENCE_DOT: Record<string, string> = { online: '#00C853', idle: '#FFB300', offline: '#B0BEC5' };
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 
 const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
@@ -34,6 +41,7 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
     const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
     const [who, setWho] = useState('');
     const [day, setDay] = useState('');
+    const [edit, setEdit] = useState(false);
     useEffect(() => {
         let alive = true;
         api.svcDuty().then(x => { if (alive) setD(x); }).catch(() => undefined);
@@ -46,17 +54,28 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
         try { setD(await fn()); onChange(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
     return (
-        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2 }} data-testid="svc-duty">
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-                <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}>
-                    מנהל תורן היום: {today ? today.name : <Box component="span" sx={{ color: 'warning.main' }}>לא הוגדר</Box>}
-                </Typography>
+        <Paper variant="outlined" sx={{ ...cardSx, px: 2, py: 1.5, mb: 2 }} data-testid="svc-duty">
+            <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Box sx={{ width: 36, height: 36, borderRadius: '50%', bgcolor: today ? SVC.sky : '#FFF4D6', color: today ? 'primary.dark' : '#8A5A00', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    {today ? today.name.trim().charAt(0) : '?'}
+                </Box>
+                <Box sx={{ flex: 1, minWidth: 200 }}>
+                    <Typography sx={{ fontSize: 15, fontWeight: 600 }}>
+                        מנהל תורן היום: {today ? today.name : <Box component="span" sx={{ color: 'warning.dark' }}>לא הוגדר</Box>}
+                    </Typography>
+                    {d.days.filter(x => x.day !== d.today).length > 0 && (
+                        <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
+                            הבאים: {d.days.filter(x => x.day !== d.today).map(x => `${new Date(x.day).toLocaleDateString('he-IL')} — ${x.name}`).join(' · ')}
+                        </Typography>
+                    )}
+                </Box>
                 {d.duty_self && user && today?.user_id !== user.id && (
                     <Button variant="contained" size="small" data-testid="svc-duty-me" onClick={() => act(() => api.svcSetDuty(user.id))}>אני מנהל/ת תורן/ית היום</Button>
                 )}
                 {today && (d.can_set || today.user_id === user?.id) && <Button size="small" color="inherit" onClick={() => act(() => api.svcClearDuty())}>ביטול</Button>}
+                {d.can_set && <Button size="small" variant="outlined" onClick={() => setEdit(!edit)} data-testid="svc-duty-edit">שינוי תורנות</Button>}
             </Box>
-            {d.can_set && (
+            <Collapse in={edit && d.can_set} unmountOnExit>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }}>
                     <TextField select size="small" label="מנהל תורן" value={who} onChange={e => setWho(e.target.value)} sx={{ minWidth: 170 }}>
                         {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
@@ -64,12 +83,7 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
                     <TextField type="date" size="small" label="ליום" value={day || d.today} onChange={e => setDay(e.target.value)} InputLabelProps={{ shrink: true }} />
                     <Button size="small" variant="outlined" disabled={!who} onClick={() => act(() => api.svcSetDuty(who, day || d.today))}>קביעה</Button>
                 </Box>
-            )}
-            {d.days.filter(x => x.day !== d.today).length > 0 && (
-                <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
-                    הבאים: {d.days.filter(x => x.day !== d.today).map(x => `${new Date(x.day).toLocaleDateString('he-IL')} — ${x.name}`).join(' · ')}
-                </Typography>
-            )}
+            </Collapse>
         </Paper>
     );
 };
@@ -77,76 +91,121 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
 const ServiceCallsDashboardPage: React.FC = () => {
     const { enqueueSnackbar } = useSnackbar();
     const [data, setData] = useState<SvcDashboard | null>(null);
+    const { hash } = useLocation();
+    const [journal, setJournal] = useState(hash === '#svc-journal');
+    const todayHits = data ? data.journal.filter(x => new Date(x.at).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }) === data.day).length : 0;
     const load = useCallback(() => api.svcDashboard().then(setData).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' })), [enqueueSnackbar]);
     useEffect(() => { load(); const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-dashboard">
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
-                <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>קריאות שירות — לוח המנהל</Typography>
-                <Button component={RouterLink} to="/service-calls/tv" target="_blank" size="small" color="inherit">מסך טלוויזיה</Button>
-                <Button component={RouterLink} to="/service-calls" size="small" variant="outlined">לתור הקריאות</Button>
-            </Box>
+            <SvcModuleNav />
             <DutyBox onChange={load} />
             {!data ? <Box textAlign="center" py={4}><CircularProgress /></Box> : <>
-                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(5, 1fr)' }, mb: 2 }} data-testid="svc-tiles">
-                    {TILES.map(([k, label, to]) => (
-                        <Paper key={k} component={RouterLink} to={to} variant="outlined" sx={{ p: 1.5, borderRadius: 3, textDecoration: 'none', color: 'inherit' }} title={k === 'stale' ? `משויכות / בטיפול בלי תנועה ${data.stale_hours}+ שעות` : undefined}>
-                            <Typography variant="h4" fontWeight={700} color={(k === 'vip_unassigned' || k === 'writes_failed') && data.tiles[k] ? 'error' : 'text.primary'}>{data.tiles[k] ?? 0}</Typography>
-                            <Typography variant="body2" color="text.secondary">{label}</Typography>
-                        </Paper>
-                    ))}
+                <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary', mb: 1 }}>דורש תשומת לב עכשיו</Typography>
+                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' }, mb: 2 }} data-testid="svc-attention">
+                    {ATTENTION.map(([k, label, to]) => {
+                        const n = data.tiles[k] ?? 0;
+                        const hot = n > 0;
+                        const inner = <>
+                            <Typography sx={{ fontSize: 30, fontWeight: 700, lineHeight: 1.2, color: hot ? '#D32F2F' : 'text.primary' }}>{n}</Typography>
+                            <Typography sx={{ fontSize: 13, color: hot ? '#C62828' : 'text.secondary' }}>{label}</Typography>
+                        </>;
+                        const sx = { ...cardSx, p: 2, textDecoration: 'none', color: 'inherit', display: 'block', bgcolor: hot ? '#FFF5F5' : 'background.paper', borderColor: hot ? '#FFCDD2' : SVC.border };
+                        return k === 'stale'
+                            ? <Paper key={k} variant="outlined" component="a" href="#svc-journal" onClick={() => setJournal(true)} sx={sx} title={`משויכות / בטיפול בלי תנועה ${data.stale_hours}+ שעות`}>{inner}</Paper>
+                            : <Paper key={k} variant="outlined" component={RouterLink} to={to} sx={sx}>{inner}</Paper>;
+                    })}
                 </Box>
+                <Paper variant="outlined" sx={{ ...cardSx, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', mb: 2, overflow: 'hidden' }} data-testid="svc-tiles">
+                    {FLOW.map(([k, label, to]) => (
+                        <Box key={k} component={RouterLink} to={to} sx={{ px: 2, py: 1.5, textDecoration: 'none', color: 'inherit', borderInlineStart: 1, borderColor: SVC.rowLine, '&:hover': { bgcolor: SVC.elevated } }}>
+                            <Typography sx={{ fontSize: 20, fontWeight: 600 }}>{data.tiles[k] ?? 0}</Typography>
+                            <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{label}</Typography>
+                        </Box>
+                    ))}
+                </Paper>
                 <IncidentsPanel />
                 <PresencePanel rows={data.presence} isManager={data.is_manager} onChange={load} />
-                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
-                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="svc-decide">
-                        <Typography variant="h6" fontWeight={700} gutterBottom>דורש החלטה</Typography>
+                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, alignItems: 'start' }}>
+                    <Paper variant="outlined" sx={{ ...cardSx, p: 2 }} data-testid="svc-decide">
+                        <Typography sx={{ fontSize: 16, fontWeight: 600, mb: 1 }}>דורש החלטה</Typography>
                         {data.decide.length === 0 && <Typography variant="body2" color="text.secondary">אין.</Typography>}
                         {data.decide.map((x, i) => (
-                            <Box key={`${x.docno}-${i}`} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', display: 'flex', gap: 1, alignItems: 'center' }}>
-                                {x.vip && <StarIcon fontSize="small" color="warning" />}
-                                <Box sx={{ flex: 1 }}>
-                                    <Link component={RouterLink} to={`/service-calls?t=${x.docno}`}><bdi dir="ltr">{x.docno}</bdi></Link> · {x.company || ''} · {x.details || ''}
-                                    {x.owner && <Typography variant="caption" color="text.secondary"> · אצל {x.owner}</Typography>}
+                            <Box key={`${x.docno}-${i}`} sx={{ py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine, display: 'flex', gap: 1, alignItems: 'center' }}>
+                                {x.vip ? <StarIcon sx={{ fontSize: 16, color: '#FFB300' }} /> : <Box sx={{ width: 16 }} />}
+                                <Box sx={{ flex: 1, minWidth: 0 }}>
+                                    <Typography noWrap sx={{ fontSize: 14, fontWeight: 500 }}>{x.details || '—'}</Typography>
+                                    <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary' }}>
+                                        <Box component="span" sx={{ fontFamily: SVC.mono }}><bdi dir="ltr">{x.docno}</bdi></Box> · {x.company || ''}{x.owner ? ` · אצל ${x.owner}` : ''}
+                                    </Typography>
                                 </Box>
-                                <Chip size="small" label={x.why} color={x.why.includes('VIP') || x.why.includes('Priority') ? 'error' : 'warning'} />
+                                <Chip size="small" label={x.why} sx={{ height: 22, borderRadius: '6px', ...(x.why.includes('VIP') || x.why.includes('SLA') || x.why.includes('Priority') ? { bgcolor: '#FFEBEE', color: '#C62828' } : { bgcolor: '#FFF4D6', color: '#8A5A00' }) }} />
+                                <Button size="small" variant="outlined" component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(x.docno)}`} sx={{ minWidth: 0 }}>פתיחה</Button>
                             </Box>
                         ))}
                     </Paper>
-                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="svc-team">
-                        <Typography variant="h6" fontWeight={700} gutterBottom>הצוות</Typography>
-                        <Table size="small">
-                            <TableHead><TableRow><TableCell>טכנאי</TableCell><TableCell>פתוחות</TableCell><TableCell>לפי מצב</TableCell><TableCell>היום</TableCell></TableRow></TableHead>
-                            <TableBody>
-                                {data.technicians.map(t => (
-                                    <TableRow key={t.user_id}>
-                                        <TableCell>{t.name}{t.running && <Chip size="small" color="warning" label={`טיימר · ${t.running}`} sx={{ ml: 1 }} />}</TableCell>
-                                        <TableCell>{t.open}</TableCell>
-                                        <TableCell sx={{ fontSize: 12 }}>{Object.entries(t.states).map(([k, n]) => `${STATE[k] || k} ${n}`).join(' · ')}</TableCell>
-                                        <TableCell>{hm(t.today_min)}</TableCell>
-                                    </TableRow>
-                                ))}
-                            </TableBody>
-                        </Table>
-                        <Typography variant="h6" fontWeight={700} sx={{ mt: 2 }} gutterBottom>לקוחות עם הכי הרבה קריאות פתוחות</Typography>
-                        {data.companies.map((c, i) => (
-                            <Typography key={i} variant="body2">{c.name || '—'} · {c.open}</Typography>
-                        ))}
+                    <Paper variant="outlined" sx={{ ...cardSx, p: 2 }} data-testid="svc-team">
+                        <Typography sx={{ fontSize: 16, fontWeight: 600, mb: 1 }}>הצוות</Typography>
+                        {data.technicians.length === 0 && <Typography variant="body2" color="text.secondary">אין.</Typography>}
+                        {(() => {
+                            const max = Math.max(1, ...data.technicians.map(t => t.open));
+                            return data.technicians.map((t, i) => {
+                                const pr = data.presence.find(p => p.user_id === t.user_id);
+                                const parts = LOAD.map(([k, , c]) => ({ k, c, n: k === 'waiting' ? Object.entries(t.states).filter(([s]) => s !== 'assigned' && s !== 'in_progress').reduce((a, [, n]) => a + n, 0) : t.states[k] || 0 }));
+                                return (
+                                    <Box key={t.user_id} sx={{ display: 'grid', gridTemplateColumns: 'minmax(120px, 1.2fr) 32px minmax(80px, 1.5fr) 44px', gap: 1.25, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
+                                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}>
+                                            <Tooltip title={pr ? (pr.connection === 'online' ? 'מחובר/ת' : pr.connection === 'idle' ? 'לא פעיל/ה כרגע' : 'לא מחובר/ת') : ''}>
+                                                <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: PRESENCE_DOT[pr?.connection || 'offline'], flexShrink: 0 }} />
+                                            </Tooltip>
+                                            <Box sx={{ minWidth: 0 }}>
+                                                <Typography noWrap sx={{ fontSize: 14, fontWeight: 500 }}>{t.name}</Typography>
+                                                <Typography noWrap sx={{ fontSize: 12, color: t.running ? '#B26A00' : SVC.hint }}>{t.running ? `טיימר · ${t.running}` : pr ? pr.status_label : ''}</Typography>
+                                            </Box>
+                                        </Box>
+                                        <Typography sx={{ fontSize: 14, fontWeight: 600, textAlign: 'center' }}>{t.open}</Typography>
+                                        <Tooltip title={parts.filter(p => p.n).map(p => `${LOAD.find(l => l[0] === p.k)![1]} ${p.n}`).join(' · ') || 'אין פתוחות'}>
+                                            <Box sx={{ display: 'flex', height: 8, borderRadius: 4, overflow: 'hidden', bgcolor: SVC.elevated, width: `${Math.max(8, (t.open * 100) / max)}%` }}>
+                                                {parts.map(p => p.n ? <Box key={p.k} sx={{ flex: p.n, bgcolor: p.c }} /> : null)}
+                                            </Box>
+                                        </Tooltip>
+                                        <Typography sx={{ fontSize: 13, color: 'text.secondary', textAlign: 'left' }}>{hm(t.today_min)}</Typography>
+                                    </Box>
+                                );
+                            });
+                        })()}
+                        <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mt: 1 }}>
+                            {LOAD.map(([k, l, c]) => <Box key={k} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontSize: 12, color: 'text.secondary' }}><Box sx={{ width: 10, height: 10, borderRadius: 0.5, bgcolor: c }} />{l}</Box>)}
+                            <Typography sx={{ fontSize: 12, color: SVC.hint }}>· פתוחות · היום (שעות)</Typography>
+                        </Box>
+                        {data.companies.length > 0 && <>
+                            <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary', mt: 2, mb: 0.5 }}>לקוחות עם הכי הרבה קריאות פתוחות</Typography>
+                            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                                {data.companies.map((c, i) => <Chip key={i} size="small" variant="outlined" label={`${c.name || '—'} · ${c.open}`} />)}
+                            </Box>
+                        </>}
                     </Paper>
                 </Box>
-                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mt: 2 }} id="svc-journal" data-testid="svc-journal">
-                    <Typography variant="h6" fontWeight={700} gutterBottom>יומן כללים</Typography>
-                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>מה הכללים האוטומטיים מצאו (הם רק רושמים ומתריעים). ההגדרות — «כללים אוטומטיים» בהגדרות המודול.</Typography>
-                    {data.journal.length === 0 && <Typography variant="body2" color="text.secondary">עוד אין רשומות.</Typography>}
-                    {data.journal.map(x => (
-                        <Box key={x.id} sx={{ py: 0.5, borderBottom: 1, borderColor: 'divider', display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ minWidth: 110 }}>{new Date(x.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</Typography>
-                            <Chip size="small" label={x.label} color={x.rule === 'vip_untaken' ? 'error' : 'warning'} variant="outlined" />
-                            {x.vip && <StarIcon fontSize="small" color="warning" />}
-                            <Link component={RouterLink} to={`/service-calls?t=${x.docno}`}><bdi dir="ltr">{x.docno}</bdi></Link>
-                            <Typography variant="body2" sx={{ flex: 1 }}>{x.company || ''} · {x.details}</Typography>
-                        </Box>
-                    ))}
+                <Paper variant="outlined" sx={{ ...cardSx, p: 2, mt: 2 }} id="svc-journal" data-testid="svc-journal">
+                    <Box role="button" tabIndex={0} onClick={() => setJournal(!journal)} onKeyDown={e => { if (e.key === 'Enter') setJournal(!journal); }}
+                        sx={{ display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer' }} data-testid="svc-journal-toggle">
+                        <Typography sx={{ fontSize: 16, fontWeight: 600 }}>יומן כללים</Typography>
+                        <Typography sx={{ fontSize: 13, color: 'text.secondary', flex: 1 }}>{todayHits ? `${todayHits} היום` : 'אין היום'}</Typography>
+                        {journal ? <LessIcon /> : <ExpandIcon />}
+                    </Box>
+                    <Collapse in={journal}>
+                        <Typography variant="caption" color="text.secondary" display="block" sx={{ my: 1 }}>מה הכללים האוטומטיים מצאו (הם רק רושמים ומתריעים). ההגדרות — «כללים אוטומטיים» בהגדרות המודול.</Typography>
+                        {data.journal.length === 0 && <Typography variant="body2" color="text.secondary">עוד אין רשומות.</Typography>}
+                        {data.journal.map(x => (
+                            <Box key={x.id} sx={{ py: 0.5, borderBottom: 1, borderColor: SVC.rowLine, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                                <Typography variant="caption" color="text.secondary" sx={{ minWidth: 110 }}>{new Date(x.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</Typography>
+                                <Chip size="small" label={x.label} color={x.rule === 'vip_untaken' ? 'error' : 'warning'} variant="outlined" />
+                                {x.vip && <StarIcon fontSize="small" color="warning" />}
+                                <Link component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(x.docno)}`}><bdi dir="ltr">{x.docno}</bdi></Link>
+                                <Typography variant="body2" sx={{ flex: 1 }}>{x.company || ''} · {x.details}</Typography>
+                            </Box>
+                        ))}
+                    </Collapse>
                 </Paper>
             </>}
         </Box>

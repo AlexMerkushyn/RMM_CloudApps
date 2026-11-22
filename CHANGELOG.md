@@ -4,6 +4,231 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.44.0] - 2026-11-22
+
+- **Priority — a read-only audit for production** (owner 2026-11-22: status names may differ between companies).
+  - `backend/scripts/priority_audit.py`: the portal's DB / Redis (the connection mode, «קריאות שירות» settings and status map, the statuses and technicians copied, failed writes, the WhatsApp limit, API calls per day) and, only on LIVE, at most `--budget` (12) counted GETs: every field the portal selects, the statuses of 90 days. It never writes; the report has no customer / contact data, password or API user. It marks unmapped statuses and statuses the portal would write without having seen them.
+  - The task for the production agent: `docs/service_calls/PROMPT_PROD_PRIORITY_AUDIT.md` (run once as the app user, then a report with proposals and the owner's manual workflow checks). Tried on the test company: 6 GETs, every field present.
+  - Case `test_priority_audit_script_read_only_and_marks`.
+- **Tests:** the telephony fixture now clears the AMI fields while it runs (and puts them back) — the dev server has a real AMI connection, so `test_ami_settings_secret_never_returned_key_and_conditions` failed on the environment, not the code.
+- **«קריאות שירות» — mass «שינוי מצב» with its own permission** (owner 2026-11-22).
+  - Mark tickets in the queue → «שינוי מצב» → «נסגרה» (with «איך נסגרו») or «ממתינה» (reason and until when). «מה יקרה» shows each ticket first; «ביצוע» changes each one as from its own card and writes the status to Priority (while «כתיבה ל-Priority» is on).
+  - New permission `service_calls.bulk_state` «שינוי מצב לכמה קריאות» (none / write; not part of «שיבוץ וניהול», not given to the manager of the day). It allows others' tickets and closing tickets nobody took; «ממתינה» only for a ticket someone works on. The owner and the Priority technician stay; the required-task, lab and version checks stay. It does not allow changing someone else's ticket from its card.
+  - Backend: `queue.bulk(action="state")`, `queue.state_refusal` (the preview), `actions.move(bulk=True)`. Case `test_bulk_state_change`, mutation-checked.
+- **«קריאות שירות» — the queue opens on «ממתינה להקצאה»** (owner 2026-11-22): it is the first tab and the default; «הכול» is the last tab. A search started on the default tab moves to «הכול»; «סגורות» shows every state; a dashboard link with its own filter opens on «הכול».
+- **«קריאות שירות» — no «200» rows per page**: the free DataGrid refuses more than 100 per page, so the option did nothing. Now 25 / 50 / 100 (no other grid in the portal offered more).
+- **Priority — every paid call is counted, per module** (gaps found 2026-11-22).
+  - The shared client counts each HTTP request it sends (`PriorityAPIClient.on_call`, a portal addition; retries too): Mail2Priority, WhatsApp, «עוזר קולי» and the connection test now count like service calls and the employees sync.
+  - «חיבור ל-Priority» → «מי משתמש בחיבור»: «קריאות שירות» and «עוזר קולי» are listed (both use the connection and its MOCK), each module shows «היום / 14 ימים», plus the total of the day (`GET /priority-connection/usage`). The MOCK hint names all of them.
+  - The employees-sync card «קריאות ל-Priority (המודול הזה)» now sums only its own calls.
+- **WhatsApp — «מגבלת קריאות פתוחות» counts production's initial status**: the default statuses are «שיבוץ טכנאי», «שיבוץ לטכנאי», «קריאה חדשה» (it was the test company's only, so on production the limit counted nothing). The old default is upgraded by itself; a changed list stays.
+- Help: `service-calls/overview` (tabs, page size, «שינוי מצב»), `admin/priority-connection`, `admin/priority-api`, `bots/whatsapp-flow`, `users/permissions-reference`. The e2e `modules` expected 18 cards — now 19 (stale since «קריאות שירות» was added).
+
+- **«מרכז הידע»: a guide to Priority in the portal** — new article `admin/priority-api` («Priority בפורטל — שדות, API ואיפה הם משמשים», owner 2026-11-22). It covers:
+  - who uses Priority (service calls, Mail2Priority, WhatsApp, voice assistant, employees and customers sync);
+  - the connection, MOCK and call counting;
+  - one table per form — `DOCUMENTS_Q`, `DOCTEXT_Q_2_SUBFORM`, `PHONEBOOK`, `CUSTOMERS`, `CUSTPERSONNEL_SUBFORM`, `EXTFILES_SUBFORM`. Columns: field, meaning in Priority, the portal's name, read / write, where used;
+  - how status and technician are written, with the workflow map of the test company;
+  - «סיסמה לאתר», opening a ticket from the bots, and what the portal never does in Priority.
+  - The inventory was taken from the code. Linked from the articles on the connection, employees sync, service calls, Mail2Priority, WhatsApp and the voice assistant.
+
+- **«קריאות שירות» — writes to Priority follow its own rule «a technician → «תחילת טיפול»»** (owner 2026-11-22, without changing Priority).
+  - «קח אליי» / «שיבוץ ל…» write only «לביצוע». The technician is written with «תחילת טיפול» in one write.
+  - For any other status: two writes, the technician first and then the status. The second one (`status_next`) goes right after the first was sent, with no expectation and no GET; it waits if the first failed and is cancelled with it.
+  - «שחרור» goes through «תחילת טיפול» (the workflow refuses «הקפאה» → «החזרה לשיבוץ»). It writes no status when Priority already waits for assignment («שיבוץ לטכנאי» → «החזרה לשיבוץ» is refused too).
+  - New settings in «VIP ו«עוד לא שובץ»»: «הסטטוס ש-Priority קובע לבד כשמשבצים טכנאי» and ««שחרור» עובר דרך הסטטוס» (both «תחילת טיפול»; empty = no such rule).
+  - Checked live on the test company with the owner's permission (SC26000068): «קח אליי» → «תחילת טיפול» → «המתנה» → «שחרור» all written. The workflow map is in `docs/service_calls/PRIORITY_FIELDS.md` §6.
+  - `FakeClient` now plays the rule and the refused moves. Cases `test_plan_writes_with_priority_technician_rule` and `test_technician_rule_pairs_live_cases`, mutation-checked.
+
+- **«קריאות שירות» — a write built on a refused one no longer goes to Priority** (SC26000068, dev, 2026-11-22).
+  - What happened: «קח אליי» queued «לביצוע» + the technician, and «תחילת טיפול» right after it (expecting «לביצוע»). Priority refused the first (its workflow). The second then went, found «שיבוץ לטכנאי», and showed a false «מישהו שינה אותו בינתיים».
+  - Now (`outbox.push`): such a write waits, without a paid GET, with «ממתין: עדכון קודם של הקריאה לא עבר ב-Priority — «שוב» או «ביטול» עליו, ואז זה יישלח». «שוב» on the refused one sends both in order.
+  - A write made after the failure, which expects Priority's real status, goes as usual.
+  - The conflict text no longer blames «someone»: «… כפי שהפורטל ציפה — השתנה ב-Priority בינתיים, או שעדכון קודם בוטל».
+  - The refusal itself comes from the Priority workflow of the test company (see PROJECT_STATE §10 P1 #7). Case in `test_take_move_and_push`, mutation-checked.
+
+- **«קריאות שירות» — the queue's side panel works like the design's card** (owner 2026-11-22; it was a summary only).
+  - Width 560, from the right. Fixed header: number, VIP, state, Priority, subject, meta line, **«דף מלא»** to the full ticket page, close.
+  - Body:
+    - the work zone: compact SLA bars (`SlaBars`), the main buttons with «עוד», the writes to Priority;
+    - «פרטי הקריאה» folded: details, labels / followers, routes, devices, calls, «עדכון ללקוח», Claude;
+    - the tabs «התכתבות» / «פנימי» / «זמנים» / «ציר זמן», with the tab row sticky.
+  - Every action refreshes the queue row.
+  - The page and the panel share `components/ServiceCalls/SvcTicketView.tsx` (`TicketBadges`, `TicketMeta`, `TicketWork`, `TicketDetailsGrid`, `TicketTabs`). Same API and server checks.
+  - «הצגת הטקסט המלא מ-Priority» and «ניקוי המסננים» are MUI text buttons: the portal's global `button` style painted them blue.
+  - Help `service-calls/overview` («החלון בצד ודף הקריאה»). e2e: the panel has the four tabs and the timeline, and «פרטי הקריאה» unfolds (70/70).
+
+- **«קריאות שירות» — redesign after the owner's Claude Design handoff «Service Calls v2»** (frontend only; no API, permission or business-logic change).
+  - **Module header.** One shared header on every page (`SvcModuleNav`): the name, «עודכן מ-Priority…» as a dot, «מסך טלוויזיה», the settings gear, and tabs «תור הקריאות» / «היום שלי» / «לוח המנהל» / «יציאות, מעבדה והצעות» / «הסכמי שירות» / «דוחות». The per-page buttons and «לתור הקריאות» are gone.
+  - **State colours.** Every state has its own chip colour (`svcStyle.STATE_STYLE`, `SvcStateChip`); «משויכת» and «בטיפול» no longer look the same. SLA is a dot with text (green / amber «בסיכון» / red «חריגה»).
+  - **Queue.**
+    - States are tabs with a dot and a count.
+    - Visible filters: «הקריאות שלי», «הלקוח השיב», «חריגה מ-SLA». «★ VIP בלבד», «ללא טכנאי ב-Priority» and «בסיכון SLA» moved to «+ מסננים». «ניקוי» clears all.
+    - Fewer columns: «לקוח · נושא» (labels under it), «מצב» with «Priority: …» under it, «מטפל» with «קח אליי» right in the row, «SLA» with «יעד …», «נפתחה».
+    - The open row is highlighted. The empty state offers «ניקוי המסננים».
+  - **Side summary** (`SvcTicketPeek.tsx`). It opens on the RIGHT (owner 2026-11-22). The RTL theme flips horizontal anchors, so the code says `anchor="left"`.
+    - A fixed header: number, VIP, state, Priority, close; the subject and a meta line.
+    - The buttons, the details in two columns, and the last messages.
+  - **Ticket page.**
+    - Header: number, VIP, state, Priority, SLA, subject, and a meta line with a link to the customer's file.
+    - Work zone: only the main buttons of the moment. «עוד» opens «פעולה מוכנה…», «שחרור», «העברה…», «מאמר למאגר» and the special routes.
+    - The writes to Priority are one status line that opens on a click and opens by itself on a failure.
+    - Tabs «התכתבות» (the full text moved under it as «הצגת הטקסט המלא מ-Priority»), «פנימי», «זמנים», «ציר זמן» (a vertical timeline).
+    - Side column «פרטי הקריאה» in two columns. Framed reply box with the template in its bar; amber internal-note box.
+  - **«היום שלי».**
+    - Hand-overs waiting for me on top, with «קבלה» / «דחייה» right there (the same transfer API).
+    - Four numbers, and the day as an hours bar: work, the running timer, gaps.
+    - My tickets (open the ticket page) beside my tasks and visits.
+  - **«לוח המנהל».**
+    - A one-line duty strip; «שינוי תורנות» opens the form.
+    - «דורש תשומת לב עכשיו»: four tiles, red when not zero. A flow strip.
+    - «דורש החלטה» with «פתיחה». «הצוות» with a presence dot and a load bar per technician.
+    - «יומן כללים» is folded, with today's count; «בלי תנועה» opens it.
+  - Help: `service-calls/overview`, `manager`, `routes`, `settings`, `sla`, `presence`. e2e `service-calls.e2e.cjs`:
+    - filters through «+ מסננים»; filter totals from the grid footer (56px rows are virtualised);
+    - the summary must open on the right; «עוד» before the routes / KMS; the outbox line opened before reading it.
+
+- **«קריאות שירות» — stage 5c-3: «עדכון ללקוח» and the satisfaction survey, options** (migration `f2i4k6m8o0q2`: `svc_notices`, `svc_surveys`; both OFF by default).
+  - **Owner decisions (2026-11-22).** By hand only; e-mail only; the technician edits and confirms; the survey is a link after closing.
+  - **«עדכון ללקוח».** On the ticket page, «עדכון ללקוח…» opens a ready text that the technician edits and sends.
+    - Sent through the system outgoing mail, only to the contact's e-mail in «עובדים» (never a typed address).
+    - Only the owner or the manager of the day can send.
+    - Every e-mail is kept («נשלח» / «נכשל» with the reason), shown in the timeline and audited as `SERVICE_CALLS_NOTICE`. Nothing goes to Priority.
+  - **Survey.** For a closed ticket the e-mail may carry a link to the public page `/survey/<token>`: 1–5 and a comment, answered once, valid «תוקף (ימים)» (14).
+    - Only the SHA-256 of the token is stored; a new link replaces an unanswered one.
+    - A rating of 1–3 rings the owner's bell for a week.
+    - It needs «הכתובת הציבורית (https)».
+    - Behind Cloudflare Access, `/survey/` and `/api/public/survey/` need a Bypass. This is the owner's setting; the portal does not change it.
+  - **Backend.**
+    - New module `services/service_calls/notices.py` and new router `routers/service_calls_public.py` (no sign-in, 404 / 410).
+    - Settings `options.notify` / `options.survey`.
+    - New endpoints: `GET` / `POST /tickets/{docno}/notice`.
+    - The card gets `notify`.
+  - **Frontend.** `SvcNotice.tsx` (`NoticePanel`), `pages/SurveyPage.tsx` (a page of its own, without the portal menus), and the «אפשרויות» panel.
+  - **Tests.** New `test_notice_and_survey_options` (mail replaced by a fake), mutation-checked. The token-format check cannot be told apart, because an unknown token is 404 anyway.
+
+- **«קריאות שירות» — stage 5c-2: Claude for a ticket, an option** (migration `e1h3j5l7n9p1`: `svc_settings.options`; OFF by default).
+  - **Setting.** New settings tab «אפשרויות» → «Claude בקריאות» (on / off and «מודל»).
+  - **On the ticket page:**
+    - «סיכום» — four parts: הבעיה / מה נבדק / מה מעכב / מה עכשיו.
+    - «פתרונות דומים» — the portal finds closed tickets by full-text over its copy, and Claude says which are relevant and how each was solved.
+    - «טיוטה עם Claude» — only for the owner; it fills the reply box and the technician edits and sends it.
+  - **Nothing is stored or sent.** Only suggestions; every request is audited as `SERVICE_CALLS_AI` (without the text).
+  - **Privacy.** Before anything goes to Anthropic it passes `knowledge.scrub`, which removes names, the ticket number, phones, e-mails, IPs, links, passwords and tokens.
+  - **Fix in `knowledge.scrub`.** A name with Hebrew prefix letters glued on («שדנה», «לדנה», «וכשדנה») was not removed; this affected the «מאמר למאגר» drafts too. A case was added to `test_scrub_customer_data_and_secrets`.
+  - **Account and costs.** The Anthropic key and account are the ones of «עוזר קולי». The spend is counted there with the new source «svc». The SDK calls mirror `voice_ai/brain.py`.
+  - **Backend.**
+    - New module `services/service_calls/assist.py`.
+    - New endpoint `POST /tickets/{docno}/assist/{summary|draft|similar}`.
+    - The card gets `ai_on`.
+  - **Tests.** New `test_ai_assist_option` (fake Anthropic client; the credit counters are never touched); every new guard was mutation-checked.
+  - **Help.** `service-calls/settings` and `service-calls/overview`.
+
+- **«קריאות שירות» — stage 5c-1: the ticket page** (owner 2026-11-21; frontend only).
+  - **Ticket page.** New page `/service-calls/ticket/:docno`, where the work on a ticket is done.
+    - Header: state, Priority status, VIP, owner, SLA, subject.
+    - Main column: the actions, the special routes and the tabs (correspondence, internal work, times, timeline, full text).
+    - Side column: «פרטים», «תוויות ומעקב», SLA, calls, devices, «מאמר למאגר», «עדכונים ל-Priority». «לתור» and «רענון» in the header.
+  - **Side summary.** Clicking a row in the queue now opens a summary on the side with «פתיחת דף הקריאה» at the top. The summary shows the state, SLA, subject, labels and «מועד יעד», customer, contact and phone, owner, technician, open tasks and the last three messages, plus «קח אליי» for a ticket nobody took. `?t=<docno>` (the bell links) still opens the summary.
+  - **Code.** The shared parts moved to `components/ServiceCalls/SvcTicketParts.tsx` and `svcTicketUtil.ts`.
+  - **E2E.** Covers row → summary → page; the action steps now run on the page.
+
+- **«קריאות שירות» — stage 5b-1: files kept by the portal** (migration `d0g2i4k6m8o0`: `svc_files`). Nothing is sent to Priority or the customer.
+  - **«קובץ פנימי»** on the «עבודה פנימית» tab: a screenshot, log or document (PDF, images, Word / Excel, ZIP, text, e-mail; up to 25MB).
+    - Anyone who sees tickets can download it.
+    - Only the uploader or the manager of the day can remove it.
+  - **Quote files.** «PDF ההצעה» after «נשלחה» (PDF only) and «אישור הלקוח» after «אושרה».
+  - **«ההסכם החתום».** The signed agreement on «הסכמי שירות». Download needs `service_calls.agreements` read; attach and remove need write.
+  - **Safety.**
+    - The type is checked by extension AND by the first bytes; HTML / SVG / scripts / programs are never accepted.
+    - Files are stored under `backend/data/service_calls_files/`, outside `data/uploads`, which nginx serves as `/static` without a sign-in. Names are random and permissions 0600.
+    - Files are served only through `GET /service-calls/files/{id}` as an attachment, with the type from our list and after the permission of the object the file belongs to.
+    - «הסרה» hides a file; the bytes stay. Uploads and removals are audited (`SERVICE_CALLS_FILE` / `SERVICE_CALLS_FILE_REMOVE`), and a ticket's files appear in its timeline.
+    - The portal backup covers the database only: back up the files folder at the server level.
+  - **Backend.**
+    - New module `services/service_calls/files.py`.
+    - New endpoints: `POST /tickets/{docno}/files`, `POST /quotes/{id}/files`, `POST /agreements/{id}/files`, `GET /files/{id}`, `DELETE /files/{id}`.
+    - The card gets `files`, the quote gets `files`, and agreements get `files`.
+  - **Tests.** New `test_files_internal_quote_agreement`; every new guard was mutation-checked. The `nosniff` header is also set globally, so removing it from this endpoint changes nothing.
+  - **Help.** `service-calls/overview`, `service-calls/routes` and `service-calls/sla`.
+
+- **«קריאות שירות» — stage 5a-5: labels and «מועד יעד»** (migration `c9f1h3j5l7n9`: `svc_tickets.tags`, `svc_tickets.due_at`). The portal's own; nothing goes to Priority.
+  - **Labels.** Anyone who works on tickets adds and removes them in the card («+ תווית», up to 10 per ticket, 30 characters each; suggestions from the labels in use). The queue gets a «תוויות» column: clicking a label filters the queue by it («תווית: …» chip), and saved views keep the label.
+  - **«מועד יעד».** An internal target date, separate from SLA. Only the ticket's owner or the manager of the day sets, changes or removes it. Once it passes while the ticket is open, the chip turns red and the owner's bell shows «עבר מועד היעד: …». The queue gets a «מועד יעד» column.
+  - **Mass actions.** «הוספת תווית», «הסרת תווית» and «קביעת מועד יעד» / «ניקוי מועד יעד» in the bar over marked tickets. Each shows a preview first and runs every ticket through the card's own function; a target date applies only to your own tickets unless you are the manager.
+  - **Backend.**
+    - New module `services/service_calls/labels.py`.
+    - New endpoints: `PUT /tickets/{docno}/tags`, `PUT /tickets/{docno}/due`, `GET /tags`.
+    - The queue takes the `tag` filter.
+    - New events: `tags`, `due`.
+  - **Tests.** New `test_tags_due_and_bulk`; every new guard was mutation-checked.
+  - **Help.** `service-calls/overview` and `service-calls/manager`.
+
+- **«קריאות שירות» — stage 5a-4: reports — channels, repeated problems, Excel** (no migration).
+  - **«ערוצים».** Where each ticket opened in the period came from, using the portal's own records (`reports.channels_of`):
+    - WhatsApp, «מייל» and «עוזר קולי» — the WhatsApp bot, Mail2Priority and the voice assistant keep the ticket number they opened;
+    - «טלפון» — a call tied to the ticket that began up to 30 minutes before it opened;
+    - «בוט אחר» — SUSERLOGIN ODATA;
+    - else «Priority (משרד / תוכנה)».
+  - **«תקלה חוזרת במכשיר»** (Т40, `reports.repeats_of`). Tickets whose tied device had another ticket within the 30 days before.
+  - Both have a drill-down (metrics `channel` / `repeat`).
+  - **Excel.** `GET /reports/export?format=xlsx` (RTL sheet, cells through `safe_row`, audited with the format). Buttons «קריאות (Excel)» / «זמן עבודה (Excel)», and «Excel» in the drill-down.
+  - **Tests.** `test_reports` extended. Its fixture removes its `svt-%` Mail2Priority rows.
+  - **E2E fix.** The service-calls e2e waits for the grid's filtered row count instead of a fixed pause. The «VIP» and «חריגה מ-SLA» checks were flaky on the busy dev server; 3 runs in a row now pass.
+
+- **«קריאות שירות» — stage 5a-3: followers and mentions (Т16)** (migration `b8e0g2i4k6m8`: `svc_followers`, `svc_mentions`). Inside the portal only.
+  - **Mentions.** An internal note may mention colleagues («@ אזכור»).
+    - «לידיעה» is done by «ראיתי».
+    - «נדרשת תשובה עד» has a due time and is done by the answer, which is saved as an internal note «↩ תשובה ל-…».
+    - The mentioned person sees it in the bell (red once late). A late answer also reaches the asker («לא נענית בזמן»).
+  - **«מעקב».** Follow a ticket (yourself, or a colleague adds you; only the follower stops). The bell shows «עדכון בקריאה שבמעקב» for changes made by others since the follower last opened the card.
+  - **Backend.**
+    - New module `services/service_calls/mentions.py`.
+    - `POST /tickets/{docno}/notes` takes `mentions`.
+    - New endpoints: `POST /tickets/{docno}/follow`, `POST /mentions/{id}/answer`, `POST /mentions/{id}/seen`.
+    - The card adds `team` (followers, following, mentions); opening the card marks it seen for a follower.
+    - New events: `mention`, `mention_answered`.
+  - **Frontend.** `components/ServiceCalls/SvcTeam.tsx` (`FollowBar`, `NoteComposer`, `MentionList`).
+  - **Tests.** `test_followers_and_mentions`, with a mutation check on «his own change is not news».
+
+- **«קריאות שירות» — stage 5a-2: «קבלה להדפסה» of the lab** (§6.3, no migration). A print-ready intake receipt from the ticket card and the lab board.
+  - **Content:** the ticket number, the customer, the device and what came with it, its condition, the problem, when and who received it, and a QR code that opens the ticket in the portal for the team.
+  - **Never** a contact's name / phone or an internal note: the server does not return them.
+  - **«הדפסה»** prints only the receipt (`GlobalStyles @media print`).
+  - **Backend.** `GET /service-calls/lab/{job_id}/receipt` (work read). The link is built from the portal's address (`portal_address.browser_base`), never from the browser; the QR PNG comes from the `qrcode` library already in use.
+  - **Frontend.** `components/ServiceCalls/SvcReceipt.tsx` (`ReceiptButton`).
+
+- **«קריאות שירות» — stage 5a-1: leftovers of the plan** (no migration).
+  - **VIP factor of the automatic rules** (§5.3, `auto_rules.vip_factor_pct`, default 50 %, setting «מקדם VIP»). For a VIP ticket, «קריאה בלי מטפל זמן רב» and «קריאה בלי תנועה» fire at that share of the threshold. This applies to the rules journal, the bell and the dashboard tile (`rules.unassigned_cond`, `stale_query(…, vip_factor_pct)`, `settings.vip_threshold`).
+  - **The lab's SLA without «ממתין לחלקים»** (§11, terms field `lab_stop_parts`, default on, checkbox «מעבדה: בלי ימי «ממתין לחלקים»»).
+    - The working days a device waited for a part move the lab due date. They are rebuilt from the lab's step events (`sla.lab_held`, `paused_work_days`).
+    - Older terms (taken before this change) keep counting them.
+  - **Closing with an open required task** (§9). The manager of the day (or «שיבוץ וניהול») may close with a reason, also a ticket of someone else: «סגירה למרות משימת חובה…».
+    - The timeline records the reason and the task.
+    - Priority's technician stays the owner's.
+    - Anyone else is refused (403).
+    - API: `override_reason` on `POST /tickets/{docno}/state`.
+  - **`rules.evaluate(only=…)`.** The tests no longer record rule hits on the server's real tickets.
+  - **Tests.** `test_vip_factor_manager_close_and_lab_parts`, with mutation checks on the VIP factor and the lab pause.
+
+- **«קריאות שירות»: «התקשרות דרך המרכזייה» from a ticket** (owner's decision 2026-11-21, no migration).
+  - **What it does.** Next to the contact's phone in the card, the PBX rings my phone (all my devices, or one I choose) and dials the ticket's number when I answer. It uses helper ≥ 9, `call.originate`, exactly like «התקשרות» in the call journal.
+  - **Which numbers.** Only the ticket's own: the contact's phone in the ticket, or its employee's work / mobile phone on «עובדים». A typed number is never accepted. Emergency, hidden and abroad numbers are refused.
+  - **Who.** Only users with «יומן השיחות שלי» / «יומן כל השיחות» and an internal number, while the telephony module is on.
+  - **Records.** Audited as `PBX_CALL_DIAL` (target = the ticket number), plus the event «התקשרות ללקוח דרך המרכזייה» on the ticket.
+  - **Backend.**
+    - `routers/telephony_dial.originate` is now the one function that asks the PBX to dial; the journal's `dial` uses it too.
+    - New endpoints `GET/POST /service-calls/tickets/{docno}/dial`.
+  - **Tests.** `test_dial_from_ticket` (a fake PBX).
+
+- **Migrations (5, up to `f2i4k6m8o0q2`):** `b8e0g2i4k6m8` (followers / mentions), `c9f1h3j5l7n9` (labels / «מועד יעד»), `d0g2i4k6m8o0` (`svc_files`), `e1h3j5l7n9p1` (`svc_settings.options`), `f2i4k6m8o0q2` (notices / surveys).
+- **After the deploy:**
+  - check `alembic current` = `f2i4k6m8o0q2`, the services' start times and the version in the footer;
+  - give «שינוי מצב לכמה קריאות» (`service_calls.bulk_state`) only to the groups that need it;
+  - add `backend/data/service_calls_files/` to the server's backup (the portal's backup is the DB only);
+  - before «כתיבה ל-Priority» on production: the audit `docs/service_calls/PROMPT_PROD_PRIORITY_AUDIT.md`, then fix the status map from its report; check the WhatsApp «סטטוסים שנספרים» there;
+  - the release mail goes out by itself once.
+
 ## [2.43.0] - 2026-11-21
 
 **«קריאות שירות» — the new module (stages 0–4), and the old «פתיחת קריאה» module removed.** The module is off by default (ניהול → מודולים ואינטגרציות), and «כתיבה ל-Priority» is off by default.

@@ -29,6 +29,7 @@ class SvcSettings(Base):
     transfer_accept_min = Column(Integer, nullable=False, default=30, server_default="30")    # a hand-over nobody accepted this long → the manager (stage 2e)
     auto_rules = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_auto_rules (stage 2g)
     sla = Column(JSONB, nullable=False, default=dict, server_default="{}")                    # settings.normalize_sla (stage 3a)
+    options = Column(JSONB, nullable=False, default=dict, server_default="{}")                # settings.normalize_options: the stage-5 options (Claude, notices, survey)
     history = Column(JSONB, nullable=False, default=dict, server_default="{}")                # the one-time import of closed tickets (stage 3d, history.py)
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
@@ -93,6 +94,8 @@ class SvcTicket(Base):
     sla_due_at = Column(DateTime(timezone=True), nullable=True, index=True)   # the nearest unmet due moment (queue order)
     first_response_at = Column(DateTime(timezone=True), nullable=True)
     imported = Column(Boolean, nullable=False, default=False, server_default="false")   # came from the history import: dates and status only (stage 3d)
+    tags = Column(JSONB, nullable=False, default=list, server_default="[]")   # «תוויות» — free labels of the portal (stage 5a-5, labels.py)
+    due_at = Column(DateTime(timezone=True), nullable=True, index=True)       # «מועד יעד» — an internal target date (stage 5a-5)
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -559,3 +562,86 @@ class SvcIncidentUpdate(Base):
     skipped = Column(JSONB, nullable=False, default=list, server_default="[]")   # [{docno, why}]
     by = Column(String(255), nullable=True)
     at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcFollower(Base):
+    """«מעקב» (CONCEPT.md Т16, stage 5a-3): a person who follows a ticket gets its changes in the bell (since `seen_at`)."""
+    __tablename__ = "svc_followers"
+
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    added_by = Column(String(255), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    seen_at = Column(DateTime(timezone=True), nullable=True)     # the follower opened the card
+
+
+class SvcMention(Base):
+    """A mention in an internal note (Т16): «לידיעה» (info — done when seen) or «נדרשת תשובה עד» (answer — done when answered)."""
+    __tablename__ = "svc_mentions"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    message_id = Column(BigInteger, ForeignKey("svc_messages.id", ondelete="SET NULL"), nullable=True)
+    from_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    to_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(8), nullable=False)                    # info / answer
+    due_at = Column(DateTime(timezone=True), nullable=True)
+    state = Column(String(8), nullable=False, default="open", server_default="open", index=True)   # open / done
+    answer = Column(Text, nullable=True)
+    done_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcFile(Base):
+    """A file kept by the portal (stage 5b-1, CONCEPT.md §6.2 / §11 / §13): an internal file of a ticket («עבודה פנימית»), the quote's PDF
+    («נשלחה») or the customer's approval («אושרה»), or a signed service agreement. Never sent to Priority or the customer. Stored under
+    `files.STORE` with a random name; served only through the API with the owner object's permission. Never deleted — «הסרה» only hides it."""
+    __tablename__ = "svc_files"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    kind = Column(String(12), nullable=False, index=True)       # files.KINDS: internal / quote / quote_ok / agreement
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=True, index=True)
+    quote_id = Column(BigInteger, ForeignKey("svc_quotes.id", ondelete="CASCADE"), nullable=True, index=True)
+    agreement_id = Column(Integer, ForeignKey("svc_agreements.id", ondelete="CASCADE"), nullable=True, index=True)
+    filename = Column(String(255), nullable=False)
+    stored = Column(String(64), nullable=False, unique=True)
+    size = Column(BigInteger, nullable=False)
+    mime = Column(String(100), nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    uploaded_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    removed_at = Column(DateTime(timezone=True), nullable=True)
+    removed_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class SvcNotice(Base):
+    """«עדכון ללקוח» (stage 5c-3; owner 2026-11-21: by hand only, e-mail, the technician edits and sends) — one e-mail to the ticket's
+    contact (the e-mail in «עובדים» only — never a typed address), through the system outgoing mail. Never deleted."""
+    __tablename__ = "svc_notices"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    to_email = Column(String(255), nullable=False)
+    subject = Column(String(200), nullable=False)
+    body = Column(Text, nullable=False)
+    survey_id = Column(BigInteger, ForeignKey("svc_surveys.id", ondelete="SET NULL"), nullable=True)
+    state = Column(String(10), nullable=False)                   # sent / failed
+    error = Column(Text, nullable=True)
+    sent_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    sent_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcSurvey(Base):
+    """The satisfaction survey of a closed ticket (stage 5c-3; owner: a link after closing, 1–5 and a comment). One per ticket; only the
+    SHA-256 of the link's token is kept; answered once, before `expires_at`. The public page is /survey/<token>."""
+    __tablename__ = "svc_surveys"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, unique=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    rating = Column(Integer, nullable=True)
+    comment = Column(Text, nullable=True)
+    answered_at = Column(DateTime(timezone=True), nullable=True, index=True)

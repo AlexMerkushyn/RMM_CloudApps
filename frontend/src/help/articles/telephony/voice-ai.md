@@ -216,5 +216,6 @@ Anthropic לא מוסר את יתרת החשבון לתוכנות אחרות —
 
 ## ראו גם
 
+- [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api)
 - [טלפוניה — סקירה](/help/telephony/overview)
 - [מודולים ואינטגרציות](/help/admin/modules)

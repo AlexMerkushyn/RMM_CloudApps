@@ -54,6 +54,13 @@ DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], 
 # what the portal writes to Priority when a person moves a ticket (state → CALLSTATUSCODE; "" = do not change the status);
 # «unassigned» = «שחרור» (the ticket goes back to the pool; the technician goes back to the first «nobody yet» login).
 # Codes that exist in both companies; production also has «ממתין ללקוח» — the owner may choose it for «waiting».
+# Priority's own rule (owner 2026-11-22): assigning a technician moves the ticket to this status by itself, and its workflow
+# refuses that jump from «שיבוץ לטכנאי». The portal therefore writes the technician only at «תחילת טיפול» and, for another status,
+# as two writes (the technician, then the status) — actions._plan. Empty = Priority has no such rule (one write with both).
+DEFAULT_TECH_SETS_STATUS = "תחילת טיפול"
+# «שחרור» goes through this status first when Priority is elsewhere (live test 2026-11-22: «הקפאה» → «החזרה לשיבוץ» is refused,
+# «הקפאה» → «תחילת טיפול» → «החזרה לשיבוץ» goes). Empty = straight to the «unassigned» status.
+DEFAULT_RELEASE_VIA = "תחילת טיפול"
 DEFAULT_WRITE_STATUS = {"unassigned": "החזרה לשיבוץ", "assigned": "לביצוע", "in_progress": "תחילת טיפול", "waiting": "הקפאה", "closed": "נסגרה",
                         "onsite": "", "quote": "", "lab": ""}
 WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיעה", "lab": "מעבדה", "phone": "טלפון", "other": "אחר"}
@@ -158,6 +165,10 @@ def normalize_rules(raw: Optional[dict]) -> dict:
     out = {k: (_codes(raw[k]) if k in raw else list(v)) for k, v in DEFAULT_RULES.items()}
     ws = raw.get("write_status") if isinstance(raw.get("write_status"), dict) else {}
     out["write_status"] = {st: (str(ws[st]).strip()[:32] if st in ws and ws[st] is not None else code) for st, code in DEFAULT_WRITE_STATUS.items()}
+    tss = raw.get("technician_sets_status", DEFAULT_TECH_SETS_STATUS)
+    out["technician_sets_status"] = str(tss).strip()[:32] if tss is not None else ""
+    via = raw.get("release_via", DEFAULT_RELEASE_VIA)
+    out["release_via"] = str(via).strip()[:32] if via is not None else ""
     return out
 
 
@@ -198,8 +209,14 @@ RULES_AUTO = {
     "stale": "קריאה בלי תנועה",
     "pool_old": "ממתינה להגעה ימים רבים",
 }
-DEFAULT_AUTO_RULES = {**{k: True for k in RULES_AUTO}, "vip_untaken_min": 15, "stale_hours": 24, "pool_days": 2}
-AUTO_LIMITS = {"vip_untaken_min": (5, 240, "VIP בלי מטפל (דקות)"), "stale_hours": (2, 24 * 14, "בלי תנועה (שעות)"), "pool_days": (1, 30, "ממתינה להגעה (ימים)")}
+DEFAULT_AUTO_RULES = {**{k: True for k in RULES_AUTO}, "vip_untaken_min": 15, "stale_hours": 24, "pool_days": 2, "vip_factor_pct": 50}
+AUTO_LIMITS = {"vip_untaken_min": (5, 240, "VIP בלי מטפל (דקות)"), "stale_hours": (2, 24 * 14, "בלי תנועה (שעות)"), "pool_days": (1, 30, "ממתינה להגעה (ימים)"),
+               "vip_factor_pct": (10, 100, "מקדם VIP (%)")}   # §5.3: for a VIP «בלי מטפל» / «בלי תנועה» fire at this share of the threshold
+
+
+def vip_threshold(value: float, vip: bool, rules: dict) -> float:
+    """§5.3: a VIP ticket's rule threshold is `vip_factor_pct` % of the normal one (default 50 %)."""
+    return value * rules.get("vip_factor_pct", 100) / 100 if vip else value
 
 
 def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
@@ -220,6 +237,55 @@ def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
                     raise SettingsError(f"{label}: בין {lo} ל-{hi}")
                 continue
             out[k] = n
+    return out
+
+
+# The stage-5 options (owner 2026-11-21: «делаем как опция») — every one is OFF until an admin turns it on.
+# ai: Claude for a ticket (assist.py) — a summary, a draft reply, similar solved tickets; only suggestions a technician edits.
+AI_MODELS = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5"}
+# notify: «עדכון ללקוח» — an e-mail by hand (owner 2026-11-21: by hand only, e-mail, the technician edits and sends) — notices.py.
+# survey: a satisfaction survey link added to that e-mail for a closed ticket; `public_url` is the https address customers can open.
+DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
+                   "survey": {"enabled": False, "days": 14, "public_url": ""}}
+
+
+def normalize_options(raw: Any, strict: bool = False) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    out = {k: dict(v) for k, v in DEFAULT_OPTIONS.items()}
+    ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
+    if "enabled" in ai:
+        out["ai"]["enabled"] = bool(ai["enabled"])
+    if "model" in ai:
+        if ai["model"] in AI_MODELS:
+            out["ai"]["model"] = ai["model"]
+        elif strict:
+            raise SettingsError("מודל Claude לא מוכר")
+    nt = raw.get("notify") if isinstance(raw.get("notify"), dict) else {}
+    if "enabled" in nt:
+        out["notify"]["enabled"] = bool(nt["enabled"])
+    sv = raw.get("survey") if isinstance(raw.get("survey"), dict) else {}
+    if "public_url" in sv:
+        url = str(sv["public_url"] or "").strip().rstrip("/")
+        if url and not re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d{2,5})?(/[\w\-./]*)?", url):
+            if strict:
+                raise SettingsError("הכתובת הציבורית: https://… בלבד")
+            url = ""
+        out["survey"]["public_url"] = url
+    if "days" in sv:
+        try:
+            d = int(sv["days"])
+        except (TypeError, ValueError):
+            d = 0
+        if 1 <= d <= 60:
+            out["survey"]["days"] = d
+        elif strict:
+            raise SettingsError("תוקף הסקר: בין 1 ל-60 ימים")
+    if "enabled" in sv:
+        out["survey"]["enabled"] = bool(sv["enabled"])
+    if strict and out["survey"]["enabled"] and not out["survey"]["public_url"]:
+        raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
+    if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:
+        raise SettingsError("הסקר נשלח עם «עדכון ללקוח» — מפעילים קודם את «עדכון ללקוח»")
     return out
 
 
@@ -276,6 +342,7 @@ def normalize_terms(raw: Any, strict: bool = False) -> dict:
             "visit_days": _num(raw.get("visit_days"), 1, SLA_DAYS_MAX, "הגעה ללקוח (ימי עבודה)", strict),
             "lab_days": _num(raw.get("lab_days"), 1, SLA_DAYS_MAX, "מעבדה (ימי עבודה)", strict),
             "stops": stops, "bank_hours": _num(raw.get("bank_hours"), 1, 10000, "בנק שעות", strict), "bank_period": period,
+            "lab_stop_parts": bool(raw.get("lab_stop_parts", True)),      # §11: the lab's days do not count «ממתין לחלקים»
             "services": str(raw.get("services") or "").strip()[:2000]}
 
 
@@ -372,12 +439,16 @@ def validate_update(body: dict) -> dict:
     if "rules" in body:
         if not isinstance(body["rules"], dict):
             raise SettingsError("כללים לא תקינים")
-        keys = set(DEFAULT_RULES) | {"write_status"}
+        keys = set(DEFAULT_RULES) | {"write_status", "technician_sets_status", "release_via"}
         out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in keys}})
     if "auto_rules" in body:
         if not isinstance(body["auto_rules"], dict):
             raise SettingsError("כללים אוטומטיים לא תקינים")
         out["auto_rules"] = normalize_auto_rules(body["auto_rules"], strict=True)
+    if "options" in body:
+        if not isinstance(body["options"], dict):
+            raise SettingsError("אפשרויות לא תקינות")
+        out["options"] = normalize_options(body["options"], strict=True)
     if "sla" in body:
         if not isinstance(body["sla"], dict):
             raise SettingsError("הגדרות SLA לא תקינות")
@@ -403,6 +474,7 @@ def public(row: Any) -> dict:
         "status_map": normalize_status_map(row.status_map),
         "rules": normalize_rules(row.rules),
         "auto_rules": normalize_auto_rules(row.auto_rules), "auto_rule_labels": RULES_AUTO,
+        "options": normalize_options(row.options), "ai_models": AI_MODELS,
         "sla": normalize_sla(row.sla), "sla_labels": {"levels": SLA_LEVELS, "targets": SLA_TARGETS, "stops": SLA_STOPS, "hours": SLA_HOURS,
                                                       "formulas": SLA_FORMULAS, "bank_periods": BANK_PERIODS},
         "states": STATES,

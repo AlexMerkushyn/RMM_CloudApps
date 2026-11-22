@@ -473,12 +473,15 @@ import_state: dict = {
 
 
 def _client(snapshot: dict) -> PriorityAPIClient:
-    return PriorityAPIClient(
+    from app.services.priority_sync.port import counter
+    client = PriorityAPIClient(
         base_url=snapshot["priority_base_url"],
         username=snapshot["priority_api_user"],
         password=snapshot["priority_api_pass"],
         is_mock=snapshot["is_mock_mode"],
     )
+    client.on_call = counter("m2p")
+    return client
 
 
 def _counts(rows: list[ImportRow], attr: str) -> dict:

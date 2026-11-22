@@ -2,6 +2,7 @@
  * «חיבורים משותפים» → «חיבור ל-Priority» (backend routers/priority_connection.py, docs/MODULES_HUB.md, 2026-10-09):
  * the one OData address / API user / password and the MOCK ↔ LIVE switch that Mail2Priority, WhatsApp (shared source)
  * and the employees ↔ Priority sync use. Used on its module page and inside the wizards of the modules that need it.
+ * «מי משתמש בחיבור» also shows the paid API calls per module (today / 14 days, `GET /priority-connection/usage`, 2026-11-22).
  */
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -10,7 +11,7 @@ import {
 } from '@mui/material';
 import { FactCheck as TestIcon, Save as SaveIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import { api, type PriorityConnection as Conn } from '../../api/client';
+import { api, type PriorityConnection as Conn, type PriorityUsageDay } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { checkPermission } from '../PermissionGuard';
 import { apiErrorText } from '../../utils/passwords';
@@ -25,8 +26,10 @@ export const PriorityConnectionForm: React.FC<{ onSaved?: () => void }> = ({ onS
     const [test, setTest] = useState<{ ok: boolean; message: string; details: string[] } | null>(null);
     const [confirmLive, setConfirmLive] = useState(false);
     const [err, setErr] = useState('');
+    const [usage, setUsage] = useState<PriorityUsageDay[]>([]);
     const fill = (x: Conn) => { setC(x); setForm({ base_url: x.base_url, api_user: x.api_user, api_pass: '', is_mock_mode: x.is_mock_mode }); };
     useEffect(() => { api.priorityConnection().then(fill).catch(e => setErr(apiErrorText(e, 'טעינת החיבור נכשלה'))); }, []);
+    useEffect(() => { api.priorityUsage().then(r => setUsage(r.days)).catch(() => undefined); }, []);
     if (err) return <Alert severity="error">{err}</Alert>;
     if (!c) return <CircularProgress />;
 
@@ -44,6 +47,9 @@ export const PriorityConnectionForm: React.FC<{ onSaved?: () => void }> = ({ onS
         finally { setBusy(false); }
     };
     const usedOn = c.used_by.filter(u => u.on);
+    const today = usage[0]?.modules ?? {};
+    const sum14 = (key: string) => usage.reduce((s, d) => s + (d.modules[key] ?? 0), 0);
+    const calls = (key: string) => `היום ${today[key] ?? 0} · 14 ימים ${sum14(key)}`;
 
     return (
         <Box sx={{ display: 'grid', gap: 2 }} data-testid="priority-connection">
@@ -76,7 +82,7 @@ export const PriorityConnectionForm: React.FC<{ onSaved?: () => void }> = ({ onS
                     onChange={e => e.target.checked ? setConfirmLive(true) : save({ ...form, is_mock_mode: true })} />}
                     label={form.is_mock_mode ? 'MOCK — הדמיה: הקריאות והשינויים רק נרשמים ביומן' : 'LIVE — נפתחות קריאות אמיתיות ונכתבים אנשי קשר ב-Priority'} />
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                    המצב חל על Mail2Priority ועל סנכרון העובדים. ל-WhatsApp יש מצב MOCK משלו בהגדרות שלו.
+                    המצב חל על Mail2Priority, סנכרון העובדים, קריאות שירות והעוזר הקולי. ל-WhatsApp יש מצב MOCK משלו בהגדרות שלו.
                 </Typography>
             </Paper>
 
@@ -85,11 +91,15 @@ export const PriorityConnectionForm: React.FC<{ onSaved?: () => void }> = ({ onS
                 {c.used_by.map(u => (
                     <Box key={u.key} sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.75, borderTop: 1, borderColor: 'divider' }}>
                         <Box sx={{ flex: 1 }}><Typography variant="body2" fontWeight={600}>{u.label}</Typography><Typography variant="caption" color="text.secondary">{u.note}</Typography></Box>
+                        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }} data-testid={`priority-calls-${u.key}`}>{calls(u.key)}</Typography>
                         <Chip size="small" label={u.on ? 'משתמש' : 'לא פעיל'} color={u.on ? 'primary' : 'default'} variant={u.on ? 'filled' : 'outlined'} />
                         <Button size="small" component={Link} to={`/admin/modules/${u.key}`}>למודול</Button>
                     </Box>
                 ))}
-                <Typography variant="caption" color="text.secondary">ה-API של Priority בתשלום לפי קריאה — המודולים חוסכים קריאות (עותק מקומי, קריאה מרוכזת).</Typography>
+                {usage.length > 0 && <Typography variant="body2" sx={{ pt: 1, borderTop: 1, borderColor: 'divider' }} data-testid="priority-calls-total">
+                    קריאות API היום: <b>{usage[0].total}</b>{(today.check ?? 0) > 0 && ` (מהן ${today.check} בדיקות חיבור)`} · ב-14 ימים: <b>{usage.reduce((s, d) => s + d.total, 0)}</b>
+                </Typography>}
+                <Typography variant="caption" color="text.secondary">ה-API של Priority בתשלום לפי קריאה — כל בקשה שנשלחת נספרת (גם ניסיון חוזר). המודולים חוסכים קריאות (עותק מקומי, קריאה מרוכזת). במצב MOCK לא נשלח דבר ולא נספר.</Typography>
             </Paper>
 
             <Dialog open={confirmLive} onClose={() => setConfirmLive(false)} maxWidth="xs" fullWidth>

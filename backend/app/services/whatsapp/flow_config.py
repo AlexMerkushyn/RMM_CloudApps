@@ -88,6 +88,8 @@ TICKET_HEADER = ""     # the entry line already has the contact name and the tim
 # defaults of earlier versions: a saved flow still holding one of them gets the current default
 OLD_DEFAULTS = {
     ("ticket", "header"): ["פנייה מוואטסאפ ({ref})\nשם: {name}\nטלפון: {phone}\nדוא\"ל: {email}\nחברה: {company}"],
+    # the test company's statuses only — production opens tickets in «שיבוץ טכנאי» and the limit counted nothing there (2026-11-22)
+    ("limit", "statuses"): [["שיבוץ לטכנאי", "קריאה חדשה"]],
 }
 
 DEFAULT_FLOW: dict[str, Any] = {
@@ -96,7 +98,8 @@ DEFAULT_FLOW: dict[str, Any] = {
     "match": {"ignore_punctuation": True},
     "identify": {"multi_customer": "ask"},          # ask | first | reject
     "files": {"max_files": 5, "max_mb": 5, "kinds": ["image", "document"], "allowed_ext": ""},
-    "limit": {"enabled": True, "max_open": 3, "statuses": ["שיבוץ לטכנאי", "קריאה חדשה"], "scope": "contact"},
+    "limit": {"enabled": True, "max_open": 3, "statuses": ["שיבוץ טכנאי", "שיבוץ לטכנאי", "קריאה חדשה"],
+              "scope": "contact"},
     "session": {"timeout_minutes": 60, "idle_help_cooldown_minutes": 10, "send_logo_with_welcome": False},
     "ticket": {
         "subject": "וואטסאפ {ref}", "technician": "מעבדה", "header": TICKET_HEADER, "message_times": True,

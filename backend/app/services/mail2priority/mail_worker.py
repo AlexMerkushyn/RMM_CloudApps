@@ -670,6 +670,8 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
         password=settings_snapshot["priority_api_pass"],
         is_mock=settings_snapshot["is_mock_mode"],
     )
+    from app.services.priority_sync.port import counter   # portal addition: the paid calls are counted
+    client.on_call = counter("m2p")
 
     log.append(f"🚀 הסריקה התחילה: {datetime.now(TZ):%d/%m/%Y %H:%M:%S}")
     log.append(f"   תיבת דואר: {imap_email} ({imap_server}:{imap_port}), תיקייה: {imap_folder}")

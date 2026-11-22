@@ -140,6 +140,10 @@ def test_flow_config_and_helpers():
                                      "credentials_entity": "PHONEBOOK"}})
     assert old["ticket"]["header"] == "" and old["ticket"]["credentials_entity"] == "CUSTPERSONNEL"
     assert normalize_flow({"ticket": {"header": "שלי {ref}"}})["ticket"]["header"] == "שלי {ref}"
+    # the open-tickets limit counts production's initial status too; the old test-company-only default is upgraded (2026-11-22)
+    assert "שיבוץ טכנאי" in normalize_flow({})["limit"]["statuses"]
+    assert normalize_flow({"limit": {"statuses": ["שיבוץ לטכנאי", "קריאה חדשה"]}})["limit"]["statuses"] == ["שיבוץ טכנאי", "שיבוץ לטכנאי", "קריאה חדשה"]
+    assert normalize_flow({"limit": {"statuses": ["שלי"]}})["limit"]["statuses"] == ["שלי"]
     f = normalize_flow({"files": {"max_files": 99}, "commands": {"finish": []}, "unknown_key": 1})
     assert f["files"]["max_files"] == 20 and f["commands"]["finish"] == ["סיימתי"] and "welcome" in f["messages"]
     bad = normalize_flow({"commands": {"cancel": ["סיימתי"]}, "ticket": {"subject": "בלי מזהה"}})

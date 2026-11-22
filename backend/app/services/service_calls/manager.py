@@ -162,7 +162,7 @@ async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
     team = await presence.team(db, (srow.onsite_alert_min if srow else 180) or 180, now)
     from app.services.service_calls import rules
     ar = cfg.normalize_auto_rules(srow.auto_rules if srow else None)
-    tiles["stale"] = (await db.execute(select(func.count()).select_from(rules.stale_query(now, ar["stale_hours"]).subquery()))).scalar() or 0
+    tiles["stale"] = (await db.execute(select(func.count()).select_from(rules.stale_query(now, ar["stale_hours"], ar["vip_factor_pct"]).subquery()))).scalar() or 0
     return {"tiles": tiles, "technicians": techs, "companies": companies, "decide": decide, "presence": team,
             "stale_hours": ar["stale_hours"], "journal": await rules.journal(db, 30),
             "duty": {"user_id": str(duty.id), "name": duty.full_name or duty.username} if duty else None, "day": today_il().isoformat()}

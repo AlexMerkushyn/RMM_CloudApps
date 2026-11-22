@@ -14,8 +14,11 @@ log = logging.getLogger(__name__)
 def client_from(snapshot: dict) -> PriorityAPIClient:
     if not snapshot.get("is_mock") and not snapshot.get("priority_base_url"):
         raise PriorityError("חיבור Priority לא הוגדר (ניהול ← מודולים ← חיבור ל-Priority, או חיבור נפרד בהגדרות הוואטסאפ)")
-    return PriorityAPIClient(snapshot.get("priority_base_url") or "http://mock", snapshot.get("priority_api_user") or "",
-                             snapshot.get("priority_api_pass") or "", is_mock=bool(snapshot.get("is_mock")))
+    from app.services.priority_sync.port import counter
+    client = PriorityAPIClient(snapshot.get("priority_base_url") or "http://mock", snapshot.get("priority_api_user") or "",
+                               snapshot.get("priority_api_pass") or "", is_mock=bool(snapshot.get("is_mock")))
+    client.on_call = counter("wa")      # the API is paid per call
+    return client
 
 
 def contact_dict(c: Contact) -> dict:

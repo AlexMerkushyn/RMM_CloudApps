@@ -6,7 +6,8 @@ POST /telephony/calls/{id}/dial          the PBX rings my phone (one device or a
 
 The PBX does it (helper ≥ 9, `call.originate`: ext, number, optionally one registered contact by ip + port); the call then goes out exactly as if
 I had dialled it on that phone — the same outbound routes, PINs and caller ID. The portal only asks: no number typed by hand (only the number
-of a call of the journal I may see), never an emergency or a hidden number, only my own number. Every dial is in the audit.
+of a call of the journal I may see, or — owner 2026-11-21 — the contact of a «קריאות שירות» ticket, routers/service_calls.py), never an
+emergency or a hidden number, only my own number. Every dial is in the audit (`originate` is the one function that asks the PBX).
 """
 import re
 import uuid
@@ -91,12 +92,20 @@ async def dial(call_id: uuid.UUID, body: DialIn, request: Request, db: AsyncSess
     mine = bool(user.pbx_extension) and c is not None and (c.ext == user.pbx_extension or user.pbx_extension in (c.rang_exts or []))
     if c is None or not (mine or user_can(user, "telephony.calls_all", "read")):
         raise HTTPException(status_code=404, detail="השיחה לא נמצאה")
+    return await originate(db, user, c.external_number, body.device, client_ip(request), target_id=str(c.id))
+
+
+async def originate(db: AsyncSession, user: User, raw_number: Optional[str], device: Optional[str], ip: Optional[str], target_id: str,
+                    extra: Optional[dict] = None) -> dict:
+    """The one way the portal asks the PBX to ring my phone and then dial (helper ≥ 9, `call.originate`). The number always comes
+    from the portal's own records (a call of the journal; owner 2026-11-21: also the contact of a «קריאות שירות» ticket) — never
+    typed by hand; never hidden / emergency / abroad; only my own internal number; every attempt audited."""
     if not user.pbx_extension:
         raise HTTPException(status_code=409, detail="לא שויך לך מספר פנימי — מנהל הטלפוניה משייך אותו ב«מספרים ומכשירים»")
-    number = dial_number(c.external_number)
+    number = dial_number(raw_number)
     if not number:
         raise HTTPException(status_code=422, detail="אי אפשר להתקשר למספר הזה מהפורטל (מספר חסוי, חירום או חו״ל)")
-    ext, ip = user.pbx_extension, client_ip(request)
+    ext = user.pbx_extension
     try:
         client, version, contacts = await _my_devices(db, ext)
         if version < DIAL_HELPER_VERSION:
@@ -104,17 +113,17 @@ async def dial(call_id: uuid.UUID, body: DialIn, request: Request, db: AsyncSess
         if not contacts:
             raise HTTPException(status_code=409, detail=f"אין מכשיר מחובר למספר {ext} — פתחו את Linphone או בדקו את הטלפון השולחני")
         args: dict = {"ext": ext, "number": number}
-        if body.device:
-            hit = next((x for x in contacts if device_id(x) == body.device), None)
+        if device:
+            hit = next((x for x in contacts if device_id(x) == device), None)
             if hit is None:
                 raise HTTPException(status_code=409, detail="המכשיר שנבחר כבר לא מחובר — בחרו שוב")
             args["contact"] = {"ip": hit.get("ip"), "port": hit.get("port")}
         await client.call("call.originate", args)
     except PbxError as e:
         await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_CALL_DIAL", module="telephony", status=502, ip_address=ip,
-                              target_id=str(c.id), details={"ext": ext, "device": body.device, "error": e.code})
+                              target_id=target_id, details={"ext": ext, "device": device, "error": e.code, **(extra or {})})
         status = 504 if e.code == "timeout" else 409 if e.code in ("locked", "rate_limited", "not_configured") else 502
         raise HTTPException(status_code=status, detail=e.message)
     await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_CALL_DIAL", module="telephony", status=200, ip_address=ip,
-                          target_id=str(c.id), details={"ext": ext, "device": body.device or "all"})
-    return {"ext": ext, "number": number, "device": body.device or None}
+                          target_id=target_id, details={"ext": ext, "device": device or "all", **(extra or {})})
+    return {"ext": ext, "number": number, "device": device or None}

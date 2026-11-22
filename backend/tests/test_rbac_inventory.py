@@ -27,6 +27,9 @@ PUBLIC = {("POST", "/api/auth/token"), ("GET", "/"),
           ("GET", "/api/whatsapp/webhook/{token}"), ("POST", "/api/whatsapp/webhook/{token}"),
           # «בוט טכנאים» webhook (Meta): random token in the path + X-Hub-Signature-256, routers/wa_relay.py
           ("GET", "/api/wa-relay/webhook/{token}"), ("POST", "/api/wa-relay/webhook/{token}"),
+          # «קריאות שירות» satisfaction survey (stage 5c-3): a 256-bit random token in the path is the only key, only its SHA-256 is stored;
+          # exposes only the ticket number / subject, one answer, 404 when the option is off — routers/service_calls_public.py
+          ("GET", "/api/public/survey/{token}"), ("POST", "/api/public/survey/{token}"),
           # FortiGate push: the company token in the first line of the body (SHA-256 in fw_sources), routers/firewall.py
           ("POST", "/api/integrations/fortigate/push"), ("POST", "/api/integrations/fortigate/push/{kind}"),
           ("POST", "/api/integrations/fortigate/push/{kind}/{sub}"),

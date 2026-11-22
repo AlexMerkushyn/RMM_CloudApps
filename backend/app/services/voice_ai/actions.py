@@ -55,8 +55,11 @@ def caller_text(call: VoiceAiCall) -> str:
 def priority_client(m2p: Optional[Mail2PrioritySettings]) -> Optional[PriorityAPIClient]:
     if not m2p or not (m2p.priority_base_url or m2p.is_mock_mode):
         return None
-    return PriorityAPIClient(m2p.priority_base_url or "http://mock", m2p.priority_api_user or "", decrypt(m2p.priority_api_pass_enc) or "",
-                             is_mock=bool(m2p.is_mock_mode))
+    from app.services.priority_sync.port import counter
+    client = PriorityAPIClient(m2p.priority_base_url or "http://mock", m2p.priority_api_user or "", decrypt(m2p.priority_api_pass_enc) or "",
+                               is_mock=bool(m2p.is_mock_mode))
+    client.on_call = counter("voice")   # the API is paid per call
+    return client
 
 
 def pick_contact(client: PriorityAPIClient, call: VoiceAiCall, fields: dict) -> tuple[Optional[Contact], str]:

@@ -71,6 +71,12 @@ def count(op: str, n: int = 1) -> None:
         pass
 
 
+def counter(op: str):
+    """A `PriorityAPIClient.on_call` for the modules that use the client directly (Mail2Priority «m2p», WhatsApp «wa»,
+    «עוזר קולי» «voice», the connection test «check») — one count per HTTP request sent, retries included (each is paid)."""
+    return lambda: count(op)
+
+
 def usage(days: int = 14) -> list:
     import redis
     from datetime import datetime, timedelta, timezone

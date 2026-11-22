@@ -14,6 +14,8 @@ import { Add as AddIcon, PauseCircleOutline as PauseIcon } from '@mui/icons-mate
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
+import { FileList, UploadButton } from './SvcFiles';
+import { AGREEMENT_ACCEPT } from './svcFileTypes';
 import type {
     SvcAgreementIn, SvcAgreementRow, SvcAgreements, SvcAgreementVersion, SvcPlanRow, SvcSettings, SvcSlaBrief, SvcSlaLevel, SvcSlaTarget,
     SvcTerms, SvcTicketCard,
@@ -37,20 +39,25 @@ const intOrNull = (v: string): number | null => (v.trim() === '' || !Number(v) ?
 const EMPTY_TERMS: SvcTerms = {
     hours: 'calendar', targets: { critical: { response_min: null, resolve_min: null }, high: { response_min: null, resolve_min: null },
         normal: { response_min: null, resolve_min: null }, low: { response_min: null, resolve_min: null } },
-    visit_days: null, lab_days: null, stops: ['customer', 'part', 'agreed_date', 'quote'], bank_hours: null, bank_period: 'month', services: '',
+    visit_days: null, lab_days: null, stops: ['customer', 'part', 'agreed_date', 'quote'], bank_hours: null, bank_period: 'month', services: '', lab_stop_parts: true,
 };
 
 /** the queue: the worst open target */
+/** The SLA of a row: a dot + text — green on time, amber at risk (80%+), red breached (redesign 2026-11-22). */
+const SlaDot: React.FC<{ color: string; text: string; title?: string; icon?: React.ReactNode }> = ({ color, text, title, icon }) => (
+    <Tooltip title={title || ''}>
+        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, fontSize: 12.5, fontWeight: 500, color, whiteSpace: 'nowrap' }} data-testid="svc-sla-chip">
+            {icon || <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: color, flexShrink: 0 }} />}{text}
+        </Box>
+    </Tooltip>
+);
+
 export const SlaChip: React.FC<{ sla: SvcSlaBrief | null }> = ({ sla }) => {
     if (!sla || (sla.pct == null && !sla.breached)) return null;
-    if (sla.open_breach) return <Chip size="small" color="error" label="חריגה" data-testid="svc-sla-chip" />;
-    if (sla.paused) return <Tooltip title="השעון עצר (המתנה)"><Chip size="small" variant="outlined" icon={<PauseIcon />} label={`${sla.pct ?? 0}%`} /></Tooltip>;
-    if (sla.pct == null) return sla.breached ? <Chip size="small" variant="outlined" color="error" label="עמד באיחור" /> : null;
-    return (
-        <Tooltip title={sla.due_at ? `עד ${dt(sla.due_at)}` : ''}>
-            <Chip size="small" variant={sla.pct >= 80 ? 'filled' : 'outlined'} color={sla.pct >= 80 ? 'warning' : 'default'} label={`${sla.pct}%`} data-testid="svc-sla-chip" />
-        </Tooltip>
-    );
+    if (sla.open_breach) return <SlaDot color="#D32F2F" text="חריגה" />;
+    if (sla.paused) return <SlaDot color="#546E7A" text={`${sla.pct ?? 0}% · עצר`} title="השעון עצר (המתנה)" icon={<PauseIcon sx={{ fontSize: 14 }} />} />;
+    if (sla.pct == null) return sla.breached ? <SlaDot color="#D32F2F" text="עמד באיחור" /> : null;
+    return <SlaDot color={sla.pct >= 80 ? '#B26A00' : '#00733A'} text={sla.pct >= 80 ? `בסיכון · ${sla.pct}%` : `${sla.pct}%`} title={sla.due_at ? `עד ${dt(sla.due_at)}` : ''} />;
 };
 
 const TargetRow: React.FC<{ label: string; st: SvcSlaTarget }> = ({ label, st }) => {
@@ -70,6 +77,36 @@ const TargetRow: React.FC<{ label: string; st: SvcSlaTarget }> = ({ label, st })
             </Box>
             <LinearProgress variant="determinate" value={Math.min(st.pct, 100)} color={color} sx={{ height: 6, borderRadius: 3, mt: 0.5 }} aria-label={`${label} ${st.pct}%`} />
             <Typography variant="caption" color="text.secondary">{st.pct}%{st.unit === 'min' && st.elapsed != null ? ` · ${fmtMin(st.elapsed)} מתוך ${fmtMin(st.target)}` : ''}</Typography>
+        </Box>
+    );
+};
+
+/** The compact SLA of the side panel (redesign 2026-11-22): each target as a label, what is left and a 5px bar, side by side. */
+export const SlaBars: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
+    const s = t.sla_card;
+    if (!s) return null;
+    const rows = Object.entries(s.status).filter((e): e is [string, SvcSlaTarget] => typeof e[1] === 'object' && e[1] !== null);
+    if (!rows.length) return null;
+    return (
+        <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(rows.length, 3)}, 1fr)`, gap: 1.5, mb: 1.5 }} data-testid="svc-sla-bars">
+            {rows.map(([k, st]) => {
+                const color = st.breached ? '#D32F2F' : st.pct >= 80 ? '#FFB300' : '#00A8E8';
+                const text = st.met_at ? (st.breached ? 'עמד באיחור' : 'עמד') : st.final ? (st.breached ? 'לא עמד' : 'נסגרה') : st.paused ? 'השעון עצר'
+                    : st.breached ? 'חריגה' : st.due_at ? `עד ${dt(st.due_at)}` : `${st.pct}%`;
+                return (
+                    <Tooltip key={k} title={`${s.labels[k] || k} · ${st.pct}%`}>
+                        <Box sx={{ minWidth: 0 }}>
+                            <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'baseline' }}>
+                                <Typography noWrap sx={{ fontSize: 12, color: '#78909C', flexShrink: 0 }}>{s.labels[k] || k}</Typography>
+                                <Typography noWrap sx={{ fontSize: 12.5, fontWeight: 500, color: st.breached ? '#D32F2F' : st.pct >= 80 && !st.met_at ? '#B26A00' : 'text.primary' }}>{text}</Typography>
+                            </Box>
+                            <Box sx={{ height: 5, borderRadius: 3, bgcolor: '#EEF4F8', mt: 0.5, overflow: 'hidden' }}>
+                                <Box sx={{ height: '100%', width: `${Math.min(st.pct, 100)}%`, bgcolor: color }} />
+                            </Box>
+                        </Box>
+                    </Tooltip>
+                );
+            })}
         </Box>
     );
 };
@@ -156,6 +193,8 @@ export const TermsEditor: React.FC<{ terms: SvcTerms; labels: Labels; onChange: 
                     onChange={e => onChange({ ...terms, visit_days: intOrNull(e.target.value) })} />
                 <TextField size="small" type="number" label="מעבדה (ימי עבודה)" value={terms.lab_days ?? ''} disabled={disabled} sx={{ width: 170 }}
                     onChange={e => onChange({ ...terms, lab_days: intOrNull(e.target.value) })} />
+                <FormControlLabel disabled={disabled} label="מעבדה: בלי ימי «ממתין לחלקים»" control={<Checkbox size="small" checked={terms.lab_stop_parts !== false}
+                    onChange={e => onChange({ ...terms, lab_stop_parts: e.target.checked })} />} />
             </Box>
             <Typography variant="body2" fontWeight={600}>השעון עוצר כשהקריאה:</Typography>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', mb: 1 }}>
@@ -372,6 +411,7 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
         api.svcAgreements(companyId).then(d => { if (alive) setData(d); }).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את ההסכמים'), { variant: 'error' }));
         return () => { alive = false; };
     }, [companyId, enqueueSnackbar]);
+    const reload = () => api.svcAgreements(companyId).then(setData).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את ההסכמים'), { variant: 'error' }));
     if (!data) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
     const rows = companyId ? data.agreements.filter(a => a.company_id === companyId) : data.agreements;
     return (
@@ -384,7 +424,7 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
                 {rows.length === 0 ? <Typography variant="body2" color="text.secondary">אין עדיין הסכמי שירות. לקוח בלי הסכם מקבל את מדיניות ברירת המחדל.</Typography> : (
                     <Box sx={{ overflowX: 'auto' }}>
                         <Table size="small">
-                            <TableHead><TableRow><TableCell>חברה</TableCell><TableCell>תוכנית</TableCell><TableCell>תוקף</TableCell><TableCell>יעדים</TableCell><TableCell>מצב</TableCell><TableCell /></TableRow></TableHead>
+                            <TableHead><TableRow><TableCell>חברה</TableCell><TableCell>תוכנית</TableCell><TableCell>תוקף</TableCell><TableCell>יעדים</TableCell><TableCell>מצב</TableCell><TableCell>ההסכם החתום</TableCell><TableCell /></TableRow></TableHead>
                             <TableBody>
                                 {rows.map(a => (
                                     <TableRow key={a.id} hover>
@@ -393,6 +433,10 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
                                         <TableCell><bdi>{a.valid_from}</bdi> – <bdi>{a.valid_to || '…'}</bdi></TableCell>
                                         <TableCell>{goals(a.terms)}{a.terms.hours === '24x7' ? ' · 24/7' : ''}</TableCell>
                                         <TableCell><Chip size="small" color={a.status === 'active' ? 'success' : 'default'} variant="outlined" label={a.status_label} /></TableCell>
+                                        <TableCell>
+                                            <FileList files={a.files || []} canRemove={() => data.can_write} onChanged={reload} />
+                                            {data.can_write && <UploadButton label="קובץ" accept={AGREEMENT_ACCEPT} testId="svc-agreement-file" upload={async f => setData(await api.svcAgreementFileUpload(a.id, f))} />}
+                                        </TableCell>
                                         <TableCell sx={{ whiteSpace: 'nowrap' }}>
                                             <Button size="small" onClick={async () => setVersions({ ag: a, rows: await api.svcAgreementVersions(a.id) })}>גרסאות ({a.version})</Button>
                                             {data.can_write && <Button size="small" onClick={() => setEdit(a)}>עריכה</Button>}

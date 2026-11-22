@@ -290,6 +290,41 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": link, "at": t.follow_up_at.isoformat()})
+    # the satisfaction survey (stage 5c-3): a low rating (1–3) on a ticket of mine, for 7 days after the answer
+    from app.models.service_calls import SvcSurvey
+    for sv, t in (await db.execute(select(SvcSurvey, SvcTicket).join(SvcTicket, SvcTicket.id == SvcSurvey.ticket_id)
+                                   .where(SvcTicket.owner_id == user.id, SvcSurvey.rating <= 3, SvcSurvey.answered_at >= now - timedelta(days=7)))).all():
+        out.append({"key": f"svc:survey:{sv.id}", "kind": "service_calls", "severity": "warn",
+                    "title": f"דירוג נמוך בסקר: {t.docno} ({sv.rating}/5)", "text": (sv.comment or t.details or "")[:160],
+                    "link": f"/service-calls/ticket/{t.docno}", "at": sv.answered_at.isoformat()})
+    # «מועד יעד» (stage 5a-5): my open tickets whose internal target date passed
+    for t in mine:
+        if t.due_at and t.due_at <= now and t.state not in ("closed", "final", "cancelled"):
+            out.append({"key": f"svc:due-at:{t.docno}:{t.due_at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"עבר מועד היעד: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": f"/service-calls?t={t.docno}", "at": t.due_at.isoformat()})
+    # mentions (stage 5a-3): asked of me; my questions not answered in time
+    from app.models.service_calls import SvcEvent, SvcFollower, SvcMention
+    for m, t in (await db.execute(select(SvcMention, SvcTicket).join(SvcTicket, SvcTicket.id == SvcMention.ticket_id)
+                                  .where(SvcMention.to_id == user.id, SvcMention.state == "open"))).all():
+        late = bool(m.due_at and m.due_at < now)
+        out.append({"key": f"svc:mention:{m.id}", "kind": "service_calls", "severity": "error" if late else "warn",
+                    "title": (f"נדרשת תשובה ממך: {t.docno}" if m.kind == "answer" else f"לידיעה: {t.docno}"),
+                    "text": (f"עד {m.due_at.astimezone(svc_cfg.TZ).strftime('%d/%m %H:%M')}" + (" — עבר המועד" if late else "")) if m.due_at else (t.details or ""),
+                    "link": f"/service-calls?t={t.docno}", "at": m.created_at.isoformat()})
+    for m, t in (await db.execute(select(SvcMention, SvcTicket).join(SvcTicket, SvcTicket.id == SvcMention.ticket_id)
+                                  .where(SvcMention.from_id == user.id, SvcMention.state == "open", SvcMention.kind == "answer", SvcMention.due_at < now))).all():
+        out.append({"key": f"svc:mention-late:{m.id}", "kind": "service_calls", "severity": "warn", "title": f"לא נענית בזמן: {t.docno}",
+                    "text": "השאלה בהערה הפנימית עוד מחכה לתשובה", "link": f"/service-calls?t={t.docno}", "at": m.due_at.isoformat()})
+    # followed tickets: changes by others since I last opened the card
+    for f, t in (await db.execute(select(SvcFollower, SvcTicket).join(SvcTicket, SvcTicket.id == SvcFollower.ticket_id).where(SvcFollower.user_id == user.id))).all():
+        last = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id, SvcEvent.at > (f.seen_at or f.at),
+                                                        or_(SvcEvent.user_id.is_(None), SvcEvent.user_id != user.id))
+                                 .order_by(SvcEvent.at.desc()).limit(1))).scalars().first()
+        if last is not None:
+            out.append({"key": f"svc:follow:{t.docno}:{last.id}", "kind": "service_calls", "severity": "warn",
+                        "title": f"עדכון בקריאה שבמעקב: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": f"/service-calls?t={t.docno}", "at": last.at.isoformat()})
     # SLA (stage 3a): my tickets past a warning threshold / past the target — the status the tick keeps (never computed here)
     sla_cfg = svc_cfg.normalize_sla(srow.sla if srow else None)
     for t in mine:
@@ -351,11 +386,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     from app.models.service_calls import SvcDuty
     duty = await db.get(SvcDuty, today)
     holder = _can(user, "service_calls.assign", "write")
+    from app.services.service_calls import rules as svc_rules_u
     if auto["unassigned_long"] and ((duty and duty.user_id == user.id) or (duty is None and holder)):
         mins = (srow.unassigned_alert_min if srow else 60) or 60
         n, oldest = (await db.execute(select(func.count(), func.min(SvcTicket.started_at)).where(
             SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned",
-            SvcTicket.started_at <= now - timedelta(minutes=mins), SvcTicket.started_at >= now - timedelta(days=30)))).one()
+            svc_rules_u.unassigned_cond(now, mins, auto["vip_factor_pct"]), SvcTicket.started_at >= now - timedelta(days=30)))).one()
         if n:
             out.append({"key": f"svc:unassigned:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
                         "title": f"{n} קריאות בלי מטפל יותר מ-{mins} דקות", "text": "לשבץ מ«לוח המנהל»",
@@ -413,12 +449,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     from app.services.service_calls import rules as svc_rules
     if auto["stale"]:
         hours = auto["stale_hours"]
-        for t, at in (await db.execute(svc_rules.stale_query(now, hours).where(SvcTicket.owner_id == user.id))).all():
+        for t, at in (await db.execute(svc_rules.stale_query(now, hours, auto["vip_factor_pct"]).where(SvcTicket.owner_id == user.id))).all():
             out.append({"key": f"svc:stale:{t.docno}:{at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"קריאה בלי תנועה {hours}+ שעות: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": f"/service-calls?t={t.docno}", "at": at.isoformat()})
         if is_mgr:
-            n = (await db.execute(select(func.count()).select_from(svc_rules.stale_query(now, hours).subquery()))).scalar() or 0
+            n = (await db.execute(select(func.count()).select_from(svc_rules.stale_query(now, hours, auto["vip_factor_pct"]).subquery()))).scalar() or 0
             if n:
                 out.append({"key": f"svc:stale-all:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
                             "title": f"{n} קריאות בלי תנועה {hours}+ שעות", "text": "«יומן כללים» ב«לוח המנהל»",
