@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **Docs:** результаты проверки Priority production от 2026-11-22 в `docs/service_calls/PRIORITY_FIELDS.md` §7 (статусы, лишние значения тестовой компании, расход вызовов, открытые вопросы о процессе работы) и в PROJECT_STATE §5.6.
+
 ## [2.44.0] - 2026-11-22
 
 - **Priority — a read-only audit for production** (owner 2026-11-22: status names may differ between companies).
