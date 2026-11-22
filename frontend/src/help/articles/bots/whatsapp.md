@@ -55,6 +55,7 @@ Priority לא ענתה או החזירה שגיאה ← הבוט **בודק אם
 
 ## ראו גם
 
+- [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api)
 - [חיבור לספק WhatsApp ומיתוג](/help/bots/whatsapp-provider)
 - [תהליך, פקודות והודעות הבוט](/help/bots/whatsapp-flow)
 - [פניות, יומן וסימולטור](/help/bots/whatsapp-conversations)

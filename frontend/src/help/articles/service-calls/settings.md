@@ -159,6 +159,7 @@ Enter מוסיף ערך; «שמירה».
 
 ## ראו גם
 
+- [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api)
 - [קריאות שירות: מבט כללי](/help/service-calls/overview)
 - [SLA והסכמי שירות](/help/service-calls/sla)
 - [מודולים ואינטגרציות](/help/admin/modules)

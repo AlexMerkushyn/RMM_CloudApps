@@ -85,6 +85,7 @@ link: /mail2priority
 
 ## ראו גם
 
+- [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api)
 - [לוח בקרה, יומן וייבוא אנשי קשר](/help/bots/mail2priority-logs)
 - [הגדרות Mail2Priority](/help/bots/mail2priority-settings)
 - [חיבור Priority](/help/admin/priority-connection)

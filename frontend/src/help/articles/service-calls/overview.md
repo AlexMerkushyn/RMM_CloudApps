@@ -194,6 +194,7 @@ link: /service-calls
 
 ## ראו גם
 
+- [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api)
 - [הגעה ללקוח, מעבדה והצעות מחיר](/help/service-calls/routes)
 - [מנהל תורן ולוח המנהל](/help/service-calls/manager)
 - [נוכחות ומסך טלוויזיה](/help/service-calls/presence)

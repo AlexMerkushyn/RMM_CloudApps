@@ -81,5 +81,6 @@ modules: priority_sync
 
 ## ראו גם
 
+- [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api)
 - [שליחת שינויים ל-Priority](/help/employees/priority-push)
 - [רשימת העובדים](/help/employees/overview)

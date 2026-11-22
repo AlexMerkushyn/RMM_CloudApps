@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«מרכז הידע»: a guide to Priority in the portal** — new article `admin/priority-api` («Priority בפורטל — שדות, API ואיפה הם משמשים», owner 2026-11-22). It covers:
+  - who uses Priority (service calls, Mail2Priority, WhatsApp, voice assistant, employees and customers sync);
+  - the connection, MOCK and call counting;
+  - one table per form — `DOCUMENTS_Q`, `DOCTEXT_Q_2_SUBFORM`, `PHONEBOOK`, `CUSTOMERS`, `CUSTPERSONNEL_SUBFORM`, `EXTFILES_SUBFORM`. Columns: field, meaning in Priority, the portal's name, read / write, where used;
+  - how status and technician are written, with the workflow map of the test company;
+  - «סיסמה לאתר», opening a ticket from the bots, and what the portal never does in Priority.
+  - The inventory was taken from the code. Linked from the articles on the connection, employees sync, service calls, Mail2Priority, WhatsApp and the voice assistant.
+
 - **«קריאות שירות» — writes to Priority follow its own rule «a technician → «תחילת טיפול»»** (owner 2026-11-22, without changing Priority).
   - «קח אליי» / «שיבוץ ל…» write only «לביצוע». The technician is written with «תחילת טיפול» in one write.
   - For any other status: two writes, the technician first and then the status. The second one (`status_next`) goes right after the first was sent, with no expectation and no GET; it waits if the first failed and is cancelled with it.

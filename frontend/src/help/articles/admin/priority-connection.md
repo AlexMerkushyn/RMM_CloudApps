@@ -16,6 +16,9 @@ link: /admin/modules/priority
 
 «חיבור ל-Priority» (`system.priority`): צפייה — «כתובת, משתמש ומצב MOCK»; עריכה — «שינוי החיבור, בדיקה ומעבר בין MOCK ל-LIVE».
 
+> [!TIP]
+> אילו טפסים ושדות של Priority הפורטל קורא וכותב, איך כל שדה נקרא בפורטל ואיפה הוא משמש — [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api).
+
 ## «כתובת ופרטי משתמש API»
 
 | שדה | הסבר |
@@ -49,6 +52,7 @@ link: /admin/modules/priority
 
 ## ראו גם
 
+- [Priority בפורטל — שדות, API ואיפה הם משמשים](/help/admin/priority-api)
 - [Mail2Priority](/help/bots/mail2priority)
 - [סנכרון עם אנשי הקשר ב-Priority](/help/employees/priority-sync)
 - [מודולים ואינטגרציות](/help/admin/modules)
