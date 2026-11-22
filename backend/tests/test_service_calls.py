@@ -555,6 +555,28 @@ def test_take_move_and_push(env, monkeypatch):
             await db.commit()
     c.portal.call(due_now)
     assert c.portal.call(_push, fake, ["SVT26000032"])["sent"] == 1
+    # an earlier write refused by Priority: the next one, built on it, waits — no paid call, no false «conflict» (SC26000068, 2026-11-22)
+    fake.put("SVT26000033", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=20))
+    fake.refuse = {"לביצוע": "שורה 1- לא ניתן להעביר את התעודה לסטטוס תחילת טיפול, עקב מגבלות שהוגדרו בתהליך העבודה."}
+    card = c.get("/api/service-calls/tickets/SVT26000033", headers=h["worker"]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000033/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000033/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"}).json()
+    assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "תחילת טיפול"}          # built on «לביצוע» still waiting
+    assert c.portal.call(_push, fake, ["SVT26000033"])["failed"] == 1
+    asked = []
+    orig = fake._request
+    fake._request = lambda m, p, params=None, **kw: (asked.append((m, p)) or orig(m, p, params=params, **kw))
+    assert c.portal.call(_push, fake, ["SVT26000033"]) == {"sent": 0, "failed": 0, "conflict": 0, "retry": 0} and asked == []
+    card = c.get("/api/service-calls/tickets/SVT26000033", headers=h["worker"]).json()
+    waiting, failed = card["outbox"][0], card["outbox"][1]
+    assert waiting["state"] == "pending" and "עדכון קודם" in waiting["error"] and failed["state"] == "failed"
+    # Priority allows it now: «שוב» on the refused one → both go, in order
+    fake.refuse = {}
+    assert c.post(f"/api/service-calls/tickets/SVT26000033/outbox/{failed['id']}/retry", headers=h["worker"]).status_code == 200
+    assert c.portal.call(_push, fake, ["SVT26000033"])["sent"] == 2
+    assert fake.patches[-2:] == [("SVT26000033", {"CALLSTATUSCODE": "לביצוע", "TECHNICIANLOGIN": "svtw"}), ("SVT26000033", {"CALLSTATUSCODE": "תחילת טיפול"})]
+    fake._request = orig
     # «הקריאות שלי»
     mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True, "q": "SVT"}).json()
     assert [r["docno"] for r in mine["rows"]] == ["SVT26000032"]

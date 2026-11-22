@@ -62,6 +62,9 @@ async def _append(db: AsyncSession, client: Any, counter: Callable[[str], None],
     _event(db, row, "priority_written", {"append": True}, now)
 
 
+WAITS_FOR_EARLIER = "ממתין: עדכון קודם של הקריאה לא עבר ב-Priority — «שוב» או «ביטול» עליו, ואז זה יישלח"
+
+
 async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], now: Optional[datetime] = None,
                ticket_ids: Optional[set] = None) -> dict:
     """Send what is due; returns counts. The caller checked the module and the switch. `ticket_ids` limits it (tests)."""
@@ -87,11 +90,22 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
                 await _append(db, client, counter, row, t, now)
                 counts["sent"] += 1
                 continue
+            # built on an earlier write of this ticket that did not go (it expects the status that one failed to set): it waits,
+            # without a paid call, until the person presses «שוב» or «ביטול» there (SC26000068, 2026-11-22: it went and got a false
+            # «מישהו שינה אותו»). A write made after the failure expects Priority's real status and goes as usual.
+            if row.expect_status is not None and row.expect_status != t.prio_status:
+                earlier = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == row.ticket_id, SvcOutbox.id < row.id,
+                                                                    SvcOutbox.action == "status", SvcOutbox.state.in_(("failed", "conflict"))))).scalars().all()
+                if any((o.payload or {}).get("CALLSTATUSCODE") == row.expect_status for o in earlier):
+                    row.error = WAITS_FOR_EARLIER
+                    stuck.add(row.ticket_id)
+                    continue
             counter("svc_status_get")
             cur = client._request("GET", _key(t.docno), params={"$select": "DOCNO,TYPE,CALLSTATUSCODE,TECHNICIANLOGIN,STATUSDATE"})
             if row.expect_status is not None and cur.get("CALLSTATUSCODE") != row.expect_status:
                 row.state = "conflict"
-                row.error = f"הסטטוס ב-Priority הוא «{cur.get('CALLSTATUSCODE')}» ולא «{row.expect_status}» — מישהו שינה אותו בינתיים"
+                row.error = (f"הסטטוס ב-Priority הוא «{cur.get('CALLSTATUSCODE')}» ולא «{row.expect_status}» כפי שהפורטל ציפה — "
+                             "השתנה ב-Priority בינתיים, או שעדכון קודם בוטל")
                 _event(db, row, "priority_conflict", {"priority": cur.get("CALLSTATUSCODE"), "expected": row.expect_status}, now)
                 counts["conflict"] += 1
                 stuck.add(row.ticket_id)

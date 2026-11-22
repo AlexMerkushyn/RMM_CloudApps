@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — a write built on a refused one no longer goes to Priority** (SC26000068, dev, 2026-11-22).
+  - What happened: «קח אליי» queued «לביצוע» + the technician, and «תחילת טיפול» right after it (expecting «לביצוע»). Priority refused the first (its workflow). The second then went, found «שיבוץ לטכנאי», and showed a false «מישהו שינה אותו בינתיים».
+  - Now (`outbox.push`): such a write waits, without a paid GET, with «ממתין: עדכון קודם של הקריאה לא עבר ב-Priority — «שוב» או «ביטול» עליו, ואז זה יישלח». «שוב» on the refused one sends both in order.
+  - A write made after the failure, which expects Priority's real status, goes as usual.
+  - The conflict text no longer blames «someone»: «… כפי שהפורטל ציפה — השתנה ב-Priority בינתיים, או שעדכון קודם בוטל».
+  - The refusal itself comes from the Priority workflow of the test company (see PROJECT_STATE §10 P1 #7). Case in `test_take_move_and_push`, mutation-checked.
+
 - **«קריאות שירות» — the queue's side panel works like the design's card** (owner 2026-11-22; it was a summary only).
   - Width 560, from the right. Fixed header: number, VIP, state, Priority, subject, meta line, **«דף מלא»** to the full ticket page, close.
   - Body:
