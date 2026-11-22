@@ -65,7 +65,7 @@ export const UploadButton: React.FC<{ label: string; accept: string; upload: (fi
 
 /**
  * «קבצים מ-Priority» (owner 2026-11-22): the ticket's attachments in Priority — a customer's e-mail attachments, files the office attached.
- * The same file sent several times (an e-mail signature «image001.png») is one row with «×N». A click asks the server: the first time
+ * The same file sent several times (an e-mail signature «image001.png») is one row with «N פעמים». A click asks the server: the first time
  * the worker reads the file from Priority (one paid call), the row shows «מוריד…» and is asked again until it is kept; then it downloads.
  */
 export const PrioFileList: React.FC<{ docno: string; files: SvcPrioFile[] }> = ({ docno, files }) => {
@@ -110,7 +110,7 @@ export const PrioFileList: React.FC<{ docno: string; files: SvcPrioFile[] }> = (
                                 sx={{ textTransform: 'none', borderColor: '#CFD8DC', borderRadius: '8px', maxWidth: '100%', justifyContent: 'flex-start', fontWeight: 400 }}>
                                 <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}><bdi>{f.name}</bdi></Box>
                                 <Box component="span" sx={{ color: 'text.secondary', fontSize: 12, ml: 0.75, flexShrink: 0 }}>
-                                    {[n > 1 ? `×${n}` : '', f.size ? size(f.size) : '', note].filter(Boolean).join(' · ')}
+                                    {[n > 1 ? `${n} פעמים` : '', f.size ? size(f.size) : '', note].filter(Boolean).join(' · ')}
                                 </Box>
                             </Button>
                         </Tooltip>
