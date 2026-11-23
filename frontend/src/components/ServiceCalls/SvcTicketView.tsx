@@ -7,8 +7,8 @@
  */
 import React, { useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
-import { Box, Button, Chip, Link, Tab, Tabs, Typography } from '@mui/material';
-import { Star as StarIcon } from '@mui/icons-material';
+import { Box, Button, Chip, Link, Tab, Tabs, Tooltip, Typography } from '@mui/material';
+import { Star as StarIcon, Sync as SyncIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcTicketCard } from '../../types/serviceCalls';
@@ -53,6 +53,27 @@ export const TicketBadges: React.FC<{ t: SvcTicketCard; sla?: boolean; prefix?: 
 );
 
 /** customer (link to the file), contact (link to «עובדים»), phone + «התקשרות» (asks the number / my device — DialButton), opened, owner */
+/** «רענון מ-Priority» (owner 2026-11-23): reads this one ticket from Priority now — the API only queues it (2 paid calls, at most once a
+ *  minute per ticket); the card then reads itself every few seconds (`useSvcTicket.fast`) and shows what came. */
+export const PriorityRefreshButton: React.FC<{ docno: string; onQueued: () => void }> = ({ docno, onQueued }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [busy, setBusy] = useState(false);
+    return (
+        <Tooltip title="קורא את הקריאה מ-Priority עכשיו (הסטטוס, «סוג קריאה», הטכנאי וההודעות) — פעם בדקה לכל היותר">
+            <span>
+                <Button size="small" variant="outlined" color="inherit" disabled={busy} startIcon={<SyncIcon sx={{ fontSize: 16 }} />} data-testid="svc-prio-refresh"
+                    sx={{ height: 30, color: 'text.secondary' }}
+                    onClick={async () => {
+                        setBusy(true);
+                        try { await api.svcRefresh(docno); enqueueSnackbar('הקריאה נקראת מ-Priority — הכרטיס יתעדכן בעוד כמה שניות', { variant: 'info' }); onQueued(); }
+                        catch (e) { enqueueSnackbar(apiErrorText(e, 'הרענון נכשל'), { variant: 'warning' }); }
+                        finally { setBusy(false); }
+                    }}>רענון מ-Priority</Button>
+            </span>
+        </Tooltip>
+    );
+};
+
 export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full?: boolean }> = ({ t, onReload, full }) => (
     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 0.75, fontSize: 13.5, color: 'text.secondary' }}>
         <span>לקוח: {t.company_id && t.company ? <Link component={RouterLink} to={`/portfolio/${t.company_id}`}>{t.company}</Link> : (t.company || t.cust_des || '—')}</span>

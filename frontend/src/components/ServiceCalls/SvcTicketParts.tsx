@@ -10,7 +10,7 @@ import { api } from '../../api/client';
 import type { SvcMessage, SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { ActionButton } from './SvcKits';
-import { MOVE_LABEL, OUT_COLOR, dt, localInput, payloadText } from './svcTicketUtil';
+import { MOVE_LABEL, OUT_COLOR, dt, payloadText } from './svcTicketUtil';
 import { SVC } from './svcStyle';
 
 export const Field: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, value }) => (
@@ -35,7 +35,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [to, setTo] = useState('');
     const [note, setNote] = useState('');
     const [reason, setReason] = useState('customer');
-    const [until, setUntil] = useState(() => localInput(new Date(Date.now() + 24 * 3600 * 1000)));
+    const [until, setUntil] = useState('');        // optional (owner 2026-11-23)
     const [code, setCode] = useState('solved');
     const [override, setOverride] = useState('');
     const [checked, setChecked] = useState('');
@@ -52,7 +52,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     return (
         <Box data-testid="svc-actions">
-            {t.state === 'waiting' && t.wait_reason_label && <Typography variant="body2" sx={{ mb: 1 }}>ממתינה: {t.wait_reason_label} · עד {dt(t.follow_up_at)}</Typography>}
+            {t.state === 'waiting' && t.wait_reason_label && <Typography variant="body2" sx={{ mb: 1 }}>ממתינה: {t.wait_reason_label}{t.follow_up_at ? ` · עד ${dt(t.follow_up_at)}` : ''}</Typography>}
             {t.close_label && <Typography variant="body2" sx={{ mb: 1 }}>נסגרה: {t.close_label} · {dt(t.closed_at)}</Typography>}
             {t.transfer && (
                 <Alert severity="info" sx={{ mb: 1 }} data-testid="svc-transfer-pending">
@@ -158,9 +158,9 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                     <TextField select size="small" label="ממתינים ל" value={reason} onChange={e => setReason(e.target.value)} sx={{ minWidth: 170 }}>
                         {Object.entries(t.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                     </TextField>
-                    <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד" value={until} onChange={e => setUntil(e.target.value)} InputLabelProps={{ shrink: true }} />
-                    <Button size="small" variant="contained" disabled={busy || !until}
-                        onClick={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, follow_up_at: new Date(until).toISOString() }), 'הקריאה ממתינה')}>שמירה</Button>
+                    <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד (לא חובה)" value={until} onChange={e => setUntil(e.target.value)} InputLabelProps={{ shrink: true }} />
+                    <Button size="small" variant="contained" disabled={busy}
+                        onClick={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, follow_up_at: until ? new Date(until).toISOString() : undefined }), 'הקריאה ממתינה')}>שמירה</Button>
                     <Button size="small" onClick={() => setForm('')}>ביטול</Button>
                 </Box>
             )}

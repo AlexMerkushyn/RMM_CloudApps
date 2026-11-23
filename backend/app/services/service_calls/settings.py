@@ -195,6 +195,40 @@ def state_of_call_type(call_type: str, rules: dict) -> Optional[str]:
     return None
 
 
+def wait_reason_of(call_type: str, rules: dict) -> Optional[str]:
+    """The waiting reason whose call type this is (Priority's «ממתין ללקוח» → «customer»), or None."""
+    for k, v in rules["wait_call_type"].items():
+        if v and v == call_type:
+            return k
+    return None
+
+
+def follow_priority(t: Any, f: dict, rules: dict, status_map: dict) -> Optional[tuple[str, Optional[str]]]:
+    """The portal state a change read from Priority asks for — (state, waiting reason) — or None = the state stays.
+    Owner 2026-11-23: «סוג קריאה» leads (people in Priority change it; its rules move the status after it):
+    * closed / reopened in Priority — by the status map, as before;
+    * another call type than the one read before, and not the one the portal's state writes → the state of that call type
+      (`state_of_call_type`; a call type of no state — «VIP», «דחוף» — falls through to the status);
+    * Priority's call type is the one the portal's state writes → the state stays (the status is Priority's own business: after
+      «קח אליי» its rule may set «תחילת טיפול» while the person's state is «משויכת»);
+    * otherwise a changed status → the status map."""
+    if not f["prio_active"] or not t.prio_active:
+        if f["prio_status"] != t.prio_status or f["prio_active"] != t.prio_active:
+            return state_for(f["prio_status"], status_map, f["prio_active"]), None
+        return None
+    ours = call_type_for(rules, t.state, t.wait_reason, t.close_code)
+    have = f.get("call_type") or ""
+    if have != (t.call_type or "") and have != ours:
+        st = state_of_call_type(have, rules)
+        if st:
+            return st, (wait_reason_of(have, rules) if st == "waiting" else None)
+    if ours and have == ours:
+        return None
+    if f["prio_status"] != t.prio_status:
+        return state_for(f["prio_status"], status_map, True), None
+    return None
+
+
 def is_vip(status: Optional[str], call_type: Optional[str], rules: dict) -> bool:
     return bool((status and status in rules["vip_statuses"]) or (call_type and call_type in rules["vip_call_types"]))
 

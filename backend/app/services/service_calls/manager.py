@@ -82,7 +82,7 @@ async def assign(db: AsyncSession, t: SvcTicket, actor: User, version: int, to: 
                            .values(owner_id=to.id, state=new_state, version=version + 1, updated_at=datetime.now(timezone.utc)))
     if res.rowcount != 1:
         await db.rollback()
-        raise ActionError(409, "הקריאה עודכנה בינתיים. רעננו ונסו שוב")
+        raise ActionError(409, "הקריאה עודכנה בינתיים — הכרטיס רוענן, נסו שוב")
     await db.refresh(t)
     from app.services.service_calls.transfers import cancel_open
     await cancel_open(db, t.id, "המנהל שיבץ את הקריאה")

@@ -7,6 +7,8 @@
 - service_calls_sync_now: «סנכרון עכשיו» (a full list) — also while the automatic sync is off
 - service_calls_push: send the waiting writes (svc_outbox → Priority) — queued right after a person's action; the tick also
   sends what is due (retries). Only while «כתיבה ל-Priority» is on (services/service_calls/outbox.py)
+- service_calls_refresh_ticket: «רענון מ-Priority» of one ticket (2 counted GETs, sync.refresh_one) — queued by the card's button,
+  at most once a minute per ticket (the API checks); waits for a running read (retries)
 - service_calls_fetch_files: the Priority attachments a person opened (services/service_calls/prio_files.py) — one counted GET per
   file (op `svc_file`), queued by the API; its own lock `svc:files` (it does not wait for a long sync)
 One read at a time (Redis lock `svc:sync`); nothing runs while the module is off, the Priority connection is MOCK / missing
@@ -152,6 +154,25 @@ async def _files() -> str:
         return f"files: {await prio_files.fetch_pending(db, port.client, count)}"
 
 
+async def _refresh(docno: str) -> str:
+    """«רענון מ-Priority» of one ticket (services/service_calls/sync.refresh_one) — queued by a person's button."""
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.priority_sync.port import SyncError, count, port_for
+    from app.services.service_calls import sync
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "service_calls"):
+            return "refresh: module off"
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            return f"refresh: no connection: {e}"
+        if port.client.is_mock:
+            return "refresh: priority is MOCK"
+        return f"refresh {docno}: {await sync.refresh_one(db, sync.Reader(port.client, count), docno)}"
+
+
 def _locked(fn):
     r = _redis()
     if not r.set(LOCK, "1", nx=True, ex=900):
@@ -177,6 +198,15 @@ def service_calls_push():
 def service_calls_sync_now(user_name: Optional[str] = None):
     log.info("service_calls: full sync asked by %s", user_name)
     return _locked(lambda: run_async(_run(True)))
+
+
+@celery_app.task(name="service_calls_refresh_ticket", bind=True, max_retries=12)
+def service_calls_refresh_ticket(self, docno: str):
+    """One ticket from Priority now (a person's «רענון מ-Priority»); waits for a running read instead of being dropped."""
+    out = _locked(lambda: run_async(_refresh(docno)))
+    if out == "already running":
+        raise self.retry(countdown=5)
+    return out
 
 
 @celery_app.task(name="service_calls_fetch_files")

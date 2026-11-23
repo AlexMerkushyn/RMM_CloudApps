@@ -48,6 +48,8 @@ EVENT_TEXT = {
     "customer_message": "הודעה חדשה בקריאה",
     "body_edited": "הטקסט של הקריאה שונה ב-Priority (לא רק נוסף) — הטקסט המלא בלשונית «טקסט מלא»",
     "prio_file": "נוסף קובץ לקריאה ב-Priority",
+    "call_type": "«סוג קריאה» ב-Priority השתנה",
+    "state_from_priority": "המצב בפורטל השתנה לפי Priority",
 }
 
 
@@ -265,9 +267,24 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
         counts["changed"] += 1
         if f["prio_status"] != t.prio_status:
             _event(db, t, "status", {"before": t.prio_status, "after": f["prio_status"]}, now)
-            new_state = cfg.state_for(f["prio_status"], status_map, f["prio_active"])
+        if (f["call_type"] or "") != (t.call_type or ""):
+            _event(db, t, "call_type", {"before": t.call_type, "after": f["call_type"]}, now)
+        # the portal's state follows «סוג קריאה» first, then the status (settings.follow_priority, owner 2026-11-23)
+        moved = False
+        nxt = cfg.follow_priority(t, f, rules, status_map)
+        if nxt is not None and (nxt[0] != t.state or (nxt[0] == "waiting" and nxt[1] and nxt[1] != t.wait_reason)):
+            new_state, reason = nxt
+            _event(db, t, "state_from_priority", {"before": cfg.STATES.get(t.state), "after": cfg.STATES.get(new_state),
+                                                  **({"reason": cfg.WAIT_REASONS[reason]} if reason else {})}, now)
             if new_state != t.state:
-                t.state, t.state_since = new_state, now
+                t.state_since = now
+            t.state = new_state
+            if new_state == "waiting":
+                t.wait_reason = reason or t.wait_reason
+            else:
+                t.wait_reason, t.follow_up_at = None, None
+            moved = True
+        moved = moved or t.prio_active != f["prio_active"]
         if not t.vip and cfg.is_vip(f["prio_status"], f["call_type"], rules):
             t.vip, t.vip_source = True, "priority"
             _event(db, t, "vip", {}, now)
@@ -283,7 +300,10 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
         if t.company_id is None and f["custname"]:
             t.company_id = companies.get(f["custname"].upper())
         t.prio_hash = h
-        t.version = (t.version or 1) + 1
+        if moved:
+            # only a change of the portal's state (or Priority's «active») makes an open card stale — a new status / technician /
+            # call type alone does not (owner 2026-11-23: after every write the next read gave «הקריאה עודכנה בינתיים»)
+            t.version = (t.version or 1) + 1
         touched.append(t)
     counts["contacts"] = await match_contacts(db, [t for t in touched if t.company_id], now)
     return counts
@@ -365,6 +385,29 @@ async def run(db: AsyncSession, reader: Reader, kind: str, now: Optional[datetim
     row.last_sync = result
     await db.commit()
     return result
+
+
+async def refresh_one(db: AsyncSession, reader: Reader, docno: str, now: Optional[datetime] = None) -> dict:
+    """«רענון מ-Priority» of one ticket (a person's button, owner 2026-11-23): its row by number and its body — 2 counted GETs
+    (`svc_get`, `svc_text`), through the same `apply_rows` / `apply_body` as the scheduled read. Celery only."""
+    now = now or datetime.now(timezone.utc)
+    row = await get_or_create(db)
+    t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+    if t is None or not row.monitor_from:
+        return {"ok": False, "error": "הקריאה לא במעקב"}
+    rows = reader.by_numbers([docno])
+    counts = await apply_rows(db, rows, cfg.normalize_status_map(row.status_map), await _company_map(db), now, row.monitor_from,
+                              cfg.normalize_rules(row.rules))
+    await db.commit()
+    texts = reader.bodies([docno])
+    if docno in texts:
+        await db.refresh(t)
+        html_text, prio_files = texts[docno]
+        first = t.body_read_at is None
+        counts["messages"] = await apply_body(db, t, html_text, now, await _people(db))
+        await apply_files(db, t, prio_files, now, first)
+        await db.commit()
+    return {"ok": True, "counts": counts, "calls": reader.calls}
 
 
 # ---------------------------------------------------------------- the body → messages

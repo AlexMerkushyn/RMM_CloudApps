@@ -121,7 +121,7 @@ export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                             <MenuItem value="">בלי המתנה</MenuItem>
                             {Object.entries(t.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                         </TextField>
-                        {f.wait_reason && <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד" value={f.follow_up_at} onChange={e => setF({ ...f, follow_up_at: e.target.value })} InputLabelProps={{ shrink: true }} />}
+                        {f.wait_reason && <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד (לא חובה)" value={f.follow_up_at} onChange={e => setF({ ...f, follow_up_at: e.target.value })} InputLabelProps={{ shrink: true }} />}
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                         <TextField size="small" label="משימה" value={f.task_title} onChange={e => setF({ ...f, task_title: e.target.value })} sx={{ flex: 1, minWidth: 180 }} />
@@ -135,7 +135,7 @@ export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setA(null)}>ביטול</Button>
-                    <Button variant="contained" disabled={busy || (f.wait_reason !== '' && !f.follow_up_at)} onClick={run} data-testid="svc-action-run">ביצוע</Button>
+                    <Button variant="contained" disabled={busy} onClick={run} data-testid="svc-action-run">ביצוע</Button>
                 </DialogActions>
             </Dialog>
         </>

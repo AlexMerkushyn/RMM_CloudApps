@@ -119,6 +119,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('the side panel: the four tabs', await page.getByTestId('svc-peek').getByRole('tab').count() === 4);
         await page.getByTestId('svc-peek').getByRole('tab', { name: 'ציר זמן' }).click();
         await page.getByTestId('svc-peek').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
+        // owner 2026-11-23: «רענון מ-Priority» in the panel — looked at, never pressed (it reads Priority, paid)
+        check('the side panel: «רענון מ-Priority» is there (not pressed)', await page.getByTestId('svc-peek').getByTestId('svc-prio-refresh').count() === 1);
         await page.getByTestId('svc-peek-details').click();
         check('the side panel: «פרטי הקריאה» unfolds', (await page.getByTestId('svc-peek').innerText()).includes('מספר לקוח'));
         const box = await page.getByTestId('svc-peek').boundingBox();
@@ -136,6 +138,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.waitForURL(u => u.pathname === `/service-calls/ticket/${docno}`);
         await page.getByTestId('svc-card').waitFor();
         await page.getByTestId('svc-details').waitFor();
+        check('the ticket page: «רענון מ-Priority» is there (not pressed)', await page.getByTestId('svc-prio-refresh').count() === 1);
         await page.getByRole('tab', { name: 'ציר זמן' }).click();
         await page.getByTestId('svc-card').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
         const card = await page.getByTestId('svc-card').innerText();

@@ -6,15 +6,13 @@
  *   1. the work zone — the SLA bars, the main buttons with «עוד», the writes to Priority;
  *   2. «פרטי הקריאה» folded (the details, labels / followers, the special routes, devices, calls, «עדכון ללקוח», Claude);
  *   3. the tabs «התכתבות» / «פנימי» / «זמנים» / «ציר זמן» (their row stays on top while scrolling).
- * The same parts as the page (SvcTicketView.tsx) — the same API, the same server checks.
+ * The same parts as the page (SvcTicketView.tsx) — the same API, the same server checks. The card reads itself again (`useSvcTicket`:
+ * every 15 s, every 3 s while a write waits) and «רענון מ-Priority» reads this ticket from Priority (owner 2026-11-23).
  */
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import { Alert, Box, Button, CircularProgress, Collapse, IconButton, Tooltip, Typography } from '@mui/material';
 import { Close as CloseIcon, ExpandLess as LessIcon, ExpandMore as ExpandIcon, OpenInFull as OpenIcon } from '@mui/icons-material';
-import { api } from '../../api/client';
-import type { SvcTicketCard } from '../../types/serviceCalls';
-import { apiErrorText } from '../../utils/passwords';
 import { useAuth } from '../../contexts/AuthContext';
 import { checkPermission } from '../PermissionGuard';
 import { SlaBars } from './SvcSla';
@@ -25,24 +23,15 @@ import { FollowBar } from './SvcTeam';
 import { LabelsBar } from './SvcLabels';
 import { AssistPanel } from './SvcAssist';
 import { NoticePanel } from './SvcNotice';
-import { TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from './SvcTicketView';
+import { PriorityRefreshButton, TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from './SvcTicketView';
+import { useSvcTicket } from './useSvcTicket';
 import { SVC } from './svcStyle';
 
 export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChanged: () => void; docked?: boolean }> = ({ docno, onClose, onChanged, docked }) => {
     const { user } = useAuth();
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
-    const [t, setT] = useState<SvcTicketCard | null>(null);
-    const [err, setErr] = useState('');
-    const [tick, setTick] = useState(0);
     const [details, setDetails] = useState(false);
-    useEffect(() => {
-        let alive = true;
-        api.svcTicket(docno).then(r => { if (alive) { setT(r); setErr(''); } })
-            .catch(e => { if (alive) setErr(apiErrorText(e, 'לא ניתן לטעון את הקריאה')); });
-        return () => { alive = false; };
-    }, [docno, tick]);
-    const reload = () => { setTick(x => x + 1); onChanged(); };
-    const onCard = (c: SvcTicketCard) => { setT(c); onChanged(); };
+    const { t, err, reload, onCard, fast } = useSvcTicket(docno, onChanged);     // reads itself again (owner 2026-11-23)
     const ready = t && t.docno === docno;
     return (
         <Box sx={{ width: docked ? '100%' : { xs: '100vw', sm: 560 }, height: '100%', display: 'flex', flexDirection: 'column' }} data-testid="svc-peek" data-docked={docked ? '1' : '0'}>
@@ -50,6 +39,7 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                     {ready ? <TicketBadges t={t} /> : <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}><bdi dir="ltr">{docno}</bdi></Typography>}
                     <Box sx={{ flex: 1 }} />
+                    <PriorityRefreshButton docno={docno} onQueued={fast} />
                     <Tooltip title="פתיחת דף הקריאה המלא">
                         <Button component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(docno)}`} size="small" variant="outlined" startIcon={<OpenIcon sx={{ fontSize: 16 }} />}
                             data-testid="svc-open-page" sx={{ height: 30 }}>דף מלא</Button>

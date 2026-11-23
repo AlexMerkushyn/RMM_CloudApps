@@ -101,8 +101,8 @@ const ServiceCallsPage: React.FC = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [q]);
     useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied, tag, sort]);
-    const load = useCallback(async () => {
-        setLoading(true);
+    const load = useCallback(async (quiet?: boolean) => {
+        if (quiet !== true) setLoading(true);           // the 30-second round reads without the grid's loading overlay
         try {
             setData(await api.svcTickets({ q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, tag: tag || undefined,
                 sort: sort[0]?.field, dir: sort[0]?.sort || undefined, page: page.page, page_size: page.pageSize }));
@@ -116,7 +116,8 @@ const ServiceCallsPage: React.FC = () => {
         else if (!next && state === 'assigned') setState(DEFAULT_STATE);
     };
     useEffect(() => { load(); }, [load]);
-    useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
+    // the queue reads itself every 30 s (owner 2026-11-23: changes showed only after a manual reload); not while the tab is hidden
+    useEffect(() => { const h = setInterval(() => { if (!document.hidden) load(true); }, 30000); return () => clearInterval(h); }, [load]);
 
     const take = useCallback(async (r: SvcTicketRow) => {
         try { await api.svcTake(r.docno, r.version); enqueueSnackbar(`הקריאה ${r.docno} אצלך`, { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); load(); }

@@ -94,7 +94,9 @@ async def _bump(db: AsyncSession, t: SvcTicket, version: int, **values) -> None:
         await db.rollback()
         fresh = await db.get(SvcTicket, tid, populate_existing=True)
         who = await db.get(User, fresh.owner_id) if fresh.owner_id else None
-        raise ActionError(409, "הקריאה עודכנה בינתיים" + (f" — היא אצל {who.username}" if who else "") + ". רעננו ונסו שוב")
+        # the card reloads by itself after a 409 (SvcTicketParts `run`) — the person sees the current state and presses again
+        raise ActionError(409, "הקריאה עודכנה בינתיים — המצב עכשיו «" + cfg.STATES.get(fresh.state, fresh.state) + "»"
+                          + (f", אצל {display_name(who)}" if who else "") + ". הכרטיס רוענן — נסו שוב")
 
 
 SEND_FIELDS = ("CALLTYPECODE", "TECHNICIANLOGIN")      # what a write of a ticket may carry (never CALLSTATUSCODE — owner 2026-11-23)
@@ -146,7 +148,7 @@ async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: 
         raise ActionError(409, "הקריאה סגורה")
     if t.owner_id and t.owner_id != user.id:
         who = await db.get(User, t.owner_id)
-        raise ActionError(409, f"הקריאה כבר נלקחה ע״י {who.username if who else 'משתמש אחר'}")
+        raise ActionError(409, f"הקריאה כבר נלקחה ע״י {display_name(who) if who else 'משתמש אחר'}")
     new_state = "assigned" if t.state == "unassigned" else t.state
     before = t.state
     await _bump(db, t, version, owner_id=user.id, state=new_state, last_tech_at=datetime.now(timezone.utc),
@@ -155,7 +157,7 @@ async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: 
     login = await login_of(db, user.id)
     call_type = cfg.call_type_for(rules, new_state) if new_state != before else None
     out = await _enqueue(db, t, user, call_type, login)
-    _event(db, t, user, "taken", {"user": user.username, "before": cfg.STATES.get(before), "after": cfg.STATES.get(new_state),
+    _event(db, t, user, "taken", {"user": display_name(user), "before": cfg.STATES.get(before), "after": cfg.STATES.get(new_state),
                                   **({} if login else {"note": "למשתמש אין שם ב-Priority — הטכנאי ב-Priority לא ישתנה"})})
     await db.commit()
     return out
@@ -204,9 +206,8 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     if state == "waiting":
         if wait_reason not in cfg.WAIT_REASONS:
             raise ActionError(422, "בוחרים סיבת המתנה")
-        if not follow_up_at:
-            raise ActionError(422, "קובעים עד מתי ממתינים")
-        if follow_up_at <= datetime.now(timezone.utc):
+        # the date is optional (owner 2026-11-23); when given — a future one, and «מועד מעקב הגיע» reminds on it
+        if follow_up_at and follow_up_at <= datetime.now(timezone.utc):
             raise ActionError(422, "מועד החזרה לטיפול כבר עבר")
         values.update(wait_reason=wait_reason, follow_up_at=follow_up_at)
     if state == "closed":
@@ -233,7 +234,7 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     out = await _enqueue(db, t, user, cfg.call_type_for(rules, state, wait_reason, close_code), tech_login)
     data = {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)}
     if wait_reason:
-        data.update(reason=cfg.WAIT_REASONS[wait_reason], until=follow_up_at.isoformat())
+        data.update(reason=cfg.WAIT_REASONS[wait_reason], **({"until": follow_up_at.isoformat()} if follow_up_at else {}))
     if close_code:
         data.update(code=cfg.CLOSE_CODES[close_code])
     if override:

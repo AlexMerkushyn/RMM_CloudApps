@@ -87,7 +87,7 @@ export const BulkBar: React.FC<{
     const [busy, setBusy] = useState(false);
     const [stateOpen, setStateOpen] = useState(false);
     const [sf, setSf] = useState<BulkStateForm>({ state: 'closed', close_code: '', wait_reason: '', until: '' });
-    const stateReady = sf.state === 'closed' ? !!sf.close_code : !!(sf.wait_reason && sf.until);
+    const stateReady = sf.state === 'closed' ? !!sf.close_code : !!sf.wait_reason;      // the date is optional (owner 2026-11-23)
     useEffect(() => {
         if (!canAssign) return undefined;
         let alive = true;
@@ -153,7 +153,7 @@ export const BulkBar: React.FC<{
                         <TextField select size="small" label="סיבת המתנה" value={sf.wait_reason} onChange={e => setSf({ ...sf, wait_reason: e.target.value })}>
                             {Object.entries(waitReasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                         </TextField>
-                        <TextField size="small" type="datetime-local" label="עד מתי" value={sf.until} onChange={e => setSf({ ...sf, until: e.target.value })}
+                        <TextField size="small" type="datetime-local" label="עד מתי (לא חובה)" value={sf.until} onChange={e => setSf({ ...sf, until: e.target.value })}
                                    slotProps={{ inputLabel: { shrink: true } }} />
                     </>}
                     <Typography variant="body2" color="text.secondary">
@@ -172,7 +172,10 @@ export const BulkBar: React.FC<{
                 <DialogTitle>{BULK_TITLE[action]} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>
                 <DialogContent data-testid="svc-bulk-result">
                     {action === 'state' && res?.dry_run && <Alert severity="warning" sx={{ mb: 1 }}>
-                        כל קריאה עוברת ל«{BULK_STATES[sf.state]}» כאילו שינו אותה מהכרטיס שלה, והסטטוס נכתב ל-Priority (כש«כתיבה ל-Priority» פעילה).
+                        כל קריאה עוברת ל«{BULK_STATES[sf.state]}» כאילו שינו אותה מהכרטיס שלה, ו«סוג קריאה» נכתב ל-Priority (כש«כתיבה ל-Priority» פעילה).
+                    </Alert>}
+                    {res?.dry_run && res.ok === 0 && <Alert severity="info" sx={{ mb: 1 }} data-testid="svc-bulk-none">
+                        אף קריאה לא תשתנה — הסיבה כתובה ליד כל קריאה (למשל «אין לה מטפל»: ל«ממתינה» עוברת רק קריאה שמישהו מטפל בה).
                     </Alert>}
                     {res?.rows.map(r => (
                         <Box key={r.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>
