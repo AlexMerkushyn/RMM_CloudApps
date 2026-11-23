@@ -12,5 +12,9 @@ export const STATE_COLOR: Record<string, 'default' | 'warning' | 'info' | 'succe
 };
 export const MOVE_LABEL: Record<string, string> = { in_progress: 'תחילת טיפול', waiting: 'המתנה…', closed: 'נסגרה…' };
 export const OUT_COLOR: Record<string, 'default' | 'warning' | 'success' | 'error'> = { pending: 'warning', sent: 'success', failed: 'error', conflict: 'error', cancelled: 'default' };
-export const payloadText = (p: Record<string, string>) => [p.CALLSTATUSCODE && `סטטוס ← ${p.CALLSTATUSCODE}`, p.TECHNICIANLOGIN && `טכנאי ← ${p.TECHNICIANLOGIN}`].filter(Boolean).join(' · ');
+export const payloadText = (p: Record<string, string>) => [
+    p.CALLTYPECODE && `סוג קריאה ← ${p.CALLTYPECODE}`,
+    p.CALLSTATUSCODE && `סטטוס ← ${p.CALLSTATUSCODE}`,          // a write queued before 2026-11-23 (cancelled, kept in the history)
+    p.TECHNICIANLOGIN && `טכנאי ← ${p.TECHNICIANLOGIN}`,
+].filter(Boolean).join(' · ');
 export const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);

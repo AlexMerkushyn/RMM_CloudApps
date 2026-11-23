@@ -448,8 +448,8 @@ async def outbox_retry(docno: str, oid: int, db: AsyncSession = Depends(get_db),
     t = await db.get(SvcTicket, o.ticket_id)
     # a conflict is retried against what Priority has now (the person looked again)
     o.state, o.attempts, o.error, o.next_at = "pending", 0, None, datetime.now(timezone.utc)
-    if o.expect_status is not None:
-        o.expect_status = t.prio_status
+    if o.expect_call_type is not None:
+        o.expect_call_type = t.call_type or ""
     db.add(SvcEvent(ticket_id=t.id, kind="state", source="portal", user_id=me.id, data={"note": "ניסיון חוזר לעדכון ב-Priority"}))
     await db.commit()
     if (await sync.get_or_create(db)).writes_enabled:

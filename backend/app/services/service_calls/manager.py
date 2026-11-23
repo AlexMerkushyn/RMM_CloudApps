@@ -77,6 +77,7 @@ async def assign(db: AsyncSession, t: SvcTicket, actor: User, version: int, to: 
         raise ActionError(409, "הקריאה סגורה")
     before_owner = await db.get(User, t.owner_id) if t.owner_id else None
     new_state = "assigned" if t.state == "unassigned" else t.state
+    t_state_before = t.state
     res = await db.execute(update(SvcTicket).where(SvcTicket.id == t.id, SvcTicket.version == version)
                            .values(owner_id=to.id, state=new_state, version=version + 1, updated_at=datetime.now(timezone.utc)))
     if res.rowcount != 1:
@@ -88,8 +89,8 @@ async def assign(db: AsyncSession, t: SvcTicket, actor: User, version: int, to: 
     if before_owner is not None and before_owner.id != to.id:
         from app.services.service_calls import timer
         await timer.stop(db, before_owner, commit=False, only_ticket=t.id, note="הקריאה הועברה ע״י המנהל")
-    status = rules["write_status"].get("assigned") if new_state == "assigned" and t.prio_status != rules["write_status"].get("assigned") else None
-    out = await _enqueue(db, t, actor, status, await login_of(db, to.id))
+    call_type = cfg.call_type_for(rules, new_state) if new_state != t_state_before else None
+    out = await _enqueue(db, t, actor, call_type, await login_of(db, to.id))
     now = datetime.now(timezone.utc)
     note = (note or "").strip()[:300]
     db.add(SvcEvent(ticket_id=t.id, kind="assigned", source="portal", user_id=actor.id, at=now,

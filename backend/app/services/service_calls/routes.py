@@ -1,6 +1,6 @@
 """
 The special routes of a ticket (CONCEPT.md §6, stage 2a) — states that Priority does not have, so by default nothing is
-written there (rules.write_status onsite / quote / lab = ""; owner: nothing changes in Priority when a device enters the lab):
+written there (rules.write_call_type onsite / quote / lab = ""; owner: nothing changes in Priority when a device enters the lab):
 
 * «הגעה ללקוח» — svc_visits: the ticket waits in the pool, a trip is planned (date, technician, order: the ticket goes to that
   technician, their Priority login through the outbox), the technician arrives / leaves (timer «באתר») and records the outcome;
@@ -60,7 +60,7 @@ async def _enter(db: AsyncSession, t: SvcTicket, user: User, version: int, state
     await db.refresh(t)
     from app.services.service_calls import timer
     await timer.stop_on_ticket(db, t, user)
-    await _enqueue(db, t, user, rules["write_status"].get(state) or None, None)
+    await _enqueue(db, t, user, cfg.call_type_for(rules, state), None)
 
 
 # ---------------------------------------------------------------- «הגעה ללקוח»
@@ -183,7 +183,7 @@ async def outcome(db: AsyncSession, vid: int, user: User, what: str, note: str, 
         await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state="closed", state_since=_now(), close_code="solved",
                                                                                closed_at=_now(), last_tech_at=_now(), version=SvcTicket.version + 1))
         await db.refresh(t)
-        await _enqueue(db, t, user, rules["write_status"].get("closed") or None, None)
+        await _enqueue(db, t, user, cfg.call_type_for(rules, "closed", close_code="solved"), None)
     elif what == "lab":
         await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state="lab", state_since=_now(), version=SvcTicket.version + 1))
         db.add(SvcLabJob(ticket_id=t.id, how_arrived="נלקח בביקור", complaint=t.details, received_by=user.id, step="received", step_since=_now()))
