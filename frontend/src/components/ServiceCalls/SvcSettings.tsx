@@ -256,7 +256,7 @@ export const SvcStatusMapPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     );
 };
 
-const RULES: [Exclude<keyof SvcRules, 'write_status' | 'technician_sets_status' | 'release_via'>, string, string][] = [
+const RULES: [Exclude<keyof SvcRules, 'write_call_type' | 'wait_call_type' | 'close_call_type'>, string, string][] = [
     ['vip_call_types', 'סוגי קריאה שמסמנים VIP', 'ב-Priority של הארגון VIP מסומן בשדה «סוג קריאה» (CALLTYPECODE)'],
     ['vip_statuses', 'סטטוסים שמסמנים VIP', 'למשל «שירות VIP», אם הוא קיים ב-Priority'],
     ['unassigned_logins', 'שמות טכנאי שמשמעותם «עוד לא שובץ»', 'הבוטים פותחים כל קריאה עם הטכנאי «מעבדה» — קריאה כזו עוד לא שובצה לאף אחד'],
@@ -278,24 +278,26 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
             ))}
             <Typography variant="subtitle2" fontWeight={700} sx={{ mt: 1, mb: 1 }}>מה נכתב ל-Priority כשמעבירים קריאה בפורטל</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                הסטטוס שנשלח ל-Priority לכל מצב (ריק = לא לשנות את הסטטוס). הקוד חייב להיות קיים ב-Priority — למשל ב-Priority של הארגון יש «ממתין ללקוח».
+                הפורטל משנה ב-Priority את השדה «סוג קריאה» (ואת הטכנאי) — אף פעם לא את הסטטוס: את הסטטוס Priority משנה בעצמו לפי הכללים
+                שמוגדרים בו. ריק = לא לשנות את «סוג קריאה». הערך חייב להיות קיים ב-Priority — «ממתין ללקוח» ו«אין מענה» קיימים רק ב-Priority של הארגון.
                 «הגעה ללקוח», «הצעת מחיר» ו«מעבדה» — ריק: הם מצבים של הפורטל בלבד (החלטת הבעלים).
             </Typography>
-            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, mb: 2 }}>
-                {Object.entries(rules.write_status).map(([st, code]) => (
-                    <Autocomplete key={st} freeSolo size="small" options={Object.keys(s.status_map)} value={code} disabled={!canWrite}
-                        onInputChange={(_, v) => setRules({ ...rules, write_status: { ...rules.write_status, [st]: v } })}
-                        renderInput={p => <TextField {...p} label={s.states[st] || st} />} />
-                ))}
-            </Box>
-            <Autocomplete freeSolo size="small" options={Object.keys(s.status_map)} value={rules.technician_sets_status} disabled={!canWrite} sx={{ mb: 2 }}
-                onInputChange={(_, v) => setRules({ ...rules, technician_sets_status: v })}
-                renderInput={p => <TextField {...p} label="הסטטוס ש-Priority קובע לבד כשמשבצים טכנאי" inputProps={{ ...p.inputProps, 'data-testid': 'svc-tech-sets-status' }}
-                    helperText="ב-Priority של הארגון יש כלל: שיבוץ טכנאי מעביר את הקריאה ל«תחילת טיפול». לכן «קח אליי» ו«שיבוץ ל…» כותבים רק «לביצוע», הטכנאי נכתב ב«תחילת טיפול», ולמצב אחר — קודם הטכנאי ואז הסטטוס. ריק = אין כלל כזה (סטטוס וטכנאי יחד)." />} />
-            <Autocomplete freeSolo size="small" options={Object.keys(s.status_map)} value={rules.release_via} disabled={!canWrite} sx={{ mb: 2 }}
-                onInputChange={(_, v) => setRules({ ...rules, release_via: v })}
-                renderInput={p => <TextField {...p} label="«שחרור» עובר דרך הסטטוס" inputProps={{ ...p.inputProps, 'data-testid': 'svc-release-via' }}
-                    helperText="תהליך העבודה ב-Priority לא מאפשר «הקפאה» ← «החזרה לשיבוץ», אבל מאפשר דרך «תחילת טיפול». ב«שחרור» הפורטל כותב קודם את הסטטוס הזה. ריק = ישר ל«החזרה לשיבוץ»." />} />
+            {([
+                ['write_call_type', 'לפי המצב בפורטל', s.states],
+                ['wait_call_type', '«ממתינה» לפי סיבת ההמתנה (ריק = הערך של «ממתינה» למעלה)', s.wait_reasons],
+                ['close_call_type', '«נסגרה» לפי איך הקריאה נסגרה (ריק = הערך של «נסגרה» למעלה)', s.close_codes],
+            ] as const).map(([key, title, labels]) => (
+                <Box key={key} data-testid={`svc-${key}`} sx={{ mb: 2 }}>
+                    <Typography variant="body2" fontWeight={600} sx={{ mb: 1 }}>{title}</Typography>
+                    <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                        {Object.entries(rules[key]).map(([k, code]) => (
+                            <Autocomplete key={k} freeSolo size="small" options={s.call_types} value={code} disabled={!canWrite}
+                                onInputChange={(_, v) => setRules({ ...rules, [key]: { ...rules[key], [k]: v } })}
+                                renderInput={p => <TextField {...p} label={labels[k] || k} />} />
+                        ))}
+                    </Box>
+                </Box>
+            ))}
             {canWrite && <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
         </Panel>
     );

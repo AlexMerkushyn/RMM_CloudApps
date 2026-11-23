@@ -4,12 +4,14 @@ sync tick) under the lock of the sync — never in the API process. Only while �
 is on: otherwise the rows wait and the card says «ממתין — הכתיבה ל-Priority כבויה».
 
 For each waiting row, in order:
-1. one GET of the ticket's current status — not the one the person saw (`expect_status`) → «conflict», nothing is sent
-   (Priority wins; the next sync brings its status);
-2. one PATCH of DOCUMENTS_Q(DOCNO,TYPE) with CALLSTATUSCODE / TECHNICIANLOGIN;
+1. one GET of the ticket — another «סוג קריאה» than the one the person saw (`expect_call_type`), or a ticket already closed in
+   Priority → «conflict», nothing is sent (Priority wins; the next sync brings its values);
+2. one PATCH of DOCUMENTS_Q(DOCNO,TYPE) with CALLTYPECODE / TECHNICIANLOGIN — never CALLSTATUSCODE: Priority's own rules move the
+   status by the call type (owner 2026-11-23); the status of its answer is kept, the portal's state stays the person's;
 3. 4xx (a business refusal — e.g. the workflow refuses «נסגרה») → «failed» with Priority's own Hebrew text, no retries;
    5xx / network → retried with a growing pause, «failed» after MAX_ATTEMPTS.
-Every call is counted (ops svc_status_get / svc_status).
+Every call is counted (ops svc_status_get / svc_status). The rows of the old kind (CALLSTATUSCODE / «status_next», before
+2026-11-23) are cancelled with `LEGACY`, never sent.
 """
 from __future__ import annotations
 
@@ -62,6 +64,7 @@ async def _append(db: AsyncSession, client: Any, counter: Callable[[str], None],
     _event(db, row, "priority_written", {"append": True}, now)
 
 
+LEGACY = "בוטל: הפורטל כותב עכשיו את «סוג קריאה» ולא את הסטטוס — מעבירים את הקריאה שוב בפורטל"
 WAITS_FOR_EARLIER = "ממתין: עדכון קודם של הקריאה לא עבר ב-Priority — «שוב» או «ביטול» עליו, ואז זה יישלח"
 
 
@@ -79,7 +82,7 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
     srow = await get_or_create(db)
     status_map = cfg.normalize_status_map(srow.status_map)
     rules = cfg.normalize_rules(srow.rules)
-    from app.services.service_calls.actions import _after
+    from app.services.service_calls.actions import SEND_FIELDS
     stuck: set[int] = set()            # a ticket whose earlier write did not go: its later ones wait (order inside a ticket)
     for row in rows:
         if row.ticket_id in stuck:
@@ -93,55 +96,57 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
                 await _append(db, client, counter, row, t, now)
                 counts["sent"] += 1
                 continue
-            if row.action == "status_next":
-                # the second step of a pair: only right after the previous write of the ticket was sent
-                prev = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == row.ticket_id, SvcOutbox.id < row.id,
-                                                                 SvcOutbox.action.in_(("status", "status_next"))).order_by(SvcOutbox.id.desc()).limit(1))).scalars().first()
-                if prev is not None and prev.state == "cancelled":
-                    row.state, row.error = "cancelled", "בוטל: העדכון הקודם (הטכנאי) בוטל"
-                    continue
-                if prev is not None and prev.state != "sent":
-                    if prev.state in ("failed", "conflict"):
-                        row.error = WAITS_FOR_EARLIER
-                    stuck.add(row.ticket_id)
-                    continue
-            # built on an earlier write of this ticket that did not go (it expects the status that one failed to set): it waits,
+            payload = row.payload or {}
+            if row.action != "status" or row.expect_call_type is None or "CALLSTATUSCODE" in payload:
+                # a write of the old kind (the status / a «status_next» pair, before 2026-11-23 — every new write expects a call
+                # type, "" included): the portal no longer writes the status
+                row.state, row.error = "cancelled", LEGACY
+                continue
+            # built on an earlier write of this ticket that did not go (it expects the call type that one failed to set): it waits,
             # without a paid call, until the person presses «שוב» or «ביטול» there (SC26000068, 2026-11-22: it went and got a false
-            # «מישהו שינה אותו»). A write made after the failure expects Priority's real status and goes as usual.
-            if row.expect_status is not None and row.expect_status != t.prio_status:
+            # «מישהו שינה אותו»). A write made after the failure expects Priority's real call type and goes as usual.
+            have = t.call_type or ""
+            if row.expect_call_type != have:
                 earlier = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == row.ticket_id, SvcOutbox.id < row.id,
-                                                                    SvcOutbox.action.in_(("status", "status_next")), SvcOutbox.state.in_(("failed", "conflict"))))).scalars().all()
-                if any(_after(o.payload or {}, None, rules) == row.expect_status for o in earlier):
+                                                                    SvcOutbox.action == "status", SvcOutbox.state.in_(("failed", "conflict"))))).scalars().all()
+                if any((o.payload or {}).get("CALLTYPECODE") == row.expect_call_type for o in earlier):
                     row.error = WAITS_FOR_EARLIER
                     stuck.add(row.ticket_id)
                     continue
-            cur: dict = {}
-            if row.expect_status is not None:           # the second step of a pair has no expectation — no GET (paid)
-                counter("svc_status_get")
-                cur = client._request("GET", _key(t.docno), params={"$select": "DOCNO,TYPE,CALLSTATUSCODE,TECHNICIANLOGIN,STATUSDATE"})
-            if row.expect_status is not None and cur.get("CALLSTATUSCODE") != row.expect_status:
-                row.state = "conflict"
-                row.error = (f"הסטטוס ב-Priority הוא «{cur.get('CALLSTATUSCODE')}» ולא «{row.expect_status}» כפי שהפורטל ציפה — "
-                             "השתנה ב-Priority בינתיים, או שעדכון קודם בוטל")
-                _event(db, row, "priority_conflict", {"priority": cur.get("CALLSTATUSCODE"), "expected": row.expect_status}, now)
+            counter("svc_status_get")
+            cur = client._request("GET", _key(t.docno), params={"$select": "DOCNO,TYPE,CALLTYPECODE,CALLSTATUSCODE,ACTIVEFLAG,TECHNICIANLOGIN,STATUSDATE"}) or {}
+            why = None
+            if cur.get("ACTIVEFLAG") != "Y" or cfg.state_for(cur.get("CALLSTATUSCODE"), status_map, True) in ("closed", "final", "cancelled"):
+                why = f"הקריאה כבר סגורה ב-Priority (סטטוס «{cur.get('CALLSTATUSCODE') or '—'}»)"
+            elif (cur.get("CALLTYPECODE") or "") != row.expect_call_type:
+                why = (f"«סוג קריאה» ב-Priority הוא «{cur.get('CALLTYPECODE') or 'ריק'}» ולא «{row.expect_call_type or 'ריק'}» כפי שהפורטל ציפה — "
+                       "השתנה ב-Priority בינתיים, או שעדכון קודם בוטל")
+            if why:
+                t.call_type = cur.get("CALLTYPECODE") or None      # «שוב» then expects what Priority has (the sync brings the rest)
+                row.state, row.error = "conflict", why
+                _event(db, row, "priority_conflict", {"priority": cur.get("CALLTYPECODE"), "status": cur.get("CALLSTATUSCODE"),
+                                                      "expected": row.expect_call_type}, now)
                 counts["conflict"] += 1
                 stuck.add(row.ticket_id)
                 continue
+            body = {k: payload[k] for k in SEND_FIELDS if payload.get(k)}
             counter("svc_status")
-            res = client._request("PATCH", _key(t.docno), body=dict(row.payload or {}), retries=1) or {}   # one attempt; the outbox retries after a fresh GET
+            res = client._request("PATCH", _key(t.docno), body=body, retries=1) or {}   # one attempt; the outbox retries after a fresh GET
             row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
-            t.prio_status = res.get("CALLSTATUSCODE", (row.payload or {}).get("CALLSTATUSCODE", t.prio_status))
-            t.prio_technician = res.get("TECHNICIANLOGIN", (row.payload or {}).get("TECHNICIANLOGIN", t.prio_technician))
+            t.call_type = res.get("CALLTYPECODE", body.get("CALLTYPECODE", t.call_type))
+            t.prio_technician = res.get("TECHNICIANLOGIN", body.get("TECHNICIANLOGIN", t.prio_technician))
+            # the status Priority's rules set, from its answer (without one the next read brings it and the state follows it)
+            t.prio_status = res.get("CALLSTATUSCODE") or t.prio_status
             t.prio_status_at = _when(res.get("STATUSDATE")) or t.prio_status_at
             t.prio_hash = None          # the next read compares afresh (without an event: the change is ours)
-            sent_status = (row.payload or {}).get("CALLSTATUSCODE")
-            if sent_status:
-                # Priority now has what the person chose: the portal's state follows it (after a conflict + «שוב» it was reset)
-                st = cfg.state_for(sent_status, status_map, True)
-                if st != t.state:
+            sent = body.get("CALLTYPECODE")
+            if sent and cfg.call_type_for(rules, t.state, t.wait_reason, t.close_code) != sent:
+                # after a conflict + «שוב» the sync had brought Priority's state: the portal follows what the person chose again
+                st = cfg.state_of_call_type(sent, rules)
+                if st and st != t.state:
                     t.state, t.state_since = st, now
                     t.version = (t.version or 1) + 1
-            _event(db, row, "priority_written", {k: v for k, v in (row.payload or {}).items()}, now)
+            _event(db, row, "priority_written", {**body, **({"status": t.prio_status} if t.prio_status else {})}, now)
             counts["sent"] += 1
         except PriorityError as e:
             row.attempts += 1

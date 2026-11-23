@@ -41,13 +41,13 @@ const eventNote = (data: Record<string, unknown>) => [
     ...['reason', 'code', 'error', 'note', 'name'].map(k => (typeof data[k] === 'string' ? (data[k] as string) : '')),
 ].filter(Boolean).join(' · ');
 
-/** number, VIP, state, Priority status (and SLA on the page) */
+/** number, VIP, state, Priority status and «סוג קריאה» (and SLA on the page) */
 export const TicketBadges: React.FC<{ t: SvcTicketCard; sla?: boolean; prefix?: string }> = ({ t, sla, prefix }) => (
     <>
         <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}>{prefix}<bdi dir="ltr">{t.docno}</bdi></Typography>
         {t.vip && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, px: 0.75, height: 22, borderRadius: '6px', bgcolor: '#FFF4D6', color: '#8A5A00', fontSize: 12, fontWeight: 600 }}><StarIcon sx={{ fontSize: 14 }} />VIP</Box>}
         <StateChip state={t.state} label={t.state_label} />
-        <Typography sx={{ fontSize: 12, color: SVC.hint }}>Priority: {t.prio_status || '—'}</Typography>
+        <Typography sx={{ fontSize: 12, color: SVC.hint }}>Priority: {t.prio_status || '—'}{t.call_type ? ` · סוג קריאה: ${t.call_type}` : ''}</Typography>
         {sla && <SlaChip sla={t.sla} />}
     </>
 );

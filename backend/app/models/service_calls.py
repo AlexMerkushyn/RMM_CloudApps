@@ -310,14 +310,15 @@ class SvcTask(Base):
 
 
 class SvcOutbox(Base):
-    """One write to Priority (status + technician in one PATCH, later text / file), sent by Celery `service_calls_push`."""
+    """One write to Priority («סוג קריאה» + technician in one PATCH, or a reply APPEND), sent by Celery `service_calls_push`."""
     __tablename__ = "svc_outbox"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
-    action = Column(String(16), nullable=False)              # status (CALLSTATUSCODE and / or TECHNICIANLOGIN)
+    action = Column(String(16), nullable=False)              # status (CALLTYPECODE and / or TECHNICIANLOGIN) / append
     payload = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    expect_status = Column(String(32), nullable=True)        # the Priority status the person saw — otherwise «conflict»
+    expect_status = Column(String(32), nullable=True)        # writes before 2026-11-23 only (they wrote the status; push cancels them)
+    expect_call_type = Column(String(32), nullable=True)     # the «סוג קריאה» the person saw ("" = none) — otherwise «conflict»
     idem_key = Column(String(64), nullable=False, unique=True)
     state = Column(String(12), nullable=False, default="pending", server_default="pending", index=True)   # pending / sent / failed / conflict / cancelled
     attempts = Column(Integer, nullable=False, default=0, server_default="0")

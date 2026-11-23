@@ -51,20 +51,22 @@ DEFAULT_STATUS_MAP = {
 # production marks VIP by the call type (CALLTYPECODE «VIP»), and the bots open every ticket with the technician «מעבדה» —
 # on production that login means «nobody assigned yet», not the workshop (PRIORITY_FIELDS.md §5)
 DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], "unassigned_logins": ["מעבדה", "ODATA"]}
-# what the portal writes to Priority when a person moves a ticket (state → CALLSTATUSCODE; "" = do not change the status);
-# «unassigned» = «שחרור» (the ticket goes back to the pool; the technician goes back to the first «nobody yet» login).
-# Codes that exist in both companies; production also has «ממתין ללקוח» — the owner may choose it for «waiting».
-# Priority's own rule (owner 2026-11-22): assigning a technician moves the ticket to this status by itself, and its workflow
-# refuses that jump from «שיבוץ לטכנאי». The portal therefore writes the technician only at «תחילת טיפול» and, for another status,
-# as two writes (the technician, then the status) — actions._plan. Empty = Priority has no such rule (one write with both).
-DEFAULT_TECH_SETS_STATUS = "תחילת טיפול"
-# «שחרור» goes through this status first when Priority is elsewhere (live test 2026-11-22: «הקפאה» → «החזרה לשיבוץ» is refused,
-# «הקפאה» → «תחילת טיפול» → «החזרה לשיבוץ» goes). Empty = straight to the «unassigned» status.
-DEFAULT_RELEASE_VIA = "תחילת טיפול"
-DEFAULT_WRITE_STATUS = {"unassigned": "החזרה לשיבוץ", "assigned": "לביצוע", "in_progress": "תחילת טיפול", "waiting": "הקפאה", "closed": "נסגרה",
-                        "onsite": "", "quote": "", "lab": ""}
+# What the portal writes to Priority when a person moves a ticket (owner 2026-11-23): the field «סוג קריאה» (CALLTYPECODE), never
+# the status — Priority's own rules move CALLSTATUSCODE by the call type (and keep its workflow). The portal reads the status as
+# before (the status map). "" = do not change the call type. Values: CALLTYPES of both companies — test: לשיבוץ, בטיפול, סגורה,
+# מבוטלת, מבוטלת לקוח, VIP, דחוף, תקלה משביתה; production also has «ממתין ללקוח» and «אין מענה» (owner 2026-11-23).
+# «הגעה ללקוח», «הצעת מחיר» and «מעבדה» are the portal's own (owner: nothing changes in Priority when a device enters the lab).
+DEFAULT_WRITE_CALL_TYPE = {"unassigned": "לשיבוץ", "assigned": "בטיפול", "in_progress": "בטיפול", "waiting": "", "closed": "סגורה",
+                           "onsite": "", "quote": "", "lab": ""}
+# «ממתינה» by its reason (empty = the «waiting» value above, and when that is empty too — no change)
+DEFAULT_WAIT_CALL_TYPE = {"customer": "ממתין ללקוח", "no_answer": "אין מענה", "part": "", "agreed_date": "", "other": ""}
+# «נסגרה» by how it was closed (empty = the «closed» value above)
+DEFAULT_CLOSE_CALL_TYPE = {"solved": "", "workaround": "", "not_reproduced": "", "quote_declined": "",
+                           "cancelled_by_customer": "מבוטלת לקוח", "duplicate": "מבוטלת", "other": ""}
+# the values offered in the settings (Priority's CALLTYPES; the portal also offers every call type seen in the tickets)
+KNOWN_CALL_TYPES = ["לשיבוץ", "בטיפול", "ממתין ללקוח", "אין מענה", "סגורה", "מבוטלת", "מבוטלת לקוח", "VIP", "דחוף", "תקלה משביתה"]
 WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיעה", "lab": "מעבדה", "phone": "טלפון", "other": "אחר"}
-WAIT_REASONS = {"customer": "ממתין ללקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
+WAIT_REASONS = {"customer": "ממתין ללקוח", "no_answer": "אין מענה מהלקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
 CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_reproduced": "לא משתחזר", "quote_declined": "הצעה נדחתה",
                "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "כפילות", "other": "אחר"}
 # the portal's own moves of a ticket (stage 1B): from → allowed targets; «take» is separate. «onsite» / «quote» / «lab» are
@@ -163,13 +165,34 @@ def _codes(v, n=20) -> list:
 def normalize_rules(raw: Optional[dict]) -> dict:
     raw = raw or {}
     out = {k: (_codes(raw[k]) if k in raw else list(v)) for k, v in DEFAULT_RULES.items()}
-    ws = raw.get("write_status") if isinstance(raw.get("write_status"), dict) else {}
-    out["write_status"] = {st: (str(ws[st]).strip()[:32] if st in ws and ws[st] is not None else code) for st, code in DEFAULT_WRITE_STATUS.items()}
-    tss = raw.get("technician_sets_status", DEFAULT_TECH_SETS_STATUS)
-    out["technician_sets_status"] = str(tss).strip()[:32] if tss is not None else ""
-    via = raw.get("release_via", DEFAULT_RELEASE_VIA)
-    out["release_via"] = str(via).strip()[:32] if via is not None else ""
+    for key, default in (("write_call_type", DEFAULT_WRITE_CALL_TYPE), ("wait_call_type", DEFAULT_WAIT_CALL_TYPE),
+                         ("close_call_type", DEFAULT_CLOSE_CALL_TYPE)):
+        got = raw.get(key) if isinstance(raw.get(key), dict) else {}
+        out[key] = {k: (str(got[k]).strip()[:32] if k in got and got[k] is not None else v) for k, v in default.items()}
     return out
+
+
+def call_type_for(rules: dict, state: str, wait_reason: Optional[str] = None, close_code: Optional[str] = None) -> str:
+    """The «סוג קריאה» the portal writes for a working state ("" = leave Priority's as it is)."""
+    if state == "waiting" and rules["wait_call_type"].get(wait_reason or ""):
+        return rules["wait_call_type"][wait_reason]
+    if state == "closed" and rules["close_call_type"].get(close_code or ""):
+        return rules["close_call_type"][close_code]
+    return rules["write_call_type"].get(state) or ""
+
+
+def state_of_call_type(call_type: str, rules: dict) -> Optional[str]:
+    """The working state a call type the portal wrote stands for (a retried write after a conflict brings the portal back to it)."""
+    if not call_type:
+        return None
+    if call_type in rules["wait_call_type"].values():
+        return "waiting"
+    if call_type in rules["close_call_type"].values():
+        return "closed"
+    for st in ("unassigned", "in_progress", "assigned", "waiting", "closed", "onsite", "quote", "lab"):
+        if rules["write_call_type"].get(st) == call_type:
+            return st
+    return None
 
 
 def is_vip(status: Optional[str], call_type: Optional[str], rules: dict) -> bool:
@@ -439,7 +462,7 @@ def validate_update(body: dict) -> dict:
     if "rules" in body:
         if not isinstance(body["rules"], dict):
             raise SettingsError("כללים לא תקינים")
-        keys = set(DEFAULT_RULES) | {"write_status", "technician_sets_status", "release_via"}
+        keys = set(DEFAULT_RULES) | {"write_call_type", "wait_call_type", "close_call_type"}
         out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in keys}})
     if "auto_rules" in body:
         if not isinstance(body["auto_rules"], dict):
@@ -466,7 +489,7 @@ def public(row: Any) -> dict:
         "auto_sync": bool(row.auto_sync),
         "writes_enabled": bool(row.writes_enabled), "duty_self": bool(row.duty_self), "unassigned_alert_min": row.unassigned_alert_min,
         "onsite_alert_min": row.onsite_alert_min, "transfer_accept_min": row.transfer_accept_min,
-        "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES, "work_kinds": WORK_KINDS,
+        "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES, "work_kinds": WORK_KINDS, "call_types": KNOWN_CALL_TYPES,
         "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None,
         "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes, "body_minutes": row.body_minutes,
         "daily_call_limit": row.daily_call_limit,

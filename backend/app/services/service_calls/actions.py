@@ -1,6 +1,7 @@
 """
 A person's work on a ticket (stage 1B, docs/service_calls/CONCEPT.md §8–§9): «קח אליי» and the moves between the working
-states. Everything happens in the portal at once; what Priority must know (status + TECHNICIANLOGIN, one PATCH) goes to
+states. Everything happens in the portal at once; what Priority must know («סוג קריאה» CALLTYPECODE + TECHNICIANLOGIN, one PATCH —
+never the status: Priority's rules move it by the call type, owner 2026-11-23) goes to
 svc_outbox and is sent by Celery (services/service_calls/outbox.py) — never from the request itself.
 
 * No overwrite (§2.4): every change carries the version the person saw; a stale one is 409 with who changed it.
@@ -96,62 +97,43 @@ async def _bump(db: AsyncSession, t: SvcTicket, version: int, **values) -> None:
         raise ActionError(409, "הקריאה עודכנה בינתיים" + (f" — היא אצל {who.username}" if who else "") + ". רעננו ונסו שוב")
 
 
-def _after(payload: dict, status: Optional[str], rules: Optional[dict]) -> Optional[str]:
-    """Priority's status after one write: its status, or — a technician without a status — the status Priority's own rule sets."""
-    if payload.get("CALLSTATUSCODE"):
-        return payload["CALLSTATUSCODE"]
-    if payload.get("TECHNICIANLOGIN") and rules and rules.get("technician_sets_status") \
-            and payload["TECHNICIANLOGIN"] not in rules.get("unassigned_logins", []):     # «מעבדה» does not fire it (live, 2026-11-22)
-        return rules["technician_sets_status"]
-    return status
+SEND_FIELDS = ("CALLTYPECODE", "TECHNICIANLOGIN")      # what a write of a ticket may carry (never CALLSTATUSCODE — owner 2026-11-23)
 
 
-async def _expected(db: AsyncSession, t: SvcTicket, rules: Optional[dict] = None) -> tuple[Optional[str], Optional[str]]:
-    """(status, technician) Priority will have when the writes still waiting are sent — the next write compares to these."""
-    status, tech = t.prio_status, t.prio_technician
-    for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id, SvcOutbox.state == "pending")
-                               .order_by(SvcOutbox.id))).scalars().all():
-        status = _after(o.payload or {}, status, rules)
-        tech = (o.payload or {}).get("TECHNICIANLOGIN", tech)
-    return status, tech
+async def _expected(db: AsyncSession, t: SvcTicket) -> tuple[str, Optional[str]]:
+    """(call type, technician) Priority will have when the writes still waiting are sent — the next write compares to these.
+    "" = no call type. A write of the old kind (CALLSTATUSCODE, before 2026-11-23) does not count: `outbox.push` cancels it."""
+    call_type, tech = t.call_type or "", t.prio_technician
+    for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id, SvcOutbox.state == "pending",
+                                                       SvcOutbox.action == "status").order_by(SvcOutbox.id))).scalars().all():
+        p = o.payload or {}
+        if o.expect_call_type is None or "CALLSTATUSCODE" in p:
+            continue
+        call_type = p.get("CALLTYPECODE", call_type)
+        tech = p.get("TECHNICIANLOGIN", tech)
+    return call_type, tech
 
 
-def _plan(status: Optional[str], technician: Optional[str], exp_status: Optional[str], exp_tech: Optional[str], rules: dict) -> list[dict]:
-    """The writes for a change (owner 2026-11-22, Priority's rule «a technician → תחילת טיפול» — `technician_sets_status`):
-    * no rule, or no technician change: one write with what changed;
-    * the end status IS the rule's status: one write with both (Priority allows it — SC26000016);
-    * a real technician and an end status before the work starts («לביצוע», «החזרה לשיבוץ»…): the technician waits for «תחילת טיפול»;
-    * any other end status: the technician first (Priority moves to the rule's status), then the status."""
+def _plan(call_type: Optional[str], technician: Optional[str], exp_type: str, exp_tech: Optional[str]) -> dict:
+    """The one write of a change: the call type and / or the technician that differ from what Priority will have. Priority's own
+    rules move the status by the call type (and «a technician → תחילת טיפול») — the portal never writes the status."""
     payload: dict = {}
-    if status and status != exp_status:
-        payload["CALLSTATUSCODE"] = status
-    tech_change = bool(technician) and technician != exp_tech
-    if tech_change:
+    if call_type and call_type != exp_type:
+        payload["CALLTYPECODE"] = call_type
+    if technician and technician != exp_tech:
         payload["TECHNICIANLOGIN"] = technician
-    rule = rules.get("technician_sets_status") or ""
-    if not payload or not rule or not tech_change:
-        return [payload] if payload else []
-    end = status or exp_status
-    if end == rule:
-        return [payload]
-    before_start = {rules["write_status"].get("assigned"), rules["write_status"].get("unassigned")} - {"", None}
-    if end in before_start and technician not in rules.get("unassigned_logins", []):
-        return [{"CALLSTATUSCODE": status}] if status and status != exp_status else []
-    return [{"TECHNICIANLOGIN": technician}, {"CALLSTATUSCODE": end}] if end else [{"TECHNICIANLOGIN": technician}]
+    return payload
 
 
-async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, status: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
-    from app.services.service_calls.sync import get_or_create
-    rules = cfg.normalize_rules((await get_or_create(db)).rules)
-    exp_status, exp_tech = await _expected(db, t, rules)
-    row = None
-    for i, payload in enumerate(_plan(status, technician, exp_status, exp_tech, rules)):
-        # the second step of a pair («status_next») has no expectation of its own: what Priority does after the technician is its rule's
-        # business (the live test: a real technician → «תחילת טיפול», «מעבדה» → no change); it goes right after the first one was sent
-        row = SvcOutbox(ticket_id=t.id, action="status" if i == 0 else "status_next", payload=payload, expect_status=exp_status if i == 0 else None,
-                        idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
-        db.add(row)
-        exp_status = _after(payload, exp_status, rules)
+async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, call_type: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
+    """Queue the write for `outbox.push`; it expects the call type Priority has now (or will have after the writes before it)."""
+    exp_type, exp_tech = await _expected(db, t)
+    payload = _plan(call_type, technician, exp_type, exp_tech)
+    if not payload:
+        return None
+    row = SvcOutbox(ticket_id=t.id, action="status", payload=payload, expect_status=None, expect_call_type=exp_type,
+                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
+    db.add(row)
     return row
 
 
@@ -171,8 +153,8 @@ async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: 
                 state_since=datetime.now(timezone.utc) if new_state != before else t.state_since)
     await db.refresh(t)
     login = await login_of(db, user.id)
-    status = rules["write_status"].get("assigned") if before == "unassigned" else None
-    out = await _enqueue(db, t, user, status, login)
+    call_type = cfg.call_type_for(rules, new_state) if new_state != before else None
+    out = await _enqueue(db, t, user, call_type, login)
     _event(db, t, user, "taken", {"user": user.username, "before": cfg.STATES.get(before), "after": cfg.STATES.get(new_state),
                                   **({} if login else {"note": "למשתמש אין שם ב-Priority — הטכנאי ב-Priority לא ישתנה"})})
     await db.commit()
@@ -244,11 +226,11 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     else:
         owner = (await db.get(User, t.owner_id)) if t.owner_id and t.owner_id != user.id else user
         await timer.stop_on_ticket(db, t, owner or user)
-    # the manager closing someone else's ticket keeps its technician in Priority (only the status changes); so does a mass change —
-    # and a ticket nobody has keeps Priority's technician as it is (status only)
+    # the manager closing someone else's ticket keeps its technician in Priority (only the call type changes); so does a mass change —
+    # and a ticket nobody has keeps Priority's technician as it is (the call type only)
     tech_uid = t.owner_id if (override or bulk) and t.owner_id else (None if bulk else user.id)
     tech_login = await login_of(db, tech_uid) if tech_uid else None
-    out = await _enqueue(db, t, user, rules["write_status"].get(state) or None, tech_login)
+    out = await _enqueue(db, t, user, cfg.call_type_for(rules, state, wait_reason, close_code), tech_login)
     data = {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)}
     if wait_reason:
         data.update(reason=cfg.WAIT_REASONS[wait_reason], until=follow_up_at.isoformat())
@@ -327,8 +309,8 @@ async def note(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMess
 
 
 async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict, reason: str = "") -> Optional[SvcOutbox]:
-    """«שחרור»: the ticket goes back to the pool — no owner, «ממתינה להקצאה»; in Priority the status of «unassigned» and the
-    first «nobody yet» login (the bots' «מעבדה»)."""
+    """«שחרור»: the ticket goes back to the pool — no owner, «ממתינה להקצאה»; in Priority the call type of «unassigned»
+    («לשיבוץ») and the first «nobody yet» login (the bots' «מעבדה») in one write."""
     if t.owner_id != user.id:
         raise ActionError(409, "רק מי שהקריאה אצלו משחרר אותה")
     if t.state in CLOSED:
@@ -342,17 +324,7 @@ async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rule
     from app.services.service_calls import timer
     await timer.stop_on_ticket(db, t, user)
     nobody = (rules.get("unassigned_logins") or [None])[0]
-    from app.services.service_calls.sync import get_or_create
-    status_map = cfg.normalize_status_map((await get_or_create(db)).status_map)
-    exp_status, _ = await _expected(db, t, rules)
-    # Priority already «waiting for assignment» (e.g. the bots' «שיבוץ לטכנאי»): the status stays — its workflow refuses
-    # «שיבוץ לטכנאי» → «החזרה לשיבוץ» (live test SC26000068, 2026-11-22)
-    status = None if exp_status and cfg.state_for(exp_status, status_map, True) == "unassigned" else (rules["write_status"].get("unassigned") or None)
-    via = rules.get("release_via") or ""
-    if status and via and exp_status != via:
-        # through «תחילת טיפול» first: Priority's workflow refuses «הקפאה» → «החזרה לשיבוץ» (live test 2026-11-22)
-        await _enqueue(db, t, user, via, None)
-    out = await _enqueue(db, t, user, status, nobody)
+    out = await _enqueue(db, t, user, cfg.call_type_for(rules, "unassigned"), nobody)
     _event(db, t, user, "released", {"before": cfg.STATES.get(before), **({"reason": reason.strip()[:300]} if reason.strip() else {})})
     await db.commit()
     return out

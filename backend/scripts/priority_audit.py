@@ -113,7 +113,7 @@ def _priority(creds: tuple, budget: Budget) -> dict:
     base, user, pw = creds
     client = PriorityAPIClient(base, user, pw, is_mock=False)
     client.on_call = counter("check")
-    out: dict = {"fields": [], "statuses": None, "budget_used": 0}
+    out: dict = {"fields": [], "statuses": None, "call_types": None, "budget_used": 0}
 
     def get(path, params):
         if not budget.take():
@@ -146,6 +146,13 @@ def _priority(creds: tuple, budget: Budget) -> dict:
                 raise
             except Exception as e:
                 out["fields"].append(("CUSTPERSONNEL_SUBFORM — employees sync", "error", _err(e)))
+        try:     # «סוג קריאה»: what the portal writes when a person moves a ticket (owner 2026-11-23)
+            ct = get("CALLTYPES", {"$select": "CODE,INACTIVEFLAG"}) or {}
+            out["call_types"] = [r.get("CODE") for r in ct.get("value", []) if r.get("CODE") and r.get("INACTIVEFLAG") != "Y"]
+        except RuntimeError:
+            raise
+        except Exception as e:
+            out["fields"].append(("CALLTYPES — «סוג קריאה»", "error", _err(e)))
         since = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%dT00:00:00Z")
         counts: Counter = Counter()
         complete = False
@@ -199,14 +206,17 @@ def _md(p: dict, usage: list, prio: dict | None) -> str:
         a(f"\nТикетов без статуса в копии: {p['statuses_all'][None]}.")
     a(f"\nСохранённые владельцем изменения карты: `{json.dumps(s['saved_status_map'], ensure_ascii=False)}`\n")
 
-    a("## 3. Что портал пишет в Priority — существуют ли эти статусы\n")
-    a("| Настройка | Значение | Видели в Priority / копии |")
+    a("## 3. Что портал пишет в Priority — «סוג קריאה» (CALLTYPECODE), статус не пишется\n")
+    types = (prio or {}).get("call_types")
+    a(f"Активные «סוג קריאה» в Priority: {', '.join(types) if types else ('не читали' if types is None else 'нет')}\n")
+    a("| Настройка | Значение | Есть в Priority |")
     a("|---|---|---|")
-    for state, code in rules["write_status"].items():
-        a(f"| write_status[{state}] ({cfg.STATES.get(state, state)}) | {code or '(не меняется)'} | {'—' if not code else ('да' if code in seen else '⚠ нет')} |")
-    for key in ("technician_sets_status", "release_via"):
-        v = rules.get(key)
-        a(f"| {key} | {v or '(пусто)'} | {'—' if not v else ('да' if v in seen else '⚠ нет')} |")
+
+    def has(v):
+        return "—" if not v else ("не читали" if types is None else ("да" if v in types else "⚠ нет"))
+    for key, labels in (("write_call_type", cfg.STATES), ("wait_call_type", cfg.WAIT_REASONS), ("close_call_type", cfg.CLOSE_CODES)):
+        for k, v in rules[key].items():
+            a(f"| {key}[{k}] ({labels.get(k, k)}) | {v or '(не меняется)'} | {has(v)} |")
     for v in rules.get("vip_statuses", []):
         a(f"| vip_statuses | {v} | {'да' if v in seen else '⚠ нет'} |")
     a(f"| vip_call_types | {', '.join(rules.get('vip_call_types', [])) or '—'} | (типы, не статусы) |")
