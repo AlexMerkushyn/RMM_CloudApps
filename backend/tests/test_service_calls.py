@@ -645,6 +645,18 @@ def test_body_parsing():
     assert es[2].text == "טקסט ישן בלי כותרת"
     assert bd.new_part("", "abc") == "abc" and bd.new_part("abc", "abc") == "" and bd.new_part("abc", "new\nabc") == "new" and bd.new_part("abc", "abx") is None
     assert bd.plain("<p>a &amp; b&nbsp;c</p><script>alert(1)</script>") == "a & b c"
+    # a technician's entry (owner 2026-11-23): the portal's own and one typed in Priority read the same — the author from the signature
+    when = datetime(2026, 11, 23, 16, 20, tzinfo=TZ)
+    mine = bd.tech_entry("אלכס מרקושין", when, "קריאה טופלה\nבברכה,\nשורה שלי")
+    es = bd.split(bd.plain(mine + ENTRY.format(name="רון קימלמן", when="17/11/2026 16:03:01", text="סגור") + "<p>תיאור ישן</p>"))
+    assert [e.kind for e in es] == ["tech", "ours", "unknown"]
+    assert es[0].author == "אלכס מרקושין" and es[0].header == "תאריך 16:20 23/11/26 · אלכס מרקושין" and es[0].at == when
+    assert es[0].text == "קריאה טופלה\nבברכה,\nשורה שלי"          # only the last «בברכה,» is the signature
+    typed = WEB.format(name="תאריך", hm="09:10", dmy="24/11/26", text="בוצע<br>בברכה,<br>דנה לוי") + "<p>בלי כותרת</p>"
+    es = bd.split(bd.plain(typed))
+    assert [(e.kind, e.author, e.text) for e in es] == [("tech", "דנה לוי", "בוצע"), ("unknown", None, "בלי כותרת")]
+    es = bd.split(bd.plain(WEB.format(name="תאריך", hm="09:10", dmy="24/11/26", text="בלי חתימה")))
+    assert (es[0].kind, es[0].author, es[0].header) == ("tech", None, "תאריך 09:10 24/11/26")
 
 
 def test_body_due_owned_tickets_not_every_run():
@@ -688,7 +700,11 @@ def test_body_reply_and_notes(env, monkeypatch):
     rep = card["messages"][0]
     assert rep["kind"] == "reply" and rep["source"] == "portal" and rep["send_state"] == "ממתין"
     app_row = [o for o in card["outbox"] if "TEXT" in o["payload"]][0]
-    assert "בודקים" in app_row["payload"]["TEXT"] and app_row["payload"]["header"].startswith("-" * 25)
+    # owner 2026-11-23: a technician's entry — blue, on the right, Priority's «תאריך HH:MM DD/MM/YY», «בברכה,» + the full name, a line
+    sent = app_row["payload"]["TEXT"]
+    assert "בודקים" in sent and "#0000ff" in sent and "text-align: right" in sent and "<hr>" in sent and "בברכה," in sent
+    assert app_row["payload"]["header"].startswith("תאריך ") and app_row["payload"]["header"].endswith(" · " + rep["author"]) and rep["author"] in sent
+    assert app_row["payload"]["find"].endswith("בברכה,\n" + rep["author"])
     # an internal note never goes anywhere
     card = c.post("/api/service-calls/tickets/SVT26000041/notes", headers=h["worker"], json={"text": "לבדוק ספק כוח"}).json()
     assert card["messages"][0]["kind"] == "internal" and all("לבדוק ספק כוח" not in str(o["payload"]) for o in card["outbox"])

@@ -353,11 +353,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('svc-incidents').waitFor({ timeout: 20000 });
         check('dashboard: «תקלות כלליות» (stage 4d; nothing is created here)', await page.getByTestId('svc-incidents').count() === 1);
         check('dashboard: «יומן כללים»', await page.getByTestId('svc-journal').count() === 1);
-        await page.getByTestId('svc-presence').click();
-        const menu = await page.getByTestId('svc-presence-menu').innerText();
-        check('presence menu: start the day or the availability / place / «סיום יום»', menu.includes('התחלת יום') || (menu.includes('איפה אני היום') && menu.includes('סיום יום')), menu.replace(/\n/g, ' ').slice(0, 120));
-        await page.keyboard.press('Escape');
-        await page.getByTestId('svc-presence-menu').waitFor({ state: 'hidden' });
+        // off the shift the chip is the «התחלת יום» button itself (owner 2026-11-23) — never pressed here; on the shift its menu is looked at
+        if (await page.getByTestId('svc-presence').getAttribute('data-on-shift') === '0') {
+            check('presence: off the shift the chip reads «התחלת יום» (one button, no menu)', (await page.getByTestId('svc-presence').innerText()).includes('התחלת יום'));
+        } else {
+            await page.getByTestId('svc-presence').click();
+            const menu = await page.getByTestId('svc-presence-menu').innerText();
+            check('presence menu: the availability / place / «סיום יום»', menu.includes('איפה אני היום') && menu.includes('סיום יום') && !menu.includes('התחלת יום'), menu.replace(/\n/g, ' ').slice(0, 120));
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-presence-menu').waitFor({ state: 'hidden' });
+        }
         const dutyNow = (await api('/service-calls/duty')).json;
         if (dutyNow && !dutyNow.days.some(x => x.day === dutyNow.today) && dutyNow.duty_self) {
             await page.getByTestId('svc-duty-me').click();

@@ -3,7 +3,7 @@
  * and a QR link to the ticket — the server leaves out contacts and internal notes. «הדפסה» prints only the receipt (window.print).
  */
 import React, { useState } from 'react';
-import { Box, Button, Dialog, DialogActions, DialogContent, GlobalStyles, Typography } from '@mui/material';
+import { Box, Button, Dialog, DialogActions, DialogContent, GlobalStyles, Typography, Tooltip } from '@mui/material';
 import { Print as PrintIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -26,7 +26,7 @@ export const ReceiptButton: React.FC<{ jobId: number }> = ({ jobId }) => {
     const dev = r?.device;
     return (
         <>
-            <Button size="small" startIcon={<PrintIcon />} onClick={open} data-testid="svc-lab-receipt">קבלה להדפסה</Button>
+            <Tooltip describeChild title="קבלה להדפסה — קבלה ללקוח על המכשיר שהתקבל, עם קוד QR לקריאה (לצוות); בלי פרטי קשר והערות פנימיות"><Button size="small" startIcon={<PrintIcon />} onClick={open} data-testid="svc-lab-receipt">קבלה להדפסה</Button></Tooltip>
             <Dialog open={!!r} onClose={() => setR(null)} maxWidth="sm" fullWidth>
                 <GlobalStyles styles={{ '@media print': { 'body *': { visibility: 'hidden' }, '.svc-receipt, .svc-receipt *': { visibility: 'visible' },
                     '.svc-receipt': { position: 'absolute', insetInlineStart: 0, top: 0, width: '100%' } } }} />
@@ -53,7 +53,7 @@ export const ReceiptButton: React.FC<{ jobId: number }> = ({ jobId }) => {
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setR(null)}>סגירה</Button>
-                    <Button variant="contained" startIcon={<PrintIcon />} onClick={() => window.print()}>הדפסה</Button>
+                    <Tooltip describeChild title="מדפיס רק את הקבלה (או שומר אותה כ-PDF)"><Button variant="contained" startIcon={<PrintIcon />} onClick={() => window.print()}>הדפסה</Button></Tooltip>
                 </DialogActions>
             </Dialog>
         </>

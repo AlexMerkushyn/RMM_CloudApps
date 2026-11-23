@@ -49,18 +49,22 @@ export const PresenceChip: React.FC<{ onPage?: boolean }> = ({ onPage = false })
         setAnchor(null);
         try { setMe(await api.svcPresenceMine(data)); window.dispatchEvent(new Event('svc-presence-changed')); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
-    const label = me.on_shift ? `${me.status_label}${me.place_label ? ` · ${me.place_label}` : ''}` : (me.status === 'done' ? 'סיים/ה יום' : 'התחלת יום');
+    // off the shift (not started, or ended) the chip IS the «התחלת יום» button — one choice needs no menu (owner 2026-11-23)
+    const label = me.on_shift ? `${me.status_label}${me.place_label ? ` · ${me.place_label}` : ''}` : 'התחלת יום';
+    const tip = me.on_shift ? `הנוכחות שלי: ${me.status_label} מ-${clock(me.since)} · היום התחיל ב-${clock(me.shift_started_at)} — לחיצה: שינוי זמינות / מקום, «סיום יום»`
+        : canWrite ? (me.status === 'done' ? 'סיימת את היום — לחיצה מתחילה יום עבודה חדש' : 'לחיצה מתחילה את יום העבודה: הצוות רואה שאת/ה בעבודה ואיפה')
+            : 'הנוכחות שלי בקריאות השירות: היום עוד לא התחיל';
     return (
         <>
-            <Tooltip title={me.on_shift ? `מ-${clock(me.since)} · היום התחיל ב-${clock(me.shift_started_at)}` : 'הנוכחות שלי בקריאות השירות'}>
-                <Chip clickable={canWrite} onClick={canWrite ? e => setAnchor(e.currentTarget) : undefined} data-testid={onPage ? 'svc-presence-page' : 'svc-presence'}
+            <Tooltip title={tip}>
+                <Chip clickable={canWrite} onClick={canWrite ? e => (me.on_shift ? setAnchor(e.currentTarget) : void change({ shift: 'start' })) : undefined}
+                    data-testid={onPage ? 'svc-presence-page' : 'svc-presence'} data-on-shift={me.on_shift ? '1' : '0'}
                     icon={<CircleIcon sx={{ fontSize: 12, color: `${DOT[me.status || ''] || '#bdbdbd'} !important` }} />} label={label}
                     variant={onPage ? 'outlined' : 'filled'} sx={onPage ? {} : { bgcolor: 'rgba(255,255,255,0.15)', color: 'inherit', mr: 1 }} />
             </Tooltip>
             <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)} data-testid="svc-presence-menu">
-                {!me.on_shift && <MenuItem onClick={() => change({ shift: 'start' })}>התחלת יום</MenuItem>}
                 {me.on_shift && STATUSES.map(([k, l]) => (
-                    <MenuItem key={k} selected={me.status === k} onClick={() => change({ status: k })}>
+                    <MenuItem key={k} selected={me.status === k} onClick={() => change({ status: k })} title="הזמינות שלי — הצוות רואה אותה ב«בעבודה עכשיו»">
                         <ListItemIcon>{me.status === k ? <CheckIcon fontSize="small" /> : <CircleIcon sx={{ fontSize: 12, color: DOT[k] }} />}</ListItemIcon>
                         {k === 'available' && me.status !== 'available' ? 'חזרתי למענה' : l}
                     </MenuItem>
@@ -68,12 +72,12 @@ export const PresenceChip: React.FC<{ onPage?: boolean }> = ({ onPage = false })
                 {me.on_shift && <Divider />}
                 {me.on_shift && <Typography variant="caption" color="text.secondary" sx={{ px: 2 }}>איפה אני היום</Typography>}
                 {me.on_shift && PLACES.map(([k, l]) => (
-                    <MenuItem key={k} selected={me.place === k} onClick={() => change({ place: k })}>
+                    <MenuItem key={k} selected={me.place === k} onClick={() => change({ place: k })} title="איפה אני עובד/ת היום — הצוות רואה את זה ב«בעבודה עכשיו»">
                         <ListItemIcon>{me.place === k && <CheckIcon fontSize="small" />}</ListItemIcon>{l}
                     </MenuItem>
                 ))}
                 {me.on_shift && <Divider />}
-                {me.on_shift && <MenuItem onClick={() => change({ shift: 'end' })}>סיום יום</MenuItem>}
+                {me.on_shift && <MenuItem onClick={() => change({ shift: 'end' })} title="מסיים את יום העבודה — ב«בעבודה עכשיו» תופיע/י תחת «סיימו היום»">סיום יום</MenuItem>}
             </Menu>
         </>
     );
@@ -142,7 +146,14 @@ export const PresencePanel: React.FC<{ rows: SvcPresence[]; isManager: boolean; 
             <Typography variant="h6" fontWeight={700} gutterBottom>נוכחות היום</Typography>
             {rows.length === 0 ? <Typography variant="body2" color="text.secondary">אף אחד עוד לא התחיל יום.</Typography> : (
                 <Table size="small">
-                    <TableHead><TableRow><TableCell>טכנאי</TableCell><TableCell>מצב</TableCell><TableCell>איפה</TableCell><TableCell>מאז</TableCell><TableCell>פורטל</TableCell>{isManager && <TableCell />}</TableRow></TableHead>
+                    <TableHead><TableRow>
+                        <TableCell title="מי התחיל היום יום עבודה">טכנאי</TableCell>
+                        <TableCell title="הזמינות שהטכנאי בחר ב«הנוכחות שלי»">מצב</TableCell>
+                        <TableCell title="איפה הטכנאי עובד היום">איפה</TableCell>
+                        <TableCell title="מאיזו שעה המצב הנוכחי">מאז</TableCell>
+                        <TableCell title="האם הפורטל של הטכנאי פתוח עכשיו — רק סימן טכני, לא נוכחות">פורטל</TableCell>
+                        {isManager && <TableCell />}
+                    </TableRow></TableHead>
                     <TableBody>
                         {rows.map(p => (
                             <TableRow key={p.user_id}>
@@ -150,13 +161,13 @@ export const PresencePanel: React.FC<{ rows: SvcPresence[]; isManager: boolean; 
                                 <TableCell>
                                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
                                         <CircleIcon sx={{ fontSize: 10, color: DOT[p.status || ''] || '#bdbdbd' }} />{p.status_label}
-                                        {p.onsite_long && <Chip size="small" color="warning" label="זמן רב אצל לקוח" />}
+                                        {p.onsite_long && <Tooltip describeChild title="הטכנאי «אצל לקוח» יותר מהזמן שנקבע בהגדרות"><Chip size="small" color="warning" label="זמן רב אצל לקוח" /></Tooltip>}
                                     </Box>
                                 </TableCell>
                                 <TableCell>{p.place_label || '—'}</TableCell>
                                 <TableCell>{clock(p.since)}</TableCell>
                                 <TableCell sx={{ fontSize: 12, color: p.connection === 'online' ? 'success.main' : 'text.secondary' }}>{CONN[p.connection]}</TableCell>
-                                {isManager && <TableCell><Button size="small" onClick={() => setFix(p)}>תיקון</Button></TableCell>}
+                                {isManager && <TableCell><Tooltip describeChild title="תיקון הנוכחות של הטכנאי — מצב או מקום, עם סיבה שנרשמת"><Button size="small" onClick={() => setFix(p)}>תיקון</Button></Tooltip></TableCell>}
                             </TableRow>
                         ))}
                     </TableBody>
@@ -192,12 +203,13 @@ export const TeamPresenceButton: React.FC = () => {
                     {p.status_label}{p.place_label ? ` · ${p.place_label}` : ''}{p.since ? ` · מ-${clock(p.since)}` : ''}{p.note ? ` · ${p.note}` : ''}
                 </Typography>
             </Box>
-            {p.onsite_long && <Chip size="small" color="warning" label="זמן רב אצל לקוח" />}
-            <Tooltip title={CONN[p.connection]}><CircleIcon sx={{ fontSize: 9, color: p.connection === 'online' ? 'success.main' : '#CFD8DC' }} /></Tooltip>
+            {p.onsite_long && <Tooltip describeChild title="«אצל לקוח» יותר מהזמן שנקבע בהגדרות"><Chip size="small" color="warning" label="זמן רב אצל לקוח" /></Tooltip>}
+            <Tooltip title={`${CONN[p.connection]} — רק סימן טכני, לא נוכחות`}><CircleIcon sx={{ fontSize: 9, color: p.connection === 'online' ? 'success.main' : '#CFD8DC' }} /></Tooltip>
         </Box>
     );
     return (
         <>
+            <Tooltip describeChild title="בעבודה עכשיו — מי מהצוות התחיל יום, כמה הוא זמין ואיפה; לחיצה פותחת את הרשימה">
             <ButtonBase onClick={e => { setAnchor(e.currentTarget); load(); }} data-testid="svc-team-now" aria-label="מי בעבודה עכשיו"
                 sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 1, height: 32, borderRadius: '16px', border: 1, borderColor: '#CFD8DC', '&:hover': { bgcolor: '#F5F9FC' } }}>
                 <Box sx={{ display: 'flex' }}>
@@ -208,6 +220,7 @@ export const TeamPresenceButton: React.FC = () => {
                 </Box>
                 <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>בעבודה עכשיו: {on.length}</Typography>
             </ButtonBase>
+            </Tooltip>
             <Popover open={!!anchor} anchorEl={anchor} onClose={() => setAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
                 transformOrigin={{ vertical: 'top', horizontal: 'left' }} slotProps={{ paper: { sx: { width: 360, maxWidth: 'calc(100vw - 32px)', maxHeight: 480, p: 1.5 } } }}>
                 <Box data-testid="svc-team-now-list">

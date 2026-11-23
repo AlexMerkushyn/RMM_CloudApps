@@ -39,8 +39,8 @@ export const SvcAssignWatcher: React.FC = () => {
                 variant: 'info', persist: true, preventDuplicate: true, key: `svc-assigned-${a.id}`, anchorOrigin: { vertical: 'top', horizontal: 'center' },
                 action: key => (
                     <>
-                        <Button color="inherit" size="small" data-testid="svc-assigned-open" onClick={() => { open(); closeSnackbar(key); }}>פתיחת הקריאה</Button>
-                        <Button color="inherit" size="small" onClick={() => closeSnackbar(key)}>סגירה</Button>
+                        <Button color="inherit" size="small" data-testid="svc-assigned-open" title="פותח את הקריאה בחלון בצד של התור" onClick={() => { open(); closeSnackbar(key); }}>פתיחת הקריאה</Button>
+                        <Button color="inherit" size="small" title="סוגר את ההודעה — היא לא תופיע שוב, ונשארת בפעמון יממה" onClick={() => closeSnackbar(key)}>סגירה</Button>
                     </>
                 ),
             });

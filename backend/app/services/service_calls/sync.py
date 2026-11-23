@@ -519,7 +519,7 @@ async def apply_body(db: AsyncSession, t: SvcTicket, html_text: str, now: dateti
                 continue
         if e.kind == "unknown":
             kind, source = "unknown", "unknown"
-        elif e.kind == "priority" and e.author in people:
+        elif e.kind == "tech" or (e.kind == "priority" and e.author in people):     # «תאריך …» + «בברכה, name»: a technician
             kind, source = "reply", "priority"
         else:
             kind, source = "customer", ("bots" if e.kind == "ours" else "priority")

@@ -4,7 +4,7 @@
  * Nothing of this is written to Priority by default (owner: the lab changes nothing there).
  */
 import React, { useState } from 'react';
-import { Box, Button, Chip, MenuItem, Paper, TextField, Typography } from '@mui/material';
+import { Box, Button, Chip, MenuItem, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { FileList, UploadButton } from './SvcFiles';
 import { QUOTE_OK_ACCEPT } from './svcFileTypes';
@@ -16,9 +16,21 @@ import { apiErrorText } from '../../utils/passwords';
 const d = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL') : '—');
 const ROUTES_FROM = ['assigned', 'in_progress', 'waiting', 'onsite', 'quote', 'lab'];
 
-const Row: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, value }) => (value ? (
-    <Typography variant="body2"><Box component="span" sx={{ color: 'text.secondary' }}>{label}: </Box>{value}</Typography>
+const Row: React.FC<{ label: string; value?: React.ReactNode; hint?: string }> = ({ label, value, hint }) => (value ? (
+    <Typography variant="body2" title={hint}><Box component="span" sx={{ color: 'text.secondary' }}>{label}: </Box>{value}</Typography>
 ) : null);
+/** what the next step of a quote / a lab job does (the step keys of the API) */
+const STEP_HINT: Record<string, string> = {
+    sent: 'ההצעה נשלחה ללקוח מ-Priority — רושמים את מספר ההצעה ב-Priority ועד מתי היא בתוקף',
+    approved: 'הלקוח אישר — רושמים מי ענה ואיך; הקריאה חוזרת למי שהיא אצלו',
+    declined: 'הלקוח דחה — רושמים מי ענה, איך ולמה; הקריאה חוזרת למי שהיא אצלו',
+    expired: 'ההצעה פגה — אפשר לשלוח אותה שוב',
+    diagnosis: 'המכשיר באבחון',
+    waiting_parts: 'ממתינים לחלק — רושמים איזה חלק וצפי הגעה; ביום הצפי מגיעה תזכורת בפעמון',
+    repair: 'המכשיר בתיקון',
+    ready: 'המכשיר מוכן להחזרה ללקוח',
+    returned: 'המכשיר הוחזר ללקוח — רושמים למי ואיך; רק אחרי זה אפשר לסגור את הקריאה',
+};
 
 export const RouteButtons: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -41,9 +53,15 @@ export const RouteButtons: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
     return (
         <Box sx={{ mb: 1.5 }} data-testid="svc-routes">
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                {t.state !== 'onsite' && <Button size="small" variant={form === 'onsite' ? 'contained' : 'outlined'} onClick={() => open('onsite')} data-testid="svc-to-onsite">נדרשת הגעה…</Button>}
-                {t.state !== 'quote' && <Button size="small" variant={form === 'quote' ? 'contained' : 'outlined'} onClick={() => open('quote')} data-testid="svc-to-quote">הצעת מחיר…</Button>}
-                {t.state !== 'lab' && <Button size="small" variant={form === 'lab' ? 'contained' : 'outlined'} onClick={() => open('lab')} data-testid="svc-to-lab">קבלה למעבדה…</Button>}
+                {t.state !== 'onsite' && <Tooltip describeChild title="נדרשת הגעה… — כשאי אפשר לפתור מרחוק: הקריאה עוברת ל«הגעה ללקוח» ומחכה ברשימת היציאות; ב-Priority לא משתנה דבר">
+                    <Button size="small" variant={form === 'onsite' ? 'contained' : 'outlined'} onClick={() => open('onsite')} data-testid="svc-to-onsite">נדרשת הגעה…</Button>
+                </Tooltip>}
+                {t.state !== 'quote' && <Tooltip describeChild title="הצעת מחיר… — הקריאה עוברת ל«הצעת מחיר» ונכנסת ללוח ההצעות; ההצעה עצמה מוכנה ב-Priority, כאן עוקבים אחרי השלבים">
+                    <Button size="small" variant={form === 'quote' ? 'contained' : 'outlined'} onClick={() => open('quote')} data-testid="svc-to-quote">הצעת מחיר…</Button>
+                </Tooltip>}
+                {t.state !== 'lab' && <Tooltip describeChild title="קבלה למעבדה… — רושמים את המכשיר שהתקבל; הקריאה עוברת ל«מעבדה» והמכשיר נשמר ב«ציוד לקוח»; ב-Priority לא משתנה דבר">
+                    <Button size="small" variant={form === 'lab' ? 'contained' : 'outlined'} onClick={() => open('lab')} data-testid="svc-to-lab">קבלה למעבדה…</Button>
+                </Tooltip>}
             </Box>
             {form && (
                 <Paper variant="outlined" sx={{ p: 1.5, mt: 1, borderRadius: 2, display: 'grid', gap: 1, gridTemplateColumns: '1fr 1fr' }}>
@@ -74,7 +92,9 @@ export const RouteButtons: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                     </>}
                     <Box sx={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
                         <Button size="small" onClick={() => setForm('')}>ביטול</Button>
-                        <Button size="small" variant="contained" disabled={busy} onClick={save} data-testid="svc-route-save">שמירה</Button>
+                        <Tooltip describeChild title={form === 'onsite' ? 'הקריאה עוברת ל«הגעה ללקוח» ונכנסת לרשימת היציאות' : form === 'quote' ? 'הקריאה עוברת ל«הצעת מחיר» ונכנסת ללוח ההצעות' : 'הקריאה עוברת ל«מעבדה» והמכשיר נכנס ללוח המעבדה'}>
+                            <span><Button size="small" variant="contained" disabled={busy} onClick={save} data-testid="svc-route-save">שמירה</Button></span>
+                        </Tooltip>
                     </Box>
                 </Paper>
             )}
@@ -91,7 +111,7 @@ export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; 
     return (
         <Box sx={{ mt: 1 }}>
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                {q.next.map(s => <Button key={s} size="small" variant={step === s ? 'contained' : 'outlined'} onClick={() => { setStep(step === s ? '' : s); setF({}); }}>{steps[s]}</Button>)}
+                {q.next.map(s => <Tooltip describeChild key={s} title={STEP_HINT[s] || ''}><Button size="small" variant={step === s ? 'contained' : 'outlined'} onClick={() => { setStep(step === s ? '' : s); setF({}); }}>{steps[s]}</Button></Tooltip>)}
             </Box>
             {step && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1, alignItems: 'center' }}>
@@ -133,7 +153,7 @@ export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; onDo
     return (
         <Box sx={{ mt: 1 }}>
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                {next.map(s => <Button key={s} size="small" variant="outlined" onClick={() => (s === 'waiting_parts' || s === 'returned' ? setStep(s) : go(s))}>{steps[s]}</Button>)}
+                {next.map(s => <Tooltip describeChild key={s} title={STEP_HINT[s] || ''}><Button size="small" variant="outlined" onClick={() => (s === 'waiting_parts' || s === 'returned' ? setStep(s) : go(s))}>{steps[s]}</Button></Tooltip>)}
             </Box>
             {step && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1, alignItems: 'center' }}>
@@ -161,24 +181,24 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
     return (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 1.5 }} data-testid="svc-route-panels">
             {v && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                <Typography variant="subtitle2" fontWeight={700}>הגעה ללקוח <Chip size="small" label={v.status === 'pool' ? 'ממתינה ליציאה' : v.status === 'planned' ? `מתוכננת ${d(v.trip_date)}` : v.outcome_label || 'בוצעה'} /></Typography>
+                <Typography variant="subtitle2" fontWeight={700}>הגעה ללקוח <Tooltip describeChild title="מה קורה עם היציאה ללקוח — ממתינה ברשימת היציאות, מתוכננת לתאריך, או מה היה בביקור"><Chip size="small" label={v.status === 'pool' ? 'ממתינה ליציאה' : v.status === 'planned' ? `מתוכננת ${d(v.trip_date)}` : v.outcome_label || 'בוצעה'} /></Tooltip></Typography>
                 <Row label="כתובת" value={v.address} /><Row label="מה לעשות" value={v.what} /><Row label="מה לקחת" value={v.bring} />
-                <Row label="טכנאי" value={v.technician} /><Row label="סיכום" value={v.outcome_note} />
+                <Row label="טכנאי" value={v.technician} hint="מי יוצא ללקוח" /><Row label="סיכום" value={v.outcome_note} hint="סיכום הביקור" />
             </Paper>}
             {q && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                <Typography variant="subtitle2" fontWeight={700}>הצעת מחיר <Chip size="small" label={q.step_label} /></Typography>
-                <Row label="מה מציעים" value={q.description} /><Row label="סכום" value={q.amount != null ? `₪${q.amount.toLocaleString('he-IL')}` : null} />
-                <Row label="מספר ב-Priority" value={q.prio_number} /><Row label="בתוקף עד" value={q.valid_until && d(q.valid_until)} />
+                <Typography variant="subtitle2" fontWeight={700}>הצעת מחיר <Tooltip describeChild title="השלב של הצעת המחיר"><Chip size="small" label={q.step_label} /></Tooltip></Typography>
+                <Row label="מה מציעים" value={q.description} /><Row label="סכום" value={q.amount != null ? `₪${q.amount.toLocaleString('he-IL')}` : null} hint="סכום לפני מע״מ — לדוחות" />
+                <Row label="מספר ב-Priority" value={q.prio_number} hint="מספר הצעת המחיר ב-Priority" /><Row label="בתוקף עד" value={q.valid_until && d(q.valid_until)} />
                 <Row label="תשובה" value={q.answer_by && `${q.answer_by}${q.answer_how ? ` (${q.answer_how})` : ''}`} /><Row label="סיבת דחייה" value={q.decline_reason} />
                 <FileList files={q.files || []} onChanged={reload} showKind />
                 {t.can_work && q.step !== 'prepare' && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', my: 0.5 }}>
-                    <UploadButton label="PDF ההצעה" accept=".pdf" testId="svc-quote-pdf" upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote', f); reload(); }} />
-                    {q.step === 'approved' && <UploadButton label="אישור הלקוח" accept={QUOTE_OK_ACCEPT} upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote_ok', f); reload(); }} />}
+                    <Tooltip describeChild title="PDF ההצעה — מצרפים את ה-PDF שנשלח ללקוח; נשמר בפורטל בלבד"><span><UploadButton label="PDF ההצעה" accept=".pdf" testId="svc-quote-pdf" upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote', f); reload(); }} /></span></Tooltip>
+                    {q.step === 'approved' && <Tooltip describeChild title="אישור הלקוח — המייל, הצילום או המסמך החתום; נשמר בפורטל בלבד"><span><UploadButton label="אישור הלקוח" accept={QUOTE_OK_ACCEPT} upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote_ok', f); reload(); }} /></span></Tooltip>}
                 </Box>}
                 {t.can_work && <QuoteSteps q={q} steps={t.quote_steps} onDone={reload} />}
             </Paper>}
             {j && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                <Typography variant="subtitle2" fontWeight={700}>מעבדה <Chip size="small" label={j.step_label} /></Typography>
+                <Typography variant="subtitle2" fontWeight={700}>מעבדה <Tooltip describeChild title="השלב של המכשיר במעבדה"><Chip size="small" label={j.step_label} /></Tooltip></Typography>
                 <Row label="מכשיר" value={j.device && [j.device.kind, j.device.model, j.device.serial].filter(Boolean).join(' · ')} />
                 <Row label="התקבל" value={`${d(j.received_at)}${j.received_items ? ` · ${j.received_items}` : ''}`} />
                 <Row label="חלק" value={j.part && `${j.part}${j.part_eta ? ` · צפי ${d(j.part_eta)}` : ''}`} />

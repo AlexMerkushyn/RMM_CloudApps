@@ -252,8 +252,6 @@ def display_name(user: User) -> str:
 
 async def reply(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMessage:
     """A reply to the customer: kept at once, appended to the Priority body through the outbox (owner's answer: right away)."""
-    from app.services.mail2priority.body_extractor import format_ticket_entry
-    from app.services.service_calls import body as bd
     text = (text or "").strip()
     if not text:
         raise ActionError(422, "התשובה ריקה")
@@ -266,8 +264,8 @@ async def reply(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMes
 
 async def append_reply(db: AsyncSession, t: SvcTicket, user: User, text: str, event: str = "reply", commit: bool = True) -> SvcMessage:
     """The one writer of a reply to the customer (the outbox APPEND + the message). Callers check who may send it:
-    `reply` — the owner; `incidents.post_update` — the manager, per ticket."""
-    from app.services.mail2priority.body_extractor import format_ticket_entry
+    `reply` — the owner; `incidents.post_update` — the manager, per ticket. Written as a technician's entry (`body.tech_entry`:
+    blue, on the right, «בברכה,» + the full name, a line — owner 2026-11-23); `find` is its whole plain text (how a retry finds it)."""
     from app.services.service_calls import body as bd
     text = (text or "").strip()
     if not text:
@@ -277,9 +275,10 @@ async def append_reply(db: AsyncSession, t: SvcTicket, user: User, text: str, ev
     if not t.prio_active:
         raise ActionError(409, "הקריאה לא פעילה ב-Priority")
     now = datetime.now(timezone.utc)
-    html = format_ticket_entry(display_name(user), now.astimezone(cfg.TZ), text)
-    header = bd.plain(html).splitlines()[0]
-    out = SvcOutbox(ticket_id=t.id, action="append", payload={"TEXT": html, "header": header}, expect_status=None,
+    html = bd.tech_entry(display_name(user) or "טכנאי", now.astimezone(cfg.TZ), text)
+    find = bd.plain(html)
+    header = bd.split(find)[0].header
+    out = SvcOutbox(ticket_id=t.id, action="append", payload={"TEXT": html, "header": header, "find": find}, expect_status=None,
                     idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=now)
     db.add(out)
     await db.flush()

@@ -29,11 +29,14 @@ import { StateChip } from './SvcStateChip';
 import { dt } from './svcTicketUtil';
 import { SVC } from './svcStyle';
 
-export const GridField: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, value }) => (
-    <Box sx={{ minWidth: 0 }}>
-        <Typography sx={{ fontSize: 12, color: SVC.hint }}>{label}</Typography>
-        <Typography component="div" sx={{ fontSize: 13.5, wordBreak: 'break-word' }}>{value || '—'}</Typography>
-    </Box>
+/** a label over a value; `hint` — what the field is, on hover (owner 2026-11-23) */
+export const GridField: React.FC<{ label: string; value?: React.ReactNode; hint?: string }> = ({ label, value, hint }) => (
+    <Tooltip describeChild title={hint || ''} placement="top-start">
+        <Box sx={{ minWidth: 0 }}>
+            <Typography sx={{ fontSize: 12, color: SVC.hint }}>{label}</Typography>
+            <Typography component="div" sx={{ fontSize: 13.5, wordBreak: 'break-word' }}>{value || '—'}</Typography>
+        </Box>
+    </Tooltip>
 );
 
 const eventNote = (data: Record<string, unknown>) => [
@@ -41,13 +44,22 @@ const eventNote = (data: Record<string, unknown>) => [
     ...['reason', 'code', 'error', 'note', 'name'].map(k => (typeof data[k] === 'string' ? (data[k] as string) : '')),
 ].filter(Boolean).join(' · ');
 
+/** why a ticket is VIP (svc_tickets.vip_source) */
+const VIP_WHY: Record<string, string> = { priority: 'סומנה VIP ב-Priority', company: 'לחברה הסכם שירות VIP', contact: 'איש הקשר מסומן VIP ב«עובדים»' };
+
 /** number, VIP, state, Priority status and «סוג קריאה» (and SLA on the page) */
 export const TicketBadges: React.FC<{ t: SvcTicketCard; sla?: boolean; prefix?: string }> = ({ t, sla, prefix }) => (
     <>
-        <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}>{prefix}<bdi dir="ltr">{t.docno}</bdi></Typography>
-        {t.vip && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, px: 0.75, height: 22, borderRadius: '6px', bgcolor: '#FFF4D6', color: '#8A5A00', fontSize: 12, fontWeight: 600 }}><StarIcon sx={{ fontSize: 14 }} />VIP</Box>}
+        <Tooltip describeChild title="מספר הקריאה ב-Priority">
+            <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}>{prefix}<bdi dir="ltr">{t.docno}</bdi></Typography>
+        </Tooltip>
+        {t.vip && <Tooltip describeChild title={`קריאת VIP — מופיעה תמיד ראשונה בתור${VIP_WHY[t.vip_source || ''] ? ` · ${VIP_WHY[t.vip_source || '']}` : ''}`}>
+            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, px: 0.75, height: 22, borderRadius: '6px', bgcolor: '#FFF4D6', color: '#8A5A00', fontSize: 12, fontWeight: 600 }}><StarIcon sx={{ fontSize: 14 }} />VIP</Box>
+        </Tooltip>}
         <StateChip state={t.state} label={t.state_label} />
-        <Typography sx={{ fontSize: 12, color: SVC.hint }}>Priority: {t.prio_status || '—'}{t.call_type ? ` · סוג קריאה: ${t.call_type}` : ''}</Typography>
+        <Tooltip describeChild title="הסטטוס של הקריאה ב-Priority ו«סוג קריאה» שם — כמו שהפורטל קרא אותם מ-Priority">
+            <Typography sx={{ fontSize: 12, color: SVC.hint }}>Priority: {t.prio_status || '—'}{t.call_type ? ` · סוג קריאה: ${t.call_type}` : ''}</Typography>
+        </Tooltip>
         {sla && <SlaChip sla={t.sla} />}
     </>
 );
@@ -76,15 +88,19 @@ export const PriorityRefreshButton: React.FC<{ docno: string; onQueued: () => vo
 
 export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full?: boolean }> = ({ t, onReload, full }) => (
     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 0.75, fontSize: 13.5, color: 'text.secondary' }}>
-        <span>לקוח: {t.company_id && t.company ? <Link component={RouterLink} to={`/portfolio/${t.company_id}`}>{t.company}</Link> : (t.company || t.cust_des || '—')}</span>
-        {(t.employee || t.contact_name) && <span>· {t.employee && t.company_id
-            ? <><Link component={RouterLink} to={`/portfolio/${t.company_id}/employees`}>{t.employee.name}</Link>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
+        <span>לקוח: {t.company_id && t.company
+            ? <Tooltip describeChild title="פתיחת תיק הלקוח של החברה"><Link component={RouterLink} to={`/portfolio/${t.company_id}`}>{t.company}</Link></Tooltip>
+            : (t.company || t.cust_des || '—')}</span>
+        {(t.employee || t.contact_name) && <span title="איש הקשר של הלקוח בקריאה">· {t.employee && t.company_id
+            ? <><Tooltip describeChild title="איש הקשר נמצא ב«עובדים» של החברה — לחיצה פותחת את «עובדים»"><Link component={RouterLink} to={`/portfolio/${t.company_id}/employees`}>{t.employee.name}</Link></Tooltip>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
             : t.contact_name}</span>}
-        {t.contact_phone && <span>· <bdi dir="ltr">{t.contact_phone}</bdi> <DialButton t={t} onDone={onReload} /></span>}
-        {full && <span>· נפתחה {dt(t.started_at)}</span>}
-        {full && t.owner && <span>· מטפל: {t.owner}</span>}
-        {!t.company && <Chip size="small" label="לקוח לא מקושר" sx={{ height: 20 }} />}
-        {!t.prio_active && <Chip size="small" label="לא פעילה ב-Priority" sx={{ height: 20 }} />}
+        {t.contact_phone && <span>· <bdi dir="ltr" title="הטלפון של איש הקשר">{t.contact_phone}</bdi> <DialButton t={t} onDone={onReload} /></span>}
+        {full && <span title="מתי הקריאה נפתחה ב-Priority">· נפתחה {dt(t.started_at)}</span>}
+        {full && t.owner && <span title="מי שלקח את הקריאה בפורטל">· מטפל: {t.owner}</span>}
+        {!t.company && <Tooltip describeChild title="הלקוח ב-Priority לא מקושר לחברה בפורטל («מספר לקוח ב-Priority» ב«דף הבית» שלה) — אין קישור לתיק הלקוח">
+            <Chip size="small" label="לקוח לא מקושר" sx={{ height: 20 }} /></Tooltip>}
+        {!t.prio_active && <Tooltip describeChild title="הקריאה לא פעילה ב-Priority (נסגרה או בוטלה שם) — אין עליה פעולות עבודה בפורטל">
+            <Chip size="small" label="לא פעילה ב-Priority" sx={{ height: 20 }} /></Tooltip>}
     </Box>
 );
 
@@ -102,14 +118,14 @@ export const TicketWork: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
 
 export const TicketDetailsGrid: React.FC<{ t: SvcTicketCard; owner?: boolean }> = ({ t, owner }) => (
     <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.5 }}>
-        {owner && <GridField label="מטפל" value={t.owner} />}
-        <GridField label="מספר לקוח" value={t.custname && <bdi dir="ltr">{t.custname}</bdi>} />
-        <GridField label="נפתחה" value={dt(t.started_at)} />
-        <GridField label="טכנאי ב-Priority" value={t.prio_technician && <>{t.prio_technician}{t.technician_user ? ` (${t.technician_user})` : ''}{!t.technician_assigned ? ' — לא שובץ' : ''}</>} />
-        <GridField label="סטטוס עודכן" value={dt(t.prio_status_at)} />
-        <GridField label="סוג שירות" value={t.service_type} />
-        <GridField label="חוזה ב-Priority" value={t.contract_no && <bdi dir="ltr">{t.contract_no}</bdi>} />
-        <GridField label="מספר סידורי" value={t.serial_no && <bdi dir="ltr">{t.serial_no}</bdi>} />
+        {owner && <GridField label="מטפל" value={t.owner} hint="מי שלקח את הקריאה בפורטל" />}
+        <GridField label="מספר לקוח" value={t.custname && <bdi dir="ltr">{t.custname}</bdi>} hint="מספר הלקוח ב-Priority" />
+        <GridField label="נפתחה" value={dt(t.started_at)} hint="מתי הקריאה נפתחה ב-Priority" />
+        <GridField label="טכנאי ב-Priority" hint="הטכנאי שרשום בקריאה ב-Priority (בסוגריים — המשתמש שלו בפורטל); «לא שובץ» — עוד אין טכנאי אמיתי שם" value={t.prio_technician && <>{t.prio_technician}{t.technician_user ? ` (${t.technician_user})` : ''}{!t.technician_assigned ? ' — לא שובץ' : ''}</>} />
+        <GridField label="סטטוס עודכן" value={dt(t.prio_status_at)} hint="מתי הסטטוס של הקריאה ב-Priority השתנה לאחרונה" />
+        <GridField label="סוג שירות" value={t.service_type} hint="סוג השירות של הקריאה ב-Priority" />
+        <GridField label="חוזה ב-Priority" value={t.contract_no && <bdi dir="ltr">{t.contract_no}</bdi>} hint="מספר חוזה השירות שרשום בקריאה ב-Priority" />
+        <GridField label="מספר סידורי" value={t.serial_no && <bdi dir="ltr">{t.serial_no}</bdi>} hint="המספר הסידורי של המכשיר שרשום בקריאה ב-Priority" />
     </Box>
 );
 
@@ -130,31 +146,36 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
             <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" allowScrollButtonsMobile
                 sx={{ px: 1, borderBottom: 1, borderColor: SVC.border, position: 'sticky', top: 0, zIndex: 2, bgcolor: 'background.paper',
                     '& .MuiTab-root': { fontSize: 14, minHeight: 46 }, '& .Mui-selected': { fontWeight: 600 } }}>
-                <Tab value="chat" label={`התכתבות${chat.length ? ` (${chat.length})` : ''}`} />
-                <Tab value="internal" label={`פנימי${internal.length ? ` (${internal.length})` : ''}`} />
-                <Tab value="time" label="זמנים" />
-                <Tab value="timeline" label="ציר זמן" />
+                <Tab value="chat" label={<Tooltip describeChild title="ההתכתבות עם הלקוח — הטקסט של הקריאה מ-Priority, מחולק להודעות, והתשובה ללקוח"><span>{`התכתבות${chat.length ? ` (${chat.length})` : ''}`}</span></Tooltip>} />
+                <Tab value="internal" label={<Tooltip describeChild title="משימות, אזכורים, קבצים פנימיים והערות פנימיות — נשארים בפורטל, לא נשלחים ללקוח ולא ל-Priority"><span>{`פנימי${internal.length ? ` (${internal.length})` : ''}`}</span></Tooltip>} />
+                <Tab value="time" label={<Tooltip describeChild title="הטיימר והזמן שנרשם על הקריאה — נשמר בפורטל בלבד"><span>זמנים</span></Tooltip>} />
+                <Tab value="timeline" label={<Tooltip describeChild title="כל מה שקרה בקריאה — מה השתנה, מי שינה ומתי"><span>ציר זמן</span></Tooltip>} />
             </Tabs>
             <Box sx={{ p: { xs: 1.5, md: 2 }, ...pad }}>
                 {tab === 'chat' && <Box data-testid="svc-chat">
                     {/* owner 2026-11-22 («Service Calls v2»): a conversation, oldest first, the reply box under it */}
                     <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mb: 1.25 }}>
                         <Typography sx={{ fontSize: 15, fontWeight: 600 }}>היסטוריית התכתבות</Typography>
-                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-chat-count">{chat.length === 1 ? 'הודעה אחת' : `${chat.length} הודעות`}</Typography>
+                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-chat-count" title="כמה הודעות יש בהתכתבות עם הלקוח">{chat.length === 1 ? 'הודעה אחת' : `${chat.length} הודעות`}</Typography>
                     </Box>
                     <MessageList chat items={chat} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
                     <PrioFileList docno={t.docno} files={t.prio_files || []} />
                     <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', mt: 1.25 }}>
-                        {t.full_text && <Button size="small" variant="text" onClick={() => setFull(!full)} sx={{ fontSize: 13, px: 0.5, minWidth: 0 }} data-testid="svc-full-toggle">
-                            {full ? 'הסתרת הטקסט המלא' : 'הצגת הטקסט המלא מ-Priority'}</Button>}
-                        {t.body_read_at && <Typography variant="caption" color="text.secondary">הטקסט נקרא מ-Priority {dt(t.body_read_at)}</Typography>}
+                        {t.full_text && <Tooltip describeChild title="הטקסט של הקריאה כמו שהוא ב-Priority, בלי החלוקה להודעות">
+                            <Button size="small" variant="text" onClick={() => setFull(!full)} sx={{ fontSize: 13, px: 0.5, minWidth: 0 }} data-testid="svc-full-toggle">
+                                {full ? 'הסתרת הטקסט המלא' : 'הצגת הטקסט המלא מ-Priority'}</Button>
+                        </Tooltip>}
+                        {t.body_read_at && <Tooltip describeChild title="מתי הפורטל קרא לאחרונה את הטקסט של הקריאה מ-Priority">
+                            <Typography variant="caption" color="text.secondary">הטקסט נקרא מ-Priority {dt(t.body_read_at)}</Typography>
+                        </Tooltip>}
                     </Box>
                     {full && t.full_text && <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', bgcolor: SVC.elevated, p: 1.5, borderRadius: 2, mt: 1 }} data-testid="svc-full">{t.full_text}</Typography>}
                     {t.mine && t.prio_active && <Box sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: SVC.border }}>
                         <DraftButton t={t} onDraft={text => setDraft(d => ({ text, n: d.n + 1 }))} />
                         <Composer key={draft.n} initialText={draft.text} label="תשובה ללקוח… (תתווסף לטקסט הקריאה ב-Priority)" button="שליחה ללקוח" testid="svc-reply"
                             confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
-                            templates={t.templates} onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />
+                            templates={t.templates} hint="התשובה נשמרת ונשלחת ל-Priority — היא מתווספת לטקסט הקריאה שם, והלקוח רואה אותה"
+                            onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />
                     </Box>}
                 </Box>}
                 {tab === 'internal' && <Box data-testid="svc-internal">
@@ -162,13 +183,15 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                     <MentionList t={t} onCard={onCard} />
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
                         <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }}>קבצים פנימיים</Typography>
-                        {t.can_work && <UploadButton label="קובץ פנימי" accept={INTERNAL_ACCEPT} testId="svc-file-upload" upload={async f => onCard(await api.svcFileUpload(t.docno, f))} />}
+                        {t.can_work && <Tooltip describeChild title="קובץ פנימי — מצרפים לקריאה קובץ (עד 25MB) שנשאר בפורטל: לא נשלח ל-Priority ולא ללקוח">
+                            <span><UploadButton label="קובץ פנימי" accept={INTERNAL_ACCEPT} testId="svc-file-upload" upload={async f => onCard(await api.svcFileUpload(t.docno, f))} /></span>
+                        </Tooltip>}
                     </Box>
                     <FileList files={t.files} onChanged={reload} />
                     {/* owner 2026-11-22: the internal notes look like the conversation with the customer — oldest first, the box under it */}
                     <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mt: 2, mb: 1.25 }}>
                         <Typography sx={{ fontSize: 15, fontWeight: 600 }}>הערות פנימיות</Typography>
-                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-internal-count">{internal.length === 1 ? 'הערה אחת' : `${internal.length} הערות`}</Typography>
+                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-internal-count" title="כמה הערות פנימיות יש בקריאה">{internal.length === 1 ? 'הערה אחת' : `${internal.length} הערות`}</Typography>
                     </Box>
                     <MessageList chat items={internal} empty="אין הערות פנימיות." />
                     {t.can_work && <Box sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: SVC.border }}><NoteComposer t={t} onCard={onCard} /></Box>}
@@ -182,7 +205,7 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                             </Box>
                             <Box sx={{ pb: 1.5, minWidth: 0 }}>
                                 <Typography sx={{ fontSize: 13.5 }}>{e.text}</Typography>
-                                <Typography sx={{ fontSize: 12, color: SVC.hint }}>{dt(e.at)}{eventNote(e.data) ? ` · ${eventNote(e.data)}` : ''}</Typography>
+                                <Typography sx={{ fontSize: 12, color: SVC.hint }} title="מתי זה קרה, והפרטים (ערך קודם ← חדש, סיבה)">{dt(e.at)}{eventNote(e.data) ? ` · ${eventNote(e.data)}` : ''}</Typography>
                             </Box>
                         </Box>
                     ))}

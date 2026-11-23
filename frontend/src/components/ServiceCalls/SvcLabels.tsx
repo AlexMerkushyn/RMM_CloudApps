@@ -4,7 +4,7 @@
  * (`t.can_due`); once it passed while the ticket is open, the owner's bell says so.
  */
 import React, { useEffect, useState } from 'react';
-import { Box, Button, Chip, TextField, Typography } from '@mui/material';
+import { Box, Button, Chip, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -35,27 +35,35 @@ export const LabelsBar: React.FC<{ t: SvcTicketCard; canWrite: boolean; onCard: 
     const late = !!t.due_at && new Date(t.due_at) <= new Date() && !['closed', 'final', 'cancelled'].includes(t.state);
     return (
         <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', mb: 1 }} data-testid="svc-labels">
-            {t.tags.map(x => <Chip key={x} size="small" color="secondary" variant="outlined" label={x}
-                                   onDelete={canWrite ? () => act(() => api.svcTags(t.docno, { remove: [x] })) : undefined} />)}
-            {canWrite && (!adding ? <Button size="small" color="inherit" onClick={() => setAdding(true)} data-testid="svc-tag-open">+ תווית</Button> : <>
+            {t.tags.map(x => <Tooltip describeChild key={x} title={`תווית «${x}» — פנימית לפורטל, לא נשלחת ל-Priority${canWrite ? '; ✕ מסיר אותה' : ''}`}>
+                <Chip size="small" color="secondary" variant="outlined" label={x}
+                      onDelete={canWrite ? () => act(() => api.svcTags(t.docno, { remove: [x] })) : undefined} />
+            </Tooltip>)}
+            {canWrite && (!adding ? <Tooltip describeChild title="+ תווית — מוסיף לקריאה תווית פנימית (עד 10, עד 30 תווים); לא נשלחת ל-Priority ולא ללקוח"><Button size="small" color="inherit" onClick={() => setAdding(true)} data-testid="svc-tag-open">+ תווית</Button></Tooltip> : <>
                 <TextField size="small" label="תווית" value={tag} autoFocus onChange={e => setTag(e.target.value)} sx={{ width: 150 }}
                            onKeyDown={e => { if (e.key === 'Enter') addTag(); if (e.key === 'Escape') setAdding(false); }}
                            slotProps={{ htmlInput: { list: 'svc-card-tags', maxLength: 30, 'data-testid': 'svc-tag-input' } }} />
                 <datalist id="svc-card-tags">{known.filter(k => !t.tags.includes(k)).map(k => <option key={k} value={k} />)}</datalist>
-                <Button size="small" variant="outlined" disabled={!tag.trim()} onClick={addTag} data-testid="svc-tag-add">הוספה</Button>
+                <Tooltip describeChild title="הוספת התווית לקריאה (גם Enter)"><span><Button size="small" variant="outlined" disabled={!tag.trim()} onClick={addTag} data-testid="svc-tag-add">הוספה</Button></span></Tooltip>
             </>)}
             <Box sx={{ flexGrow: 1 }} />
             {!editDue ? <>
-                {t.due_at && <Chip size="small" color={late ? 'error' : 'default'} variant={late ? 'filled' : 'outlined'} label={`מועד יעד: ${when(t.due_at)}`} data-testid="svc-due-chip" />}
-                {t.can_due && canWrite && <Button size="small" color="inherit" onClick={() => { setDue(t.due_at ? localInput(t.due_at) : ''); setEditDue(true); }} data-testid="svc-due-open">
-                    {t.due_at ? 'שינוי' : 'מועד יעד'}
-                </Button>}
+                {t.due_at && <Tooltip describeChild title={`מועד יעד — מועד פנימי לסיום הטיפול; לא קשור ל-SLA ולא נכתב ל-Priority${late ? '. המועד עבר והקריאה עוד פתוחה' : ''}`}>
+                    <Chip size="small" color={late ? 'error' : 'default'} variant={late ? 'filled' : 'outlined'} label={`מועד יעד: ${when(t.due_at)}`} data-testid="svc-due-chip" />
+                </Tooltip>}
+                {t.can_due && canWrite && <Tooltip describeChild title={t.due_at ? 'שינוי או הסרה של «מועד יעד»' : 'מועד יעד — קובעים מועד פנימי לסיום הטיפול; כשהוא עובר, מי שהקריאה אצלו מקבל התראה בפעמון'}>
+                    <Button size="small" color="inherit" onClick={() => { setDue(t.due_at ? localInput(t.due_at) : ''); setEditDue(true); }} data-testid="svc-due-open">
+                        {t.due_at ? 'שינוי' : 'מועד יעד'}
+                    </Button>
+                </Tooltip>}
             </> : <>
                 <TextField size="small" type="datetime-local" label="מועד יעד" value={due} onChange={e => setDue(e.target.value)}
                            slotProps={{ inputLabel: { shrink: true }, htmlInput: { 'data-testid': 'svc-due-input' } }} />
-                <Button size="small" variant="outlined" disabled={!due} data-testid="svc-due-save"
-                        onClick={async () => { if (await act(() => api.svcDue(t.docno, new Date(due).toISOString()))) setEditDue(false); }}>שמירה</Button>
-                {t.due_at && <Button size="small" color="inherit" onClick={async () => { if (await act(() => api.svcDue(t.docno, null))) setEditDue(false); }}>הסרה</Button>}
+                <Tooltip describeChild title="שמירת «מועד יעד» — נרשם בציר הזמן">
+                    <span><Button size="small" variant="outlined" disabled={!due} data-testid="svc-due-save"
+                        onClick={async () => { if (await act(() => api.svcDue(t.docno, new Date(due).toISOString()))) setEditDue(false); }}>שמירה</Button></span>
+                </Tooltip>
+                {t.due_at && <Tooltip describeChild title="הסרת «מועד יעד» מהקריאה"><Button size="small" color="inherit" onClick={async () => { if (await act(() => api.svcDue(t.docno, null))) setEditDue(false); }}>הסרה</Button></Tooltip>}
                 <Button size="small" color="inherit" onClick={() => setEditDue(false)}>ביטול</Button>
             </>}
             {!t.tags.length && !t.due_at && !canWrite && <Typography variant="caption" color="text.secondary">אין תוויות</Typography>}

@@ -9,7 +9,7 @@
  */
 import React from 'react';
 import { Link as RouterLink, useParams } from 'react-router-dom';
-import { Alert, Box, Button, CircularProgress, Paper, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Paper, Tooltip, Typography } from '@mui/material';
 import { ArrowForward as BackIcon, Refresh as RefreshIcon } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
@@ -45,13 +45,13 @@ const ServiceCallPage: React.FC = () => {
             {err ? <Alert severity="error">{err}</Alert> : !ready ? <Box textAlign="center" py={6}><CircularProgress /></Box> : <>
                 <Section sx={{ p: { xs: 1.75, md: 2.5 } }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                        <Button component={RouterLink} to="/service-calls" size="small" color="inherit" startIcon={<BackIcon />} data-testid="svc-back" sx={{ color: 'text.secondary', mr: -0.5 }}>לתור</Button>
+                        <Tooltip describeChild title="חזרה לתור הקריאות"><Button component={RouterLink} to="/service-calls" size="small" color="inherit" startIcon={<BackIcon />} data-testid="svc-back" sx={{ color: 'text.secondary', mr: -0.5 }}>לתור</Button></Tooltip>
                         <TicketBadges t={t} sla prefix="קריאה " />
                         <Box sx={{ flex: 1 }} />
-                        <Button size="small" color="inherit" startIcon={<RefreshIcon />} onClick={reload} sx={{ color: 'text.secondary' }}>רענון</Button>
+                        <Tooltip describeChild title="רענון — טוען את הקריאה מחדש מהפורטל (בלי לפנות ל-Priority)"><Button size="small" color="inherit" startIcon={<RefreshIcon />} onClick={reload} sx={{ color: 'text.secondary' }}>רענון</Button></Tooltip>
                         <PriorityRefreshButton docno={t.docno} onQueued={fast} />
                     </Box>
-                    <Typography component="h2" sx={{ fontSize: 22, fontWeight: 600, mt: 1, lineHeight: 1.35 }}>{t.details || '—'}</Typography>
+                    <Typography component="h2" title="הנושא של הקריאה ב-Priority" sx={{ fontSize: 22, fontWeight: 600, mt: 1, lineHeight: 1.35 }}>{t.details || '—'}</Typography>
                     <TicketMeta t={t} onReload={reload} full />
                 </Section>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, alignItems: 'start' }}>

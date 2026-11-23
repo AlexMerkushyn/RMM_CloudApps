@@ -7,8 +7,7 @@ import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
     Alert, Box, Chip, CircularProgress, LinearProgress, Paper, Table, TableBody, TableCell, TableHead, TableRow, TablePagination,
-    ToggleButton, ToggleButtonGroup, Typography,
-} from '@mui/material';
+    ToggleButton, ToggleButtonGroup, Typography, Tooltip } from '@mui/material';
 import { Star as StarIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -31,8 +30,8 @@ const useCompany = (companyId: string, active: boolean | undefined, page: number
     return { d, err };
 };
 
-const Tile: React.FC<{ label: string; value: React.ReactNode; color?: string }> = ({ label, value, color }) => (
-    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, minWidth: 130, flex: '1 1 130px' }}>
+const Tile: React.FC<{ label: string; value: React.ReactNode; color?: string; hint?: string }> = ({ label, value, color, hint }) => (
+    <Paper variant="outlined" title={hint} sx={{ p: 1.5, borderRadius: 2, minWidth: 130, flex: '1 1 130px' }}>
         <Typography variant="h5" fontWeight={700} color={color}>{value}</Typography>
         <Typography variant="body2" color="text.secondary">{label}</Typography>
     </Paper>
@@ -44,11 +43,11 @@ const AgreementSummary: React.FC<{ a: SvcAgreementRow | null }> = ({ a }) => {
     return (
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
             <Typography fontWeight={600}>{a.title || a.plan || 'הסכם שירות'}</Typography>
-            {a.vip && <Chip size="small" color="warning" icon={<StarIcon />} label="VIP" />}
-            <Chip size="small" variant="outlined" label={`בתוקף מ-${a.valid_from}${a.valid_to ? ` עד ${a.valid_to}` : ''}`} />
-            {a.terms.hours === '24x7' && <Chip size="small" variant="outlined" label="24/7" />}
-            {n.response_min && <Chip size="small" variant="outlined" label={`תגובה (רגיל): ${fmtMin(n.response_min)}`} />}
-            {n.resolve_min && <Chip size="small" variant="outlined" label={`פתרון (רגיל): ${fmtMin(n.resolve_min)}`} />}
+            {a.vip && <Tooltip describeChild title="«החברה VIP» — כל קריאה פתוחה של החברה מסומנת VIP"><Chip size="small" color="warning" icon={<StarIcon />} label="VIP" /></Tooltip>}
+            <Tooltip describeChild title="התקופה שבה ההסכם בתוקף"><Chip size="small" variant="outlined" label={`בתוקף מ-${a.valid_from}${a.valid_to ? ` עד ${a.valid_to}` : ''}`} /></Tooltip>
+            {a.terms.hours === '24x7' && <Tooltip describeChild title="היעדים נספרים 24/7, לא רק בשעות העבודה"><Chip size="small" variant="outlined" label="24/7" /></Tooltip>}
+            {n.response_min && <Tooltip describeChild title="יעד התגובה הראשונה לקריאה בדחיפות «רגיל»"><Chip size="small" variant="outlined" label={`תגובה (רגיל): ${fmtMin(n.response_min)}`} /></Tooltip>}
+            {n.resolve_min && <Tooltip describeChild title="יעד הפתרון לקריאה בדחיפות «רגיל»"><Chip size="small" variant="outlined" label={`פתרון (רגיל): ${fmtMin(n.resolve_min)}`} /></Tooltip>}
         </Box>
     );
 };
@@ -65,14 +64,14 @@ export const SvcCompanyTab: React.FC<{ companyId: string }> = ({ companyId }) =>
     return (
         <Box data-testid="svc-company">
             <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mb: 2 }}>
-                <Tile label="פתוחות" value={d.tiles.open} />
-                <Tile label="VIP פתוחות" value={d.tiles.vip_open} />
-                <Tile label="בחריגה מ-SLA" value={d.tiles.breached_open} color={d.tiles.breached_open ? 'error.main' : undefined} />
-                <Tile label="נסגרו ב-30 יום" value={d.tiles.closed_30d} />
+                <Tile label="פתוחות" value={d.tiles.open} hint="הקריאות הפתוחות של החברה" />
+                <Tile label="VIP פתוחות" value={d.tiles.vip_open} hint="קריאות VIP פתוחות של החברה" />
+                <Tile label="בחריגה מ-SLA" value={d.tiles.breached_open} color={d.tiles.breached_open ? 'error.main' : undefined} hint="קריאות פתוחות שכבר עברו את יעד ה-SLA" />
+                <Tile label="נסגרו ב-30 יום" value={d.tiles.closed_30d} hint="קריאות של החברה שנסגרו ב-30 הימים האחרונים" />
             </Box>
             <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: 2 }}>
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, flex: '1 1 300px' }}>
-                    <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>עמידה ביעדים — 90 יום</Typography>
+                    <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }} title="לכל יעד: כמה קריאות עמדו בו בזמן וכמה באיחור, מקריאות שהיעד שלהן הסתיים ב-90 הימים האחרונים">עמידה ביעדים — 90 יום</Typography>
                     {slaRows.length === 0 && <Typography variant="body2" color="text.secondary">אין עדיין קריאות עם יעד שהסתיים.</Typography>}
                     {slaRows.map(([k, v]) => {
                         const pct = Math.round((v.met * 100) / (v.met + v.late));
@@ -88,7 +87,7 @@ export const SvcCompanyTab: React.FC<{ companyId: string }> = ({ companyId }) =>
                     })}
                 </Paper>
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, flex: '1 1 300px' }} data-testid="svc-company-time">
-                    <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>זמן עבודה ב{d.time.period_label} הנוכחי</Typography>
+                    <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }} title="הזמן שנרשם בקריאות של החברה בתקופה הנוכחית, מול בנק השעות שבהסכם (באדום — כשעוברים אותו)">זמן עבודה ב{d.time.period_label} הנוכחי</Typography>
                     <Typography variant="h5" fontWeight={700}>{hours(d.time.worked_min)} שעות</Typography>
                     {bankMin ? <>
                         <LinearProgress variant="determinate" value={Math.min(100, (d.time.worked_min * 100) / bankMin)} color={d.time.worked_min > bankMin ? 'error' : 'primary'} sx={{ height: 6, borderRadius: 3, my: 1 }} aria-label="בנק שעות" />
@@ -100,7 +99,7 @@ export const SvcCompanyTab: React.FC<{ companyId: string }> = ({ companyId }) =>
                 </Paper>
             </Box>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2 }}>
-                <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>הסכם שירות</Typography>
+                <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }} title="תקציר של הסכם השירות שבתוקף — ממנו באים יעדי ה-SLA של הקריאות">הסכם שירות</Typography>
                 <AgreementSummary a={d.agreement} />
             </Paper>
             <Paper variant="outlined" sx={{ borderRadius: 3 }}>
@@ -108,24 +107,24 @@ export const SvcCompanyTab: React.FC<{ companyId: string }> = ({ companyId }) =>
                     <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>הקריאות</Typography>
                     <ToggleButtonGroup size="small" exclusive value={active === undefined ? 'all' : active ? 'open' : 'closed'}
                         onChange={(_, v) => { if (!v) return; setPage(0); setActive(v === 'all' ? undefined : v === 'open'); }}>
-                        <ToggleButton value="open">פתוחות</ToggleButton>
-                        <ToggleButton value="closed">סגורות</ToggleButton>
-                        <ToggleButton value="all">הכול</ToggleButton>
+                        <ToggleButton value="open" title="רק הקריאות הפתוחות">פתוחות</ToggleButton>
+                        <ToggleButton value="closed" title="רק הקריאות שנסגרו או בוטלו">סגורות</ToggleButton>
+                        <ToggleButton value="all" title="כל הקריאות של החברה">הכול</ToggleButton>
                     </ToggleButtonGroup>
                 </Box>
                 <Box sx={{ overflowX: 'auto' }}>
                     <Table size="small" data-testid="svc-company-rows">
                         <TableHead><TableRow>
-                            <TableCell>מספר</TableCell><TableCell>נושא</TableCell><TableCell>מצב</TableCell><TableCell>אצל</TableCell>
-                            <TableCell>SLA</TableCell><TableCell>נפתחה</TableCell>{d.rows.some(r => r.contact_name) && <TableCell>איש קשר</TableCell>}
+                            <TableCell title="מספר הקריאה ב-Priority">מספר</TableCell><TableCell>נושא</TableCell><TableCell title="המצב בפורטל">מצב</TableCell><TableCell title="מי שהקריאה אצלו">אצל</TableCell>
+                            <TableCell title="היעד הפתוח הגרוע ביותר">SLA</TableCell><TableCell title="מתי הקריאה נפתחה ב-Priority">נפתחה</TableCell>{d.rows.some(r => r.contact_name) && <TableCell>איש קשר</TableCell>}
                         </TableRow></TableHead>
                         <TableBody>
                             {d.rows.length === 0 && <TableRow><TableCell colSpan={7}><Typography variant="body2" color="text.secondary">אין קריאות.</Typography></TableCell></TableRow>}
                             {d.rows.map(r => (
                                 <TableRow key={r.docno} hover>
                                     <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                                        {r.vip && <StarIcon color="warning" sx={{ fontSize: 16, verticalAlign: 'middle', mr: 0.5 }} />}
-                                        {d.can_open ? <RouterLink to={`/service-calls?t=${r.docno}`}><bdi dir="ltr">{r.docno}</bdi></RouterLink> : <bdi dir="ltr">{r.docno}</bdi>}
+                                        {r.vip && <Tooltip describeChild title="קריאת VIP"><StarIcon color="warning" sx={{ fontSize: 16, verticalAlign: 'middle', mr: 0.5 }} /></Tooltip>}
+                                        {d.can_open ? <RouterLink to={`/service-calls?t=${r.docno}`} title="פתיחת הקריאה בתור"><bdi dir="ltr">{r.docno}</bdi></RouterLink> : <bdi dir="ltr">{r.docno}</bdi>}
                                     </TableCell>
                                     <TableCell>{r.details || '—'}</TableCell>
                                     <TableCell><Chip size="small" variant="outlined" label={r.state_label} /></TableCell>

@@ -4,7 +4,7 @@
  * (services/service_calls/history.py; a person only queues it, Celery reads a few pages a minute within the daily limit).
  */
 import React, { useEffect, useState } from 'react';
-import { Alert, Box, Button, Chip, CircularProgress, LinearProgress, Paper, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, CircularProgress, LinearProgress, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { CheckCircleOutline as OkIcon, ErrorOutline as ErrorIcon, InfoOutlined as InfoIcon, WarningAmber as WarnIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -36,7 +36,7 @@ export const SvcHealthPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =>
         <Box data-testid="svc-health">
             <Alert severity={SEV[h.level]} sx={{ mb: 2 }}>{SUMMARY[h.level]} · נבדק {dt(h.at)}{h.running ? ' · סנכרון רץ עכשיו' : ''}</Alert>
             <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 }, mb: 2 }}>
-                <Typography variant="h6" fontWeight={700} sx={{ mb: 1 }}>בדיקות</Typography>
+                <Typography variant="h6" fontWeight={700} sx={{ mb: 1 }} title="האם העותק מ-Priority טרי והאם העדכונים ל-Priority עוברים — לכל בדיקה: תקין / הערה / לבדוק / תקלה">בדיקות</Typography>
                 {h.checks.map(c => (
                     <Box key={c.key} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', py: 0.75, borderBottom: 1, borderColor: 'divider' }} data-testid={`svc-health-${c.key}`}>
                         {ICON[c.level]}
@@ -47,7 +47,7 @@ export const SvcHealthPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =>
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>הבדיקות נעשות על העותק של הפורטל — בלי קריאה ל-Priority.</Typography>
             </Paper>
             {h.calls.length > 0 && <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 }, mb: 2 }}>
-                <Typography variant="h6" fontWeight={700} sx={{ mb: 1 }}>קריאות API ל-Priority — 7 ימים</Typography>
+                <Typography variant="h6" fontWeight={700} sx={{ mb: 1 }} title="כמה קריאות API (בתשלום) המודול שלח ל-Priority בכל יום">קריאות API ל-Priority — 7 ימים</Typography>
                 {h.calls.map(c => (
                     <Box key={c.day} sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 0.5 }}>
                         <Typography variant="body2" sx={{ width: 90 }}><bdi>{c.day.slice(5).split('-').reverse().join('/')}</bdi></Typography>
@@ -59,7 +59,7 @@ export const SvcHealthPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =>
             <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 } }} data-testid="svc-history">
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                     <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}>ייבוא היסטוריה</Typography>
-                    <Chip size="small" label={hs.state_label} color={hs.state === 'done' ? 'success' : hs.state === 'failed' ? 'error' : busy ? 'info' : 'default'} />
+                    <Chip size="small" label={hs.state_label} title="מצב ייבוא ההיסטוריה" color={hs.state === 'done' ? 'success' : hs.state === 'failed' ? 'error' : busy ? 'info' : 'default'} />
                 </Box>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
                     פעם אחת: הקריאות הסגורות של Priority מהחודשים שלפני «מעקב מתאריך», כדי שלדוחות יהיה בסיס. לקריאות האלה יש רק תאריכים וסטטוס — בלי זמן עבודה, בלי טקסט ובלי SLA.
@@ -72,11 +72,13 @@ export const SvcHealthPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =>
                 {hs.error && <Alert severity="error" sx={{ mb: 1 }}>{hs.error}</Alert>}
                 {busy && <LinearProgress sx={{ mb: 1 }} />}
                 {canWrite && <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <TextField size="small" type="number" label="חודשים אחורה" value={months} onChange={e => setMonths(Math.max(1, Math.min(36, Number(e.target.value) || 1)))} sx={{ width: 130 }} disabled={busy} />
-                    {!busy ? <Button variant="outlined" data-testid="svc-history-start" onClick={() => {
-                        if (window.confirm(`לייבא את הקריאות הסגורות של ${months} החודשים שלפני «מעקב מתאריך»? כל עמוד של 1000 קריאות הוא קריאת API אחת ל-Priority.`)) act(() => api.svcHistoryStart(months));
-                    }}>ייבוא היסטוריה</Button>
-                        : <Button color="inherit" onClick={() => act(api.svcHistoryCancel)}>עצירת הייבוא</Button>}
+                    <TextField size="small" type="number" label="חודשים אחורה" title="כמה חודשים לפני «מעקב מתאריך» לייבא (1–36)" value={months} onChange={e => setMonths(Math.max(1, Math.min(36, Number(e.target.value) || 1)))} sx={{ width: 130 }} disabled={busy} />
+                    {!busy ? <Tooltip describeChild title="ייבוא היסטוריה — מייבא פעם אחת את הקריאות הסגורות מהחודשים שלפני «מעקב מתאריך» (ברקע; כל 1000 קריאות — קריאת API אחת)">
+                        <Button variant="outlined" data-testid="svc-history-start" onClick={() => {
+                            if (window.confirm(`לייבא את הקריאות הסגורות של ${months} החודשים שלפני «מעקב מתאריך»? כל עמוד של 1000 קריאות הוא קריאת API אחת ל-Priority.`)) act(() => api.svcHistoryStart(months));
+                        }}>ייבוא היסטוריה</Button>
+                    </Tooltip>
+                        : <Tooltip describeChild title="עוצר את הייבוא; מה שכבר נקלט נשאר"><Button color="inherit" onClick={() => act(api.svcHistoryCancel)}>עצירת הייבוא</Button></Tooltip>}
                 </Box>}
             </Paper>
         </Box>

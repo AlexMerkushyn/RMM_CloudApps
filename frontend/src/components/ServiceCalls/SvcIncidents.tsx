@@ -7,8 +7,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
-    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, TextField, Typography,
-} from '@mui/material';
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -44,18 +43,18 @@ const Detail: React.FC<{ id: number | null; onClose: () => void; onChanged: () =
                     <Typography variant="subtitle2" fontWeight={700}>קריאות ({d.tickets.length})</Typography>
                     {d.tickets.map(t => (
                         <Box key={t.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.25 }}>
-                            <RouterLink to={`/service-calls?t=${t.docno}`}><bdi dir="ltr">{t.docno}</bdi></RouterLink>
+                            <RouterLink to={`/service-calls?t=${t.docno}`} title="פתיחת הקריאה בתור"><bdi dir="ltr">{t.docno}</bdi></RouterLink>
                             <Typography variant="body2" sx={{ flex: 1 }}>{t.company || '—'} · {t.details || ''}</Typography>
-                            <Chip size="small" variant="outlined" label={t.state_label} />
-                            {manage && <Button size="small" color="inherit" disabled={busy} onClick={() => run(() => api.svcIncidentRemove(d.id, t.docno), setD)}>הוצאה</Button>}
+                            <Chip size="small" variant="outlined" label={t.state_label} title="המצב של הקריאה בפורטל" />
+                            {manage && <Tooltip describeChild title="הוצאה — הקריאה כבר לא חלק מהתקלה הכללית (היא עצמה לא משתנה)"><span><Button size="small" color="inherit" disabled={busy} onClick={() => run(() => api.svcIncidentRemove(d.id, t.docno), setD)}>הוצאה</Button></span></Tooltip>}
                         </Box>
                     ))}
                     {manage && <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
                         <TextField size="small" placeholder="מספרי קריאות (רווח / פסיק)" value={add} onChange={e => setAdd(e.target.value)} sx={{ flex: 1 }} />
-                        <Button size="small" disabled={busy || !docnosOf(add).length} onClick={() => run(() => api.svcIncidentAdd(d.id, docnosOf(add)), x => {
+                        <Tooltip describeChild title="הוספת הקריאות שמספריהן כתובים לתקלה הכללית"><span><Button size="small" disabled={busy || !docnosOf(add).length} onClick={() => run(() => api.svcIncidentAdd(d.id, docnosOf(add)), x => {
                             setD(x); setAdd('');
                             if (x.result?.skipped.length) enqueueSnackbar(x.result.skipped.map(s => `${s.docno}: ${s.why}`).join(' · '), { variant: 'warning' });
-                        })}>הוספה</Button>
+                        })}>הוספה</Button></span></Tooltip>
                     </Box>}
                     {manage && <Paper variant="outlined" sx={{ p: 1.5, mt: 2, borderRadius: 2 }}>
                         <Typography variant="subtitle2" fontWeight={700}>עדכון ללקוחות</Typography>
@@ -68,10 +67,10 @@ const Detail: React.FC<{ id: number | null; onClose: () => void; onChanged: () =
                             {plan.preview?.map(p => <Typography key={p.docno} variant="body2" sx={{ mt: 0.5, whiteSpace: 'pre-wrap' }}><bdi dir="ltr">{p.docno}</bdi>: {p.text}</Typography>)}
                         </Box>}
                         <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
-                            <Button size="small" variant="outlined" disabled={busy || !text.trim()} onClick={() => run(() => api.svcIncidentUpdate(d.id, text, true), setPlan)} data-testid="svc-incident-preview">תצוגה מקדימה</Button>
-                            {plan && plan.send > 0 && <Button size="small" variant="contained" disabled={busy} onClick={() => run(() => api.svcIncidentUpdate(d.id, text, false), r => {
+                            <Tooltip describeChild title="תצוגה מקדימה — מראה איך העדכון ייראה בכל קריאה ולאילו קריאות הוא יישלח; עוד לא שולח כלום"><span><Button size="small" variant="outlined" disabled={busy || !text.trim()} onClick={() => run(() => api.svcIncidentUpdate(d.id, text, true), setPlan)} data-testid="svc-incident-preview">תצוגה מקדימה</Button></span></Tooltip>
+                            {plan && plan.send > 0 && <Tooltip describeChild title="שולח את העדכון לכל קריאה פתוחה בנפרד, כתשובה ללקוח ב-Priority"><span><Button size="small" variant="contained" disabled={busy} onClick={() => run(() => api.svcIncidentUpdate(d.id, text, false), r => {
                                 enqueueSnackbar(`נשלח ל-${r.send} קריאות`, { variant: 'success' }); setText(''); setPlan(null); api.svcIncident(d.id).then(setD).catch(() => undefined);
-                            })}>שליחה ל-{plan.send} קריאות</Button>}
+                            })}>שליחה ל-{plan.send} קריאות</Button></span></Tooltip>}
                         </Box>
                     </Paper>}
                     {d.updates.length > 0 && <>
@@ -86,7 +85,7 @@ const Detail: React.FC<{ id: number | null; onClose: () => void; onChanged: () =
                 </>}
             </DialogContent>
             <DialogActions>
-                {manage && <Button color="warning" disabled={busy} onClick={() => { if (window.confirm('לסגור את התקלה? הקריאות עצמן נשארות פתוחות.')) run(() => api.svcIncidentClose(d!.id), setD); }}>סגירת התקלה</Button>}
+                {manage && <Tooltip describeChild title="סגירת התקלה הכללית — הקריאות עצמן נשארות פתוחות"><span><Button color="warning" disabled={busy} onClick={() => { if (window.confirm('לסגור את התקלה? הקריאות עצמן נשארות פתוחות.')) run(() => api.svcIncidentClose(d!.id), setD); }}>סגירת התקלה</Button></span></Tooltip>}
                 <Button onClick={onClose}>סגירה</Button>
             </DialogActions>
         </Dialog>
@@ -103,7 +102,7 @@ const NewDialog: React.FC<{ open: boolean; docnos?: string[]; onClose: () => voi
             <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: '8px !important' }}>
                 <TextField size="small" label="כותרת" value={f.title} onChange={e => setF({ ...f, title: e.target.value })} inputProps={{ maxLength: 200, 'data-testid': 'svc-incident-title' }} />
                 <TextField size="small" label="הערות פנימיות (לא נשלחות)" multiline minRows={2} value={f.notes} onChange={e => setF({ ...f, notes: e.target.value })} />
-                <TextField size="small" label="מספרי קריאות" multiline minRows={2} value={f.docnos} onChange={e => setF({ ...f, docnos: e.target.value })} />
+                <TextField size="small" label="מספרי קריאות" title="מספרי הקריאות שקשורות לתקלה, מופרדים ברווח או בפסיק" multiline minRows={2} value={f.docnos} onChange={e => setF({ ...f, docnos: e.target.value })} />
             </DialogContent>
             <DialogActions>
                 <Button color="inherit" onClick={onClose}>ביטול</Button>
@@ -142,12 +141,12 @@ export const IncidentsPanel: React.FC = () => {
     return (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2 }} data-testid="svc-incidents">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}>תקלות כלליות</Typography>
-                {canManage && <Button size="small" variant="outlined" onClick={() => setCreating(true)} data-testid="svc-incident-new">תקלה כללית חדשה</Button>}
+                <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }} title="תקלה אחת שפוגעת בכמה לקוחות — הקריאות שלה מקובצות, והעדכונים ללקוחות נשלחים מכאן לכל קריאה בנפרד">תקלות כלליות</Typography>
+                {canManage && <Tooltip describeChild title="תקלה כללית חדשה — כותרת, הערות פנימיות ומספרי הקריאות שקשורות אליה"><Button size="small" variant="outlined" onClick={() => setCreating(true)} data-testid="svc-incident-new">תקלה כללית חדשה</Button></Tooltip>}
             </Box>
             {shown.length === 0 && <Typography variant="body2" color="text.secondary">אין תקלה כללית פתוחה.</Typography>}
             {shown.map(r => (
-                <Box key={r.id} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, cursor: 'pointer' }} onClick={() => setOpen(r.id)}>
+                <Box key={r.id} title="פתיחת התקלה: הקריאות שלה ועדכון ללקוחות" sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, cursor: 'pointer' }} onClick={() => setOpen(r.id)}>
                     <Chip size="small" color={r.state === 'open' ? 'error' : 'default'} label={r.state === 'open' ? 'פתוחה' : 'נסגרה'} />
                     <Typography variant="body2" fontWeight={600} sx={{ flex: 1 }}>{r.title}</Typography>
                     <Typography variant="caption" color="text.secondary">{r.tickets} קריאות · {when(r.created_at)}</Typography>
@@ -180,10 +179,12 @@ export const IncidentBulkButton: React.FC<{ docnos: string[]; onDone: () => void
     const [creating, setCreating] = useState(false);
     return (
         <>
-            <Button size="small" variant="outlined" color="inherit" onClick={async () => {
-                try { setRows((await api.svcIncidents('open')).incidents); } catch { setRows([]); }
-                setPick(''); setOpen(true);
-            }} data-testid="svc-bulk-incident">תקלה כללית…</Button>
+            <Tooltip describeChild title="תקלה כללית… — מצרף את הקריאות המסומנות לתקלה כללית פתוחה או חדשה; העדכונים ללקוחות נשלחים מ«לוח המנהל»">
+                <Button size="small" variant="outlined" color="inherit" onClick={async () => {
+                    try { setRows((await api.svcIncidents('open')).incidents); } catch { setRows([]); }
+                    setPick(''); setOpen(true);
+                }} data-testid="svc-bulk-incident">תקלה כללית…</Button>
+            </Tooltip>
             <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
                 <DialogTitle>{docnos.length} קריאות לתקלה כללית</DialogTitle>
                 <DialogContent sx={{ pt: '8px !important' }}>

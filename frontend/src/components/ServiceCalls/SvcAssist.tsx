@@ -3,7 +3,7 @@
  * page; DraftButton: «טיוטה עם Claude» fills the reply box — the technician edits and sends it himself. Nothing is stored or sent here.
  */
 import React, { useState } from 'react';
-import { Box, Button, CircularProgress, Paper, TextField, Typography } from '@mui/material';
+import { Box, Button, CircularProgress, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { AutoAwesome as AiIcon } from '@mui/icons-material';
 import { Link as RouterLink } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
@@ -27,12 +27,16 @@ export const AssistPanel: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: res ? 1 : 0 }}>
                 <AiIcon fontSize="small" color="primary" />
                 <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>Claude</Typography>
-                <Button size="small" variant="outlined" disabled={!!busy} onClick={() => ask('summary')} data-testid="svc-assist-summary">
-                    {busy === 'summary' ? <CircularProgress size={16} /> : 'סיכום'}
-                </Button>
-                <Button size="small" variant="outlined" disabled={!!busy} onClick={() => ask('similar')} data-testid="svc-assist-similar">
-                    {busy === 'similar' ? <CircularProgress size={16} /> : 'פתרונות דומים'}
-                </Button>
+                <Tooltip describeChild title="סיכום — Claude מסכם את הקריאה: הבעיה, מה נבדק, מה מעכב ומה עכשיו (הצעה בלבד; פרטים אישיים מוסרים לפני השליחה)">
+                    <span><Button size="small" variant="outlined" disabled={!!busy} onClick={() => ask('summary')} data-testid="svc-assist-summary">
+                        {busy === 'summary' ? <CircularProgress size={16} /> : 'סיכום'}
+                    </Button></span>
+                </Tooltip>
+                <Tooltip describeChild title="פתרונות דומים — Claude מחפש קריאות סגורות דומות ומה פתר אותן (הצעה בלבד)">
+                    <span><Button size="small" variant="outlined" disabled={!!busy} onClick={() => ask('similar')} data-testid="svc-assist-similar">
+                        {busy === 'similar' ? <CircularProgress size={16} /> : 'פתרונות דומים'}
+                    </Button></span>
+                </Tooltip>
             </Box>
             {res?.kind === 'summary' && res.summary && PARTS.map(([k, label]) => res.summary![k] ? (
                 <Box key={k} sx={{ py: 0.5 }}>
@@ -67,9 +71,9 @@ export const DraftButton: React.FC<{ t: SvcTicketCard; onDraft: (text: string) =
     };
     return (
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
-            {!open ? <Button size="small" startIcon={<AiIcon />} onClick={() => setOpen(true)} data-testid="svc-assist-draft-open">טיוטה עם Claude</Button> : <>
+            {!open ? <Tooltip describeChild title="טיוטה עם Claude — Claude כותב טיוטת תשובה ללקוח לתיבה למטה; עורכים ושולחים בעצמכם"><Button size="small" startIcon={<AiIcon />} onClick={() => setOpen(true)} data-testid="svc-assist-draft-open">טיוטה עם Claude</Button></Tooltip> : <>
                 <TextField size="small" label="מה להדגיש (לא חובה)" value={hint} onChange={e => setHint(e.target.value)} sx={{ flex: 1, minWidth: 200 }} inputProps={{ maxLength: 500 }} />
-                <Button size="small" variant="outlined" disabled={busy} onClick={go} data-testid="svc-assist-draft">{busy ? <CircularProgress size={16} /> : 'כתיבת טיוטה'}</Button>
+                <Tooltip describeChild title="כתיבת טיוטה — הטיוטה נכנסת לתיבת התשובה; שום דבר לא נשלח בלי «שליחה ללקוח»"><span><Button size="small" variant="outlined" disabled={busy} onClick={go} data-testid="svc-assist-draft">{busy ? <CircularProgress size={16} /> : 'כתיבת טיוטה'}</Button></span></Tooltip>
                 <Button size="small" color="inherit" onClick={() => setOpen(false)}>ביטול</Button>
             </>}
         </Box>

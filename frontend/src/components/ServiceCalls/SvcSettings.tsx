@@ -67,20 +67,20 @@ export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
             {!s.connection.configured && <Alert severity="warning" sx={{ mb: 2 }}>החיבור המשותף ל-Priority לא הוגדר («חיבור ל-Priority» במודולים).</Alert>}
             {s.connection.mock && <Alert severity="info" sx={{ mb: 2 }}>החיבור ל-Priority במצב MOCK — הסנכרון לא קורא דבר.</Alert>}
             <Panel title="כתיבה ל-Priority" testid="svc-writes" actions={
-                <FormControlLabel disabled={!canWrite} data-testid="svc-writes-switch" control={<Switch checked={s.writes_enabled} color="warning" onChange={async e => {
+                <FormControlLabel disabled={!canWrite} data-testid="svc-writes-switch" title="כתיבה ל-Priority — כשפעילה, מה שעושים בפורטל נשלח ל-Priority («סוג קריאה», הטכנאי, תשובות ללקוח); כשכבויה — הכול נשמר בפורטל והעדכונים ממתינים בתור" control={<Switch checked={s.writes_enabled} color="warning" onChange={async e => {
                     const on = e.target.checked;
-                    if (on && !window.confirm('להפעיל כתיבה ל-Priority? מעכשיו «קח אליי» ומעבר בין מצבים ישנו את הסטטוס והטכנאי של הקריאה ב-Priority.')) return;
+                    if (on && !window.confirm('להפעיל כתיבה ל-Priority? מעכשיו «קח אליי» ומעבר בין מצבים ישנו ב-Priority את «סוג קריאה» ואת הטכנאי (את הסטטוס Priority משנה בעצמו לפי הכללים שלה).')) return;
                     await save({ writes_enabled: on });
                 }} />} label={s.writes_enabled ? 'פעילה' : 'כבויה'} />}>
                 <Typography variant="body2" color="text.secondary">
-                    כשהכתיבה פעילה, «קח אליי» ומעבר בין מצבים בכרטיס הקריאה משנים ב-Priority את הסטטוס ואת הטכנאי (קריאה אחת לכל פעולה, דרך תור עם ניסיונות חוזרים).
-                    כשהיא כבויה — הכול נשמר בפורטל, והעדכונים ממתינים בתור. לפני כל שליחה הפורטל בודק שהסטטוס ב-Priority לא השתנה בינתיים; אם השתנה — לא שולח («התנגשות»).
-                    המעבר ל«נסגרה» ייכשל עד שמנהל Priority יאפשר אותו למשתמש ה-API.
+                    כשהכתיבה פעילה, «קח אליי» ומעבר בין מצבים בכרטיס הקריאה משנים ב-Priority את «סוג קריאה» ואת הטכנאי — אף פעם לא את הסטטוס (קריאה אחת לכל פעולה, דרך תור עם ניסיונות חוזרים).
+                    כשהיא כבויה — הכול נשמר בפורטל, והעדכונים ממתינים בתור. לפני כל שליחה הפורטל בודק ש«סוג קריאה» ב-Priority לא השתנה בינתיים; אם השתנה — לא שולח («התנגשות»).
+                    אם תהליך העבודה ב-Priority לא מרשה מעבר — העדכון יקבל «נכשל» עם ההודעה של Priority.
                 </Typography>
             </Panel>
             <Panel title="מעקב וסנכרון" actions={<>
-                <Chip size="small" color={s.work_time_now ? 'success' : 'default'} label={s.work_time_now ? 'עכשיו: שעות עבודה' : 'עכשיו: מחוץ לשעות העבודה'} />
-                <FormControlLabel disabled={!canWrite} control={<Switch checked={form.auto_sync} onChange={e => setForm({ ...form, auto_sync: e.target.checked })} />}
+                <Chip size="small" color={s.work_time_now ? 'success' : 'default'} label={s.work_time_now ? 'עכשיו: שעות עבודה' : 'עכשיו: מחוץ לשעות העבודה'} title="לפי «שעות עבודה» — קובע באיזה מרווח הסנכרון בודק שינויים עכשיו" />
+                <FormControlLabel disabled={!canWrite} title="סנכרון אוטומטי — הפורטל קורא את הקריאות מ-Priority לבד, לפי המרווחים שלמטה" control={<Switch checked={form.auto_sync} onChange={e => setForm({ ...form, auto_sync: e.target.checked })} />}
                     label={form.auto_sync ? 'סנכרון אוטומטי פעיל' : 'סנכרון אוטומטי כבוי'} />
             </>}>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
@@ -102,18 +102,20 @@ export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 </Box>
                 {canWrite && (
                     <Box sx={{ display: 'flex', gap: 1, mt: 2, flexWrap: 'wrap' }}>
-                        <Button variant="contained" disabled={!dirty || !form.monitor_from || !!busy} data-testid="svc-sync-save" onClick={async () => {
+                        <Tooltip describeChild title="שמירת הגדרות המעקב והסנכרון"><span><Button variant="contained" disabled={!dirty || !form.monitor_from || !!busy} data-testid="svc-sync-save" onClick={async () => {
                             setBusy('save');
                             if (await save({ monitor_from: form.monitor_from || null, auto_sync: form.auto_sync, interval_work_s: form.interval_work_s,
                                 interval_off_s: form.interval_off_s, full_minutes: form.full_minutes, body_minutes: form.body_minutes, daily_call_limit: form.daily_call_limit ? Number(form.daily_call_limit) : null })) setForm(null);
                             setBusy('');
-                        }}>שמירה</Button>
-                        <Button variant="outlined" startIcon={busy === 'sync' || s.running ? <CircularProgress size={14} /> : <SyncIcon />}
+                        }}>שמירה</Button></span></Tooltip>
+                        <Tooltip describeChild title="סנכרון עכשיו — מכניס לתור קריאה אחת של הקריאות מ-Priority, בלי לחכות למרווח הבא (קודם שומרים שינויים)">
+                        <span><Button variant="outlined" startIcon={busy === 'sync' || s.running ? <CircularProgress size={14} /> : <SyncIcon />}
                             disabled={!s.monitor_from || dirty || !!busy || s.running} onClick={async () => {
                                 setBusy('sync');
                                 try { await api.svcSyncNow(); enqueueSnackbar('הסנכרון התחיל — בעוד כמה שניות הקריאות יתעדכנו', { variant: 'info' }); setTimeout(load, 8000); }
                                 catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן להתחיל סנכרון'), { variant: 'error' }); } finally { setBusy(''); }
-                            }}>סנכרון עכשיו</Button>
+                            }}>סנכרון עכשיו</Button></span>
+                        </Tooltip>
                     </Box>
                 )}
             </Panel>
@@ -121,7 +123,7 @@ export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 {!last.at ? <Typography variant="body2" color="text.secondary">עוד לא היה סנכרון.</Typography> : (
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
                         <Typography variant="body2">
-                            {KIND[last.kind || ''] || last.kind} · {dt(last.at)} · {last.ok ? <Chip size="small" color="success" label="הצליח" /> : <Chip size="small" color="error" label="נכשל" />}
+                            {KIND[last.kind || ''] || last.kind} · {dt(last.at)} · {last.ok ? <Chip size="small" color="success" label="הצליח" title="הקריאה האחרונה מ-Priority עברה" /> : <Chip size="small" color="error" label="נכשל" title="הקריאה האחרונה מ-Priority נכשלה — הסיבה מתחת" />}
                             {typeof last.calls === 'number' && <> · {last.calls} קריאות API</>}
                         </Typography>
                         {last.ok && last.counts && <Typography variant="body2" color="text.secondary">
@@ -153,7 +155,7 @@ export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) 
     return (
         <Box data-testid="svc-calendar">
             {!s.calendar.saved && <Alert severity="warning" sx={{ mb: 2 }}>שעות העבודה עוד לא נקבעו. עד השמירה הראשונה המודול פועל לפי ברירת המחדל: ראשון–חמישי 08:00–17:00.</Alert>}
-            <Panel title="ימים ושעות עבודה" actions={<Chip size="small" label="שעון ישראל" />}>
+            <Panel title="ימים ושעות עבודה" actions={<Chip size="small" label="שעון ישראל" title="כל השעות כאן הן לפי שעון ישראל, לא לפי המחשב" />}>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
                     בשעות העבודה הסנכרון בודק שינויים לפי «מרווח בשעות העבודה»; מחוץ להן — לפי «מרווח מחוץ לשעות העבודה». אותן שעות משמשות גם את חישוב ה-SLA.
                 </Typography>
@@ -174,7 +176,7 @@ export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) 
                                             </Box>
                                         ))}
                                         {canWrite && cal.days[d].length < 4 && (
-                                            <Button size="small" startIcon={<AddIcon />} onClick={() => setCal({ ...cal, days: { ...cal.days, [d]: [...cal.days[d], ['08:00', '17:00']] } })}>טווח</Button>
+                                            <Button size="small" startIcon={<AddIcon />} title="הוספת טווח שעות עבודה ליום הזה (עד 4)" onClick={() => setCal({ ...cal, days: { ...cal.days, [d]: [...cal.days[d], ['08:00', '17:00']] } })}>טווח</Button>
                                         )}
                                     </Box>
                                 </TableCell>
@@ -194,7 +196,7 @@ export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) 
                         catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
                     }}>הוספת חגים לשנה</Button>
                 </span></Tooltip>
-                <Button size="small" startIcon={<AddIcon />} onClick={() => setCal({ ...cal, holidays: [...cal.holidays, { date: '', name: '' }] })}>יום</Button>
+                <Button size="small" startIcon={<AddIcon />} title="הוספת יום סגירה או חג ביד — לא נחשב לשעות עבודה" onClick={() => setCal({ ...cal, holidays: [...cal.holidays, { date: '', name: '' }] })}>יום</Button>
             </> : undefined}>
                 {cal.holidays.length === 0 && <Typography variant="body2" color="text.secondary">אין ימים מיוחדים.</Typography>}
                 {cal.holidays.map((h, i) => (
@@ -207,7 +209,7 @@ export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) 
                     </Box>
                 ))}
             </Panel>
-            {canWrite && <Button variant="contained" disabled={(!dirty && s.calendar.saved) || busy} data-testid="svc-calendar-save"
+            {canWrite && <Button variant="contained" title="שמירת הימים, השעות והחגים — משמשים את הסנכרון ואת חישוב ה-SLA" disabled={(!dirty && s.calendar.saved) || busy} data-testid="svc-calendar-save"
                 onClick={async () => { setBusy(true); if (await save({ calendar: { ...cal, holidays: cal.holidays.filter(h => h.date) } })) setCal(null); setBusy(false); }}>שמירת שעות העבודה</Button>}
         </Box>
     );
@@ -247,9 +249,9 @@ export const SvcStatusMapPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
             {canWrite && (
                 <Box sx={{ display: 'flex', gap: 1, mt: 2, flexWrap: 'wrap', alignItems: 'center' }}>
                     <TextField size="small" label="סטטוס נוסף מ-Priority" value={code} onChange={e => setCode(e.target.value)} />
-                    <Button startIcon={<AddIcon />} disabled={!code.trim() || code.trim() in map} onClick={() => { setMap({ ...map, [code.trim()]: 'unassigned' }); setCode(''); }}>הוספה</Button>
+                    <Button startIcon={<AddIcon />} title="הוספת סטטוס של Priority לטבלה, כדי לבחור לו מצב בפורטל" disabled={!code.trim() || code.trim() in map} onClick={() => { setMap({ ...map, [code.trim()]: 'unassigned' }); setCode(''); }}>הוספה</Button>
                     <Box sx={{ flex: 1 }} />
-                    <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ status_map: map })) setMap(null); }}>שמירה</Button>
+                    <Button variant="contained" title="שמירת המיפוי: איזה מצב בפורטל מקבלת קריאה בכל סטטוס של Priority" disabled={!dirty} onClick={async () => { if (await save({ status_map: map })) setMap(null); }}>שמירה</Button>
                 </Box>
             )}
         </Panel>
@@ -298,7 +300,7 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                     </Box>
                 </Box>
             ))}
-            {canWrite && <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
+            {canWrite && <Button variant="contained" title="שמירת מה שנכתב ל-Priority בכל מעבר" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
         </Panel>
     );
 };
@@ -315,16 +317,16 @@ export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     }, [enqueueSnackbar]);
     if (!data) return null;
     return (
-        <Panel title="תבניות לתשובה ללקוח" testid="svc-templates" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} onClick={() => setEdit({ title: '', body: '', active: true })}>תבנית</Button> : undefined}>
+        <Panel title="תבניות לתשובה ללקוח" testid="svc-templates" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} title="תבנית חדשה לתשובה ללקוח" onClick={() => setEdit({ title: '', body: '', active: true })}>תבנית</Button> : undefined}>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
                 בכרטיס הקריאה, ב«תשובה ללקוח», בוחרים תבנית — והטקסט נכנס לתיבה, עם הפרטים של הקריאה, לפני השליחה. משתנים:{' '}
-                {Object.entries(data.vars).map(([k, l]) => <Chip key={k} size="small" variant="outlined" label={`{${k}} — ${l}`} sx={{ mr: 0.5, mb: 0.5 }} />)}
+                {Object.entries(data.vars).map(([k, l]) => <Chip key={k} size="small" variant="outlined" label={`{${k}} — ${l}`} title={`כותבים {${k}} בטקסט, ובקריאה הוא מוחלף ב${l}`} sx={{ mr: 0.5, mb: 0.5 }} />)}
             </Typography>
             {edit && (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 2 }}>
                     <TextField size="small" label="שם" value={edit.title} onChange={e => setEdit({ ...edit, title: e.target.value })} />
                     <TextField size="small" label="טקסט" multiline minRows={3} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} />
-                    <FormControlLabel control={<Switch checked={edit.active} onChange={e => setEdit({ ...edit, active: e.target.checked })} />} label="פעילה" />
+                    <FormControlLabel title="רק תבנית פעילה מופיעה ב«תבנית» בכרטיס הקריאה" control={<Switch checked={edit.active} onChange={e => setEdit({ ...edit, active: e.target.checked })} />} label="פעילה" />
                     <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
                         <Button size="small" onClick={() => setEdit(null)}>ביטול</Button>
                         <Button size="small" variant="contained" onClick={async () => {
@@ -342,8 +344,8 @@ export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
                         <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'pre-wrap' }}>{t.body}</Typography>
                     </Box>
                     {canWrite && <>
-                        <Button size="small" onClick={() => setEdit({ id: t.id, title: t.title, body: t.body, active: t.active })}>עריכה</Button>
-                        <IconButton size="small" aria-label={`מחיקת ${t.title}`} onClick={async () => { if (window.confirm(`למחוק את «${t.title}»?`)) setData(await api.svcTemplateDelete(t.id)); }}><DeleteIcon fontSize="small" /></IconButton>
+                        <Button size="small" title="עריכת התבנית" onClick={() => setEdit({ id: t.id, title: t.title, body: t.body, active: t.active })}>עריכה</Button>
+                        <IconButton size="small" aria-label={`מחיקת ${t.title}`} title="מחיקת התבנית (אחרי אישור)" onClick={async () => { if (window.confirm(`למחוק את «${t.title}»?`)) setData(await api.svcTemplateDelete(t.id)); }}><DeleteIcon fontSize="small" /></IconButton>
                     </>}
                 </Box>
             ))}
@@ -367,7 +369,7 @@ export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 המנהל משתנה מיום ליום ויכול להיות כל משתמש בפורטל. ביום שלו הוא יכול לשבץ קריאות לכל אחד ולתכנן יציאות לאחרים, ומקבל בפעמון את הקריאות שאף אחד לא לקח.
                 בלי מנהל תורן — את ההתראות מקבל כל מי שיש לו «שיבוץ וניהול». את המנהל קובעים ב«לוח המנהל».
             </Typography>
-            <FormControlLabel disabled={!canWrite} control={<Switch checked={s.duty_self} onChange={e => save({ duty_self: e.target.checked })} />}
+            <FormControlLabel disabled={!canWrite} title="כשדולק — כל מי שעובד על קריאות יכול לקבוע את עצמו מנהל תורן להיום ב«לוח המנהל»" control={<Switch checked={s.duty_self} onChange={e => save({ duty_self: e.target.checked })} />}
                 label="כל מי שעובד על קריאות יכול ללחוץ «אני מנהל/ת תורן/ית היום»" />
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1.5, flexWrap: 'wrap' }}>
                 <TextField size="small" type="number" label="קריאה בלי מטפל — התראה למנהל אחרי (דקות)" value={value} disabled={!canWrite} onChange={e => setMins(e.target.value)} sx={{ minWidth: 300 }} />
@@ -420,7 +422,7 @@ export const SvcTechniciansPanel: React.FC<{ canWrite: boolean }> = ({ canWrite 
                                             renderInput={p => <TextField {...p} placeholder="—" inputProps={{ ...p.inputProps, 'aria-label': `שם ב-Priority של ${u.username}` }} />} />
                                     </TableCell>
                                     <TableCell align="left">
-                                        {canWrite && changed && <Button size="small" variant="outlined" onClick={async () => {
+                                        {canWrite && changed && <Button size="small" variant="outlined" title="שמירת השם של המשתמש ב-Priority — הוא נכתב כטכנאי כשהמשתמש לוקח קריאה" onClick={async () => {
                                             try { await api.svcSetTechnician(u.id, (edit[u.id] || '').trim() || null); enqueueSnackbar('נשמר', { variant: 'success' }); load(); }
                                             catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
                                         }}>שמירה</Button>}
@@ -599,7 +601,7 @@ export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
                 <Typography variant="caption" color="text.secondary">לקריאת VIP «בלי מטפל» ו«בלי תנועה» מתריעים אחרי האחוז הזה מהזמן (ברירת מחדל 50%)</Typography>
             </Box>
             {canWrite && <Box sx={{ mt: 1 }}>
-                <Button size="small" variant="contained" disabled={!dirty} onClick={async () => {
+                <Button size="small" variant="contained" title="שמירת הזמנים של הכללים האוטומטיים" disabled={!dirty} onClick={async () => {
                     if (await save({ auto_rules: { ...ar, ...Object.fromEntries(AUTO_LIMITS.map(([k]) => [k, Number(val(k))])) } })) setNums({});
                 }}>שמירת הזמנים</Button>
             </Box>}
@@ -623,7 +625,7 @@ export const SvcOptionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 העלות נספרת שם. כל בקשה נרשמת ביומן הפעולות.
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-                <FormControlLabel disabled={!canWrite} control={<Switch checked={ai.enabled} onChange={e => save({ options: { ...s.options, ai: { ...ai, enabled: e.target.checked } } })} />}
+                <FormControlLabel disabled={!canWrite} title="מציג בדף הקריאה «סיכום», «פתרונות דומים» ו«טיוטה עם Claude» — הצעות בלבד" control={<Switch checked={ai.enabled} onChange={e => save({ options: { ...s.options, ai: { ...ai, enabled: e.target.checked } } })} />}
                     label="Claude בקריאות" data-testid="svc-ai-enabled" />
                 <TextField select size="small" label="מודל" value={ai.model} disabled={!canWrite} sx={{ minWidth: 200 }}
                     onChange={e => save({ options: { ...s.options, ai: { ...ai, model: e.target.value } } })}>
@@ -645,10 +647,10 @@ const SvcNoticeOptions: React.FC<{ canWrite: boolean; s: SvcSettings; save: (d: 
                 «עדכון ללקוח» — בדף הקריאה, מי שהקריאה אצלו (או המנהל התורן) פותח טקסט מוכן, עורך ושולח מייל לאיש הקשר — רק לכתובת שלו ב«עובדים»,
                 מהדואר היוצא של המערכת. שום דבר לא נשלח לבד. לקריאה סגורה אפשר לצרף קישור לסקר: דירוג 1–5 והערה, פעם אחת, בדף ציבורי בלי כניסה.
             </Typography>
-            <FormControlLabel disabled={!canWrite} control={<Switch checked={nt.enabled} onChange={e => save({ options: { ...s.options, notify: { enabled: e.target.checked }, survey: e.target.checked ? sv : { ...sv, enabled: false } } })} />}
+            <FormControlLabel disabled={!canWrite} title="מציג בדף הקריאה את «עדכון ללקוח…» — מייל ידני לאיש הקשר" control={<Switch checked={nt.enabled} onChange={e => save({ options: { ...s.options, notify: { enabled: e.target.checked }, survey: e.target.checked ? sv : { ...sv, enabled: false } } })} />}
                 label="עדכון ללקוח" data-testid="svc-notify-enabled" />
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', mt: 1 }}>
-                <FormControlLabel disabled={!canWrite || !nt.enabled || !sv.public_url} control={<Switch checked={sv.enabled} onChange={e => save({ options: { ...s.options, survey: { ...sv, enabled: e.target.checked } } })} />}
+                <FormControlLabel disabled={!canWrite || !nt.enabled || !sv.public_url} title="מאפשר לצרף לעדכון של קריאה סגורה קישור לסקר (צריך «עדכון ללקוח» וכתובת ציבורית)" control={<Switch checked={sv.enabled} onChange={e => save({ options: { ...s.options, survey: { ...sv, enabled: e.target.checked } } })} />}
                     label="סקר שביעות רצון" />
                 <TextField size="small" label="הכתובת הציבורית (https)" placeholder="https://portal.example.co.il" value={url} disabled={!canWrite} sx={{ minWidth: 280, flex: 1 }}
                     onChange={e => setUrl(e.target.value)} inputProps={{ dir: 'ltr' }} />

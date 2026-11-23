@@ -40,11 +40,11 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
                     {ready ? <TicketBadges t={t} /> : <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}><bdi dir="ltr">{docno}</bdi></Typography>}
                     <Box sx={{ flex: 1 }} />
                     <PriorityRefreshButton docno={docno} onQueued={fast} />
-                    <Tooltip title="פתיחת דף הקריאה המלא">
+                    <Tooltip describeChild title="דף מלא — פתיחת הקריאה בדף משלה, על כל המסך">
                         <Button component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(docno)}`} size="small" variant="outlined" startIcon={<OpenIcon sx={{ fontSize: 16 }} />}
                             data-testid="svc-open-page" sx={{ height: 30 }}>דף מלא</Button>
                     </Tooltip>
-                    <IconButton size="small" aria-label="סגירה" onClick={onClose}><CloseIcon fontSize="small" /></IconButton>
+                    <Tooltip describeChild title="סגירת החלון וחזרה לתור (Esc)"><IconButton size="small" aria-label="סגירה" onClick={onClose}><CloseIcon fontSize="small" /></IconButton></Tooltip>
                 </Box>
                 {ready && <>
                     <Typography sx={{ fontSize: 19, fontWeight: 600, mt: 0.75, lineHeight: 1.35 }}>{t.details || '—'}</Typography>
@@ -55,17 +55,19 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
                 {err ? <Box sx={{ p: 2.5 }}><Alert severity="error">{err}</Alert></Box> : !ready ? <Box textAlign="center" py={4}><CircularProgress /></Box> : <>
                     <Box sx={{ px: 2.5, py: 1.75, borderBottom: 1, borderColor: SVC.border }} data-testid="svc-work">
                         <SlaBars t={t} />
-                        {t.state === 'waiting' && t.wait_reason_label && !t.can_work && <Typography variant="body2" sx={{ mb: 1 }}>ממתינה: {t.wait_reason_label}</Typography>}
+                        {t.state === 'waiting' && t.wait_reason_label && !t.can_work && <Typography variant="body2" sx={{ mb: 1 }} title="למה הקריאה ממתינה">ממתינה: {t.wait_reason_label}</Typography>}
                         <TicketWork t={t} onCard={onCard} reload={reload} />
-                        {!t.can_work && t.owner && <Typography variant="body2" color="text.secondary">בטיפול של {t.owner}</Typography>}
+                        {!t.can_work && t.owner && <Typography variant="body2" color="text.secondary" title="הקריאה אצל טכנאי אחר — רק הוא מעביר אותה הלאה">בטיפול של {t.owner}</Typography>}
                     </Box>
                     <Box sx={{ borderBottom: 1, borderColor: SVC.border }}>
+                        <Tooltip describeChild title={details ? 'קיפול פרטי הקריאה' : 'פתיחת פרטי הקריאה: הפרטים מ-Priority, תוויות ומעקב, הגעה / מעבדה / הצעת מחיר, ציוד, שיחות ועוד'} placement="top">
                         <Box role="button" tabIndex={0} onClick={() => setDetails(!details)} onKeyDown={e => { if (e.key === 'Enter') setDetails(!details); }} data-testid="svc-peek-details"
                             sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2.5, py: 1.25, cursor: 'pointer', '&:hover': { bgcolor: SVC.elevated } }}>
                             <Typography sx={{ fontSize: 14.5, fontWeight: 600 }}>פרטי הקריאה</Typography>
                             <Typography sx={{ fontSize: 12.5, color: SVC.hint, flex: 1 }}>לקוח, חוזה, מכשיר, תוויות</Typography>
                             {details ? <LessIcon fontSize="small" /> : <ExpandIcon fontSize="small" />}
                         </Box>
+                        </Tooltip>
                         <Collapse in={details} unmountOnExit>
                             <Box sx={{ px: 2.5, pb: 2 }}>
                                 <TicketDetailsGrid t={t} owner />

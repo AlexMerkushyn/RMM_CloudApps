@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
-import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Typography } from '@mui/material';
+import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Typography, Tooltip } from '@mui/material';
 import type { TpMyDevice } from '../../types/telephony';
 import { DevicePickDialog } from '../Telephony/TpDevicePick';
 import { CallMade as OutIcon, CallReceived as InIcon, Star as StarIcon } from '@mui/icons-material';
@@ -20,11 +20,11 @@ const dur = (s: number | null) => (s == null ? '' : `${Math.floor(s / 60)}:${Str
 
 const CallLine: React.FC<{ c: SvcCallRow; children?: React.ReactNode }> = ({ c, children }) => (
     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, flexWrap: 'wrap' }}>
-        {c.direction === 'out' ? <OutIcon fontSize="small" color="action" /> : <InIcon fontSize="small" color="action" />}
-        <Typography variant="body2">{when(c.started_at)}</Typography>
-        {c.number && <Typography variant="body2" dir="ltr">{c.number}</Typography>}
-        {c.ext && <Chip size="small" variant="outlined" label={`פנימי ${c.ext}`} />}
-        <Chip size="small" variant="outlined" color={c.disposition === 'answered' ? 'success' : 'default'} label={`${c.disposition_label || '—'}${c.duration_s ? ` · ${dur(c.duration_s)}` : ''}`} />
+        <Tooltip describeChild title={c.direction === 'out' ? 'שיחה יוצאת' : 'שיחה נכנסת'}>{c.direction === 'out' ? <OutIcon fontSize="small" color="action" /> : <InIcon fontSize="small" color="action" />}</Tooltip>
+        <Typography variant="body2" title="מתי השיחה התחילה">{when(c.started_at)}</Typography>
+        {c.number && <Typography variant="body2" dir="ltr" title="המספר החיצוני של השיחה">{c.number}</Typography>}
+        {c.ext && <Tooltip describeChild title="המספר הפנימי שענה / התקשר"><Chip size="small" variant="outlined" label={`פנימי ${c.ext}`} /></Tooltip>}
+        <Tooltip describeChild title="איך השיחה הסתיימה, ומשך השיחה (דקות:שניות)"><Chip size="small" variant="outlined" color={c.disposition === 'answered' ? 'success' : 'default'} label={`${c.disposition_label || '—'}${c.duration_s ? ` · ${dur(c.duration_s)}` : ''}`} /></Tooltip>
         <Box sx={{ flex: 1 }} />
         {children}
     </Box>
@@ -42,12 +42,14 @@ export const CallsBlock: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
     };
     return (
         <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2 }} data-testid="svc-calls">
-            <Typography variant="subtitle2" fontWeight={700}>שיחות</Typography>
+            <Typography variant="subtitle2" fontWeight={700} title="שיחות מ«טלפוניה» שקושרו לקריאה, והצעות לקישור">שיחות</Typography>
             {calls.linked.map(c => (
                 <CallLine key={c.id} c={c}>
-                    {c.timed ? <Chip size="small" color="success" variant="outlined" label="נרשם כזמן" />
-                        : t.can_work && c.mine && c.duration_s ? <Button size="small" disabled={busy} onClick={() => run(() => api.svcCallTime(t.docno, c.id), 'נרשם זמן «טלפון»')} data-testid="svc-call-time">רישום כזמן</Button> : null}
-                    {t.can_work && !c.timed && <Button size="small" color="inherit" disabled={busy} onClick={() => run(() => api.svcCallUnlink(t.docno, c.id))}>ביטול קישור</Button>}
+                    {c.timed ? <Tooltip describeChild title="השיחה כבר נרשמה כזמן «טלפון» על הקריאה"><Chip size="small" color="success" variant="outlined" label="נרשם כזמן" /></Tooltip>
+                        : t.can_work && c.mine && c.duration_s ? <Tooltip describeChild title="רישום כזמן — מוסיף לקריאה רשומת זמן «טלפון» באורך השיחה (לא פעמיים על אותו זמן)">
+                            <span><Button size="small" disabled={busy} onClick={() => run(() => api.svcCallTime(t.docno, c.id), 'נרשם זמן «טלפון»')} data-testid="svc-call-time">רישום כזמן</Button></span>
+                        </Tooltip> : null}
+                    {t.can_work && !c.timed && <Tooltip describeChild title="ביטול קישור — השיחה כבר לא תהיה קשורה לקריאה"><span><Button size="small" color="inherit" disabled={busy} onClick={() => run(() => api.svcCallUnlink(t.docno, c.id))}>ביטול קישור</Button></span></Tooltip>}
                 </CallLine>
             ))}
             {calls.hidden > 0 && <Typography variant="caption" color="text.secondary">ועוד {calls.hidden} שיחות שאין לך הרשאה לראות</Typography>}
@@ -55,7 +57,7 @@ export const CallsBlock: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>שיחות מהמספר של איש הקשר — לקשר לקריאה?</Typography>
                 {calls.suggested.map(c => (
                     <CallLine key={c.id} c={c}>
-                        {t.can_work && <Button size="small" disabled={busy} onClick={() => run(() => api.svcCallLink(t.docno, c.id))} data-testid="svc-call-link">קישור</Button>}
+                        {t.can_work && <Tooltip describeChild title="קישור — מקשר את השיחה לקריאה"><span><Button size="small" disabled={busy} onClick={() => run(() => api.svcCallLink(t.docno, c.id))} data-testid="svc-call-link">קישור</Button></span></Tooltip>}
                     </CallLine>
                 ))}
             </>}
@@ -84,14 +86,14 @@ export const CallTicketsDialog: React.FC<{ callId: string | null; canWrite: bool
                     : rows.length === 0 ? <Typography color="text.secondary">אין קריאות פתוחות של החברה או של המספר.</Typography>
                         : rows.map(t => (
                             <Box key={t.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.75, borderBottom: 1, borderColor: 'divider', flexWrap: 'wrap' }}>
-                                {t.vip && <StarIcon color="warning" fontSize="small" />}
-                                <RouterLink to={`/service-calls?t=${t.docno}`} onClick={close}><bdi dir="ltr">{t.docno}</bdi></RouterLink>
+                                {t.vip && <Tooltip describeChild title="קריאת VIP"><StarIcon color="warning" fontSize="small" /></Tooltip>}
+                                <Tooltip describeChild title="פתיחת הקריאה בתור"><RouterLink to={`/service-calls?t=${t.docno}`} onClick={close}><bdi dir="ltr">{t.docno}</bdi></RouterLink></Tooltip>
                                 <Typography variant="body2" sx={{ flex: 1, minWidth: 140 }}>{t.details || '—'}{t.contact_name ? ` · ${t.contact_name}` : ''}</Typography>
                                 <Chip size="small" variant="outlined" label={t.state_label} />
-                                {t.linked ? <Chip size="small" color="success" label="מקושרת" />
-                                    : canWrite && callId && <Button size="small" onClick={async () => {
+                                {t.linked ? <Tooltip describeChild title="השיחה כבר מקושרת לקריאה הזו"><Chip size="small" color="success" label="מקושרת" /></Tooltip>
+                                    : canWrite && callId && <Tooltip describeChild title="קישור — מקשר את השיחה לקריאה הזו"><Button size="small" onClick={async () => {
                                         try { await api.svcCallLink(t.docno, callId); setTick(x => x + 1); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הקישור נכשל'), { variant: 'error' }); }
-                                    }}>קישור</Button>}
+                                    }}>קישור</Button></Tooltip>}
                             </Box>
                         ))}
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>הקריאות של החברה של השיחה, וקריאות שאיש הקשר שלהן מתקשר מהמספר הזה.</Typography>
@@ -121,7 +123,7 @@ export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void }> = ({
     }, [t.docno]);
     const tel = t.contact_phone ? `tel:${t.contact_phone.replace(/[^\d+]/g, '')}` : null;
     if (!opts) return null;
-    if (opts.length === 0) return tel ? <a href={tel} data-testid="svc-tel">התקשרות</a> : null;
+    if (opts.length === 0) return tel ? <a href={tel} data-testid="svc-tel" title="התקשרות — פותח את אפליקציית הטלפון של המכשיר שבידך">התקשרות</a> : null;
     const number = opts.find(n => n.which === which)?.number || opts[0].number;
     const dial = async (device: TpMyDevice | null) => {
         setBusy(true);
@@ -142,7 +144,9 @@ export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void }> = ({
     };
     return (
         <>
-            <Button size="small" disabled={busy} onClick={start} data-testid="svc-dial" sx={{ minWidth: 0, py: 0, px: 0.75, verticalAlign: 'baseline' }}>התקשרות</Button>
+            <Tooltip describeChild title="התקשרות — המרכזייה מצלצלת במכשיר שתבחר/י, וכשעונים היא מחייגת למספר של הקריאה">
+                <span><Button size="small" disabled={busy} onClick={start} data-testid="svc-dial" sx={{ minWidth: 0, py: 0, px: 0.75, verticalAlign: 'baseline' }}>התקשרות</Button></span>
+            </Tooltip>
             <DevicePickDialog open={!!devices} number={number} devices={devices || []} busy={busy} onPick={dial} onClose={() => setDevices(null)}
                 footer={tel && <Typography variant="body2" color="text.secondary">או מהמכשיר שבידכם: <a href={tel} data-testid="svc-tel" onClick={() => setDevices(null)}>חיוג ישיר</a></Typography>}>
                 {opts.length > 1 && <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 1.5 }} data-testid="svc-dial-numbers">
