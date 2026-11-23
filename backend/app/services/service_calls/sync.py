@@ -50,6 +50,7 @@ EVENT_TEXT = {
     "prio_file": "נוסף קובץ לקריאה ב-Priority",
     "call_type": "«סוג קריאה» ב-Priority השתנה",
     "state_from_priority": "המצב בפורטל השתנה לפי Priority",
+    "owner_from_priority": "המטפל בפורטל השתנה לפי הטכנאי ב-Priority",
 }
 
 
@@ -238,6 +239,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
     border = cfg.day_start(monitor_from)
     docnos = [r.get("DOCNO") for r in rows if r.get("DOCNO")]
     have = {t.docno: t for t in (await db.execute(select(SvcTicket).where(SvcTicket.docno.in_(docnos)))).scalars().all()} if docnos else {}
+    owners = await _owner_maps(db, [t.id for t in have.values()])
     for r in rows:
         docno = _s(r.get("DOCNO"), 16)
         if not docno:
@@ -257,12 +259,17 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             db.add(t)
             await db.flush()
             _event(db, t, "new", {"status": f["prio_status"], "technician": f["prio_technician"]}, now)
+            await _follow_owner(db, t, f["prio_technician"], False, rules, owners, now)
             counts["new"] += 1
             have[docno] = t
             touched.append(t)
             continue
         t.synced_at = now
         if t.prio_hash == h:
+            # the same row as before — still, a ticket whose portal owner is not Priority's technician is put right
+            if await _follow_owner(db, t, f["prio_technician"], False, rules, owners, now):
+                t.version = (t.version or 1) + 1
+                touched.append(t)
             continue
         counts["changed"] += 1
         if f["prio_status"] != t.prio_status:
@@ -288,7 +295,8 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
         if not t.vip and cfg.is_vip(f["prio_status"], f["call_type"], rules):
             t.vip, t.vip_source = True, "priority"
             _event(db, t, "vip", {}, now)
-        if f["prio_technician"] != t.prio_technician:
+        tech_changed = f["prio_technician"] != t.prio_technician
+        if tech_changed:
             _event(db, t, "technician", {"before": t.prio_technician, "after": f["prio_technician"]}, now)
         if t.prio_active and not f["prio_active"]:
             _event(db, t, "closed", {"status": f["prio_status"]}, now)
@@ -300,6 +308,8 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
         if t.company_id is None and f["custname"]:
             t.company_id = companies.get(f["custname"].upper())
         t.prio_hash = h
+        # the portal's owner follows Priority's technician (owner 2026-11-23)
+        moved = await _follow_owner(db, t, f["prio_technician"], tech_changed, rules, owners, now) or moved
         if moved:
             # only a change of the portal's state (or Priority's «active») makes an open card stale — a new status / technician /
             # call type alone does not (owner 2026-11-23: after every write the next read gave «הקריאה עודכנה בינתיים»)
@@ -307,6 +317,54 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
         touched.append(t)
     counts["contacts"] = await match_contacts(db, [t for t in touched if t.company_id], now)
     return counts
+
+
+UNSENT = ("pending", "failed", "conflict")
+
+
+async def _owner_maps(db: AsyncSession, ticket_ids: list[int]) -> dict:
+    """For `_follow_owner`: Priority login → portal user (active users with a «שם ב-Priority»), user → login, and the tickets
+    with a write of the portal not sent yet (theirs wins — Priority will get it)."""
+    from app.models.service_calls import SvcOutbox, SvcTechnician
+    from app.models.user import User
+    pairs = (await db.execute(select(SvcTechnician.priority_login, SvcTechnician.user_id).join(User, User.id == SvcTechnician.user_id)
+                              .where(SvcTechnician.priority_login.isnot(None), User.is_active.is_(True)))).all()
+    unsent = set((await db.execute(select(SvcOutbox.ticket_id).where(SvcOutbox.ticket_id.in_(ticket_ids), SvcOutbox.state.in_(UNSENT)))).scalars().all()) \
+        if ticket_ids else set()
+    return {"user": {lg: uid for lg, uid in pairs}, "login": {uid: lg for lg, uid in pairs}, "unsent": unsent}
+
+
+async def _follow_owner(db: AsyncSession, t: SvcTicket, login: Optional[str], changed: bool, rules: dict, maps: dict, now: datetime) -> bool:
+    """Owner 2026-11-23: the portal's owner = the portal user of Priority's technician («שם ב-Priority» on «טכנאים»). The
+    «nobody yet» logins («מעבדה», «ODATA») and a technician who is not a portal user mean no owner. It is applied when the
+    technician changed in Priority, when the ticket has no owner and the technician is a portal user, and when the owner has a
+    Priority login of their own that is not the technician (their own write would have put it there). Never on a closed ticket,
+    or while the portal's own write to this ticket waits / failed (it will change Priority). Returns whether the owner changed.
+    «משויכת» without an owner becomes «ממתינה להקצאה» and «ממתינה להקצאה» with one — «משויכת»; the old owner's timer on the
+    ticket stops and a waiting hand-over is cancelled."""
+    if t.state in ("closed", "final", "cancelled") or not t.prio_active or t.id in maps["unsent"]:
+        return False
+    target = None if not login or login in rules["unassigned_logins"] else maps["user"].get(login)
+    if target == t.owner_id:
+        return False
+    if not (changed or t.owner_id is None or t.owner_id in maps["login"]):
+        return False                     # an owner without a Priority login: nothing to compare with
+    from app.models.user import User
+    from app.services.service_calls import timer
+    from app.services.service_calls.transfers import cancel_open
+    before = await db.get(User, t.owner_id) if t.owner_id else None
+    after = await db.get(User, target) if target else None
+    t.owner_id = target
+    if target and t.state == "unassigned":
+        t.state, t.state_since = "assigned", now
+    elif not target and t.state == "assigned":
+        t.state, t.state_since = "unassigned", now
+    await cancel_open(db, t.id, "הטכנאי הוחלף ב-Priority")
+    if before is not None:
+        await timer.stop(db, before, commit=False, only_ticket=t.id, note="הטכנאי הוחלף ב-Priority")
+    name = lambda u: (u.full_name or u.username) if u else None   # noqa: E731
+    _event(db, t, "owner_from_priority", {"before": name(before), "after": name(after), "technician": login}, now)
+    return True
 
 
 async def match_contacts(db: AsyncSession, tickets: list[SvcTicket], now: datetime) -> int:

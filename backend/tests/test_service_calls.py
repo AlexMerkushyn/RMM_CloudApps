@@ -326,7 +326,7 @@ def test_sync_full_and_delta(env):
     fake = FakeClient()
     fake.put("SVT26000001", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)))
     fake.put("SVT26000003", STARTDATE=_t(now - timedelta(days=1)), STATUSDATE=_t(now - timedelta(days=1)), CALLSTATUSCODE="שירות VIP", CUSTNAME="SVT999")
-    fake.put("SVT26000004", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), CALLSTATUSCODE="לביצוע", TECHNICIANLOGIN="אלכס")
+    fake.put("SVT26000004", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), CALLSTATUSCODE="לביצוע", TECHNICIANLOGIN="svtאלכס")     # no portal user has it
     # production: the initial status «שיבוץ טכנאי», VIP by the call type, the bots' technician «מעבדה»
     fake.put("SVT26000005", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), CALLSTATUSCODE="שיבוץ טכנאי",
              CALLTYPECODE="VIP", TECHNICIANLOGIN="מעבדה")
@@ -343,7 +343,7 @@ def test_sync_full_and_delta(env):
     t3, _ = c.portal.call(_ticket, "SVT26000003")
     assert t3.vip and t3.vip_source == "priority" and t3.company_id is None and t3.state == "unassigned"
     t4, _ = c.portal.call(_ticket, "SVT26000004")
-    assert t4.state == "assigned" and t4.prio_technician == "אלכס"
+    assert t4.state == "assigned" and t4.prio_technician == "svtאלכס" and t4.owner_id is None
     assert c.portal.call(_ticket, "SVT26000002")[0] is None
 
     # an unchanged second read changes nothing
@@ -2759,12 +2759,11 @@ def test_bulk_state_change(env, monkeypatch):
     assert pv["ok"] == 2 and all(r["text"].startswith("תיסגר — כפילות") for r in pv["rows"])
     assert "אצל svctest_worker" in {r["docno"]: r["text"] for r in pv["rows"]}["SVT26000302"]
     assert c.get("/api/service-calls/tickets/SVT26000301", headers=h["tech"]).json()["state"] == "unassigned"
-    # «ממתינה» needs someone working on it and a future date
+    # «ממתינה»: also a ticket nobody has (owner 2026-11-23); a date, when given, in the future
     until = (now + timedelta(days=1)).isoformat()
     wait = {"action": "state", "docnos": docs[:2], "state": "waiting", "wait_reason": "customer", "follow_up_at": until, "dry_run": True}
     pv = c.post("/api/service-calls/bulk", headers=h["bulker"], json=wait).json()
-    assert {r["docno"]: r["ok"] for r in pv["rows"]} == {"SVT26000301": False, "SVT26000302": True}
-    assert {r["docno"]: r["text"] for r in pv["rows"]}["SVT26000301"] == "אין לה מטפל"
+    assert {r["docno"]: r["ok"] for r in pv["rows"]} == {"SVT26000301": True, "SVT26000302": True}
     past = (now - timedelta(hours=1)).isoformat()
     assert c.post("/api/service-calls/bulk", headers=h["bulker"], json={**wait, "follow_up_at": past}).status_code == 422
     # the bulk right is not a single-ticket right: someone else's ticket from its card still needs «קח אליי»
@@ -2921,3 +2920,56 @@ def test_priority_call_type_leads_and_live_card(env, monkeypatch):
     assert c.post("/api/service-calls/tickets/SVT26000052/refresh", headers=h["tech"]).status_code == 429
     assert queued == ["SVT26000052"]
     assert c.post("/api/service-calls/tickets/SVT26000052/refresh", headers=h["none"]).status_code == 403
+
+
+def test_owner_follows_priority_technician(env, monkeypatch):
+    """Owner 2026-11-23: the technician changed in Priority changes the portal's owner (by «שם ב-Priority»); «מעבדה» / an
+    unknown login = no owner; an ownerless ticket whose technician is a portal user gets them; a write of the portal still waiting
+    wins; bulk «ממתינה» needs no owner."""
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    assert c.put(f"/api/service-calls/technicians/{env.users['worker']}", headers=h["admin"], json={"priority_login": "svtw"}).status_code == 200
+    assert c.put(f"/api/service-calls/technicians/{env.users['other']}", headers=h["admin"], json={"priority_login": "svto"}).status_code == 200
+    fake.put("SVT26000061", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    fake.put("SVT26000062", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="svtw")
+    c.portal.call(_run, "full", fake, now)
+    card = lambda d: c.get(f"/api/service-calls/tickets/{d}", headers=h["worker"]).json()
+    a, b = card("SVT26000061"), card("SVT26000062")
+    assert a["owner"] is None and a["state"] == "unassigned"
+    assert b["owner"] and b["state"] == "assigned" and b["mine"]          # a new ticket of a portal user's login: theirs
+    # someone in Priority gives 61 to «svto» → the owner follows, «ממתינה להקצאה» → «משויכת»
+    v = a["version"]
+    fake.put("SVT26000061", TECHNICIANLOGIN="svto")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=1))
+    a = card("SVT26000061")
+    assert a["state"] == "assigned" and a["owner"] and not a["mine"] and a["version"] > v
+    _, ev = c.portal.call(_ticket, "SVT26000061")
+    assert "owner_from_priority" in ev
+    # …then to «svtw»
+    fake.put("SVT26000061", TECHNICIANLOGIN="svtw")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=2))
+    assert card("SVT26000061")["mine"]
+    # …back to «מעבדה» → no owner, «ממתינה להקצאה»
+    fake.put("SVT26000061", TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=3))
+    a = card("SVT26000061")
+    assert a["owner"] is None and a["state"] == "unassigned"
+    # a write of the portal still waiting wins: «קח אליי» by «other» queued, Priority meanwhile says «svtw» — the owner stays
+    ho = c.post("/api/service-calls/tickets/SVT26000061/take", headers=h["other"], json={"version": a["version"]})
+    assert ho.status_code == 200
+    fake.put("SVT26000061", TECHNICIANLOGIN="svtw", STATUSDATE=_t(now + timedelta(minutes=4)))
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=4))
+    assert not card("SVT26000061")["mine"] and card("SVT26000061")["owner"] == ho.json()["owner"]
+    # bulk «ממתינה» for a ticket nobody has (owner 2026-11-23: not required)
+    fake.put("SVT26000063", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="ODATA")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=5))
+    assert card("SVT26000063")["owner"] is None
+    body = {"action": "state", "docnos": ["SVT26000063"], "state": "waiting", "wait_reason": "other"}
+    pv = c.post("/api/service-calls/bulk", headers=h["bulker"], json={**body, "dry_run": True}).json()
+    assert pv["ok"] == 1, pv
+    r = c.post("/api/service-calls/bulk", headers=h["bulker"], json={**body, "dry_run": False}).json()
+    got = card("SVT26000063")
+    assert r["ok"] == 1 and got["state"] == "waiting" and got["owner"] is None, (r, got["state"], got["events"][:3])

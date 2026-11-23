@@ -5,7 +5,7 @@ The queue's own tools (CONCEPT.md §9, stage 2e).
 * Mass actions (Т05) with a preview and a result per ticket: «שיבוץ ל…» (a manager — `manager.is_manager`) and «שחרור» (only my
   own tickets). Each ticket goes through the same single action as from its card (version check, outbox), never a bulk UPDATE.
 * «שינוי מצב» (owner 2026-11-22): «נסגרה» / «ממתינה» for several tickets — only with `service_calls.bulk_state` (its own permission,
-  not given to the manager of the day), also tickets of others; each through `actions.move(bulk=True)`. The preview runs the same
+  not given to the manager of the day), also tickets of others and of nobody (owner 2026-11-23: «ממתינה» needs no owner either); each through `actions.move(bulk=True)`. The preview runs the same
   refusals (`state_refusal`) so «יבוצע» means it will.
 """
 from __future__ import annotations
@@ -60,8 +60,6 @@ async def state_refusal(db: AsyncSession, t: SvcTicket, state: str) -> Optional[
     from app.services.service_calls.actions import BULK_FROM_UNASSIGNED
     if t.state == state:
         return "כבר במצב הזה"
-    if state == "waiting" and not t.owner_id:
-        return "אין לה מטפל"
     allowed = cfg.PERSON_MOVES.get(t.state, set()) | (BULK_FROM_UNASSIGNED if t.state == "unassigned" else set())
     if state not in allowed:
         return f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES.get(state, state)}»"
