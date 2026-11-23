@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.47.0] - 2026-11-23
+
 - **Deploy:** one migration `i5l7n9p1r3t5` — the technicians' entries already read from Priority («תאריך …» … «בברכה,» + name), kept as the customer's with the author «תאריך», become the technicians' replies (on DEV 1436 rows). `update.sh` runs it.
 - **«קריאות שירות» — ещё правки владельца** (2026-11-23):
   - **Переписка:** сообщения клиента слева, техника справа (как в Priority); в «פנימי» мои заметки справа, коллег — слева.
