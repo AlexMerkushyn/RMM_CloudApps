@@ -230,6 +230,10 @@ def parse_workbook(data: bytes) -> tuple[list[ImportRow], list[str]]:
         wb.close()
 
 
+def _words(v) -> str:
+    return re.sub(r"\s+", " ", str(v or "")).strip()
+
+
 def _normalize_row(row: ImportRow) -> ImportRow:
     f = row.fields
     if not f.get("NAME"):
@@ -299,16 +303,29 @@ def execute_row(client: PriorityAPIClient, custname: str, row: ImportRow) -> Non
         row.status = "skipped"
         return
 
-    def send(fields: dict) -> None:
-        if row.action == "update":
-            client.update_company_contact(custname, row.key, fields)
-        else:
+    def send(fields: dict) -> str:
+        """Writes the row; returns a note when Priority kept another name than the file's."""
+        if row.action != "update":
             client.create_company_contact(custname, fields)
+            return ""
+        # NAME is part of the subform's key — Priority answers its PATCH «200» and keeps the old name (2026-11-23):
+        # the other columns go to the subform, a new name through PHONEBOOK, and the answer is checked
+        new, old = _words(fields.get("NAME")), _words(row.key.get("NAME"))
+        rest = {k: v for k, v in fields.items() if k != "NAME"}
+        if rest:
+            client.update_company_contact(custname, row.key, rest)
+        if not new or sorted(new.split()) == sorted(old.split()):
+            return ""
+        answer = client.rename_contact(row.key, fields["NAME"])
+        kept = _words((answer or {}).get("NAME")) if answer else new
+        if sorted(kept.split()) != sorted(new.split()):
+            return f"השם לא שונה ב-Priority (נשאר «{kept or old}»)"
+        return ""
 
     try:
-        send(row.fields)
-        row.status = "ok"
-        row.message = "עודכן" if row.action == "update" else "נוצר"
+        note = send(row.fields)
+        row.status = "partial" if note else "ok"
+        row.message = ("עודכן" if row.action == "update" else "נוצר") + (f" · {note}" if note else "")
         return
     except PriorityError as exc:
         first_error = str(exc)
@@ -318,9 +335,9 @@ def execute_row(client: PriorityAPIClient, custname: str, row: ImportRow) -> Non
             return
 
     try:
-        send(core)
+        note = send(core)
         dropped = ", ".join(FIELD_LABELS.get(k, k) for k in row.fields if k not in CORE_FIELDS)
         row.status = "partial"
-        row.message = f"נשמרו רק הפרטים הבסיסיים (לא נשמרו: {dropped}). Priority דחה: {first_error}"
+        row.message = f"נשמרו רק הפרטים הבסיסיים (לא נשמרו: {dropped}). Priority דחה: {first_error}" + (f" · {note}" if note else "")
     except PriorityError as exc:
         row.status, row.message = "error", str(exc)

@@ -21,7 +21,7 @@ import { DialButton } from './SvcCalls';
 import { KmsButton } from './SvcKnowledge';
 import { IncidentBanner } from './SvcIncidents';
 import { MentionList, NoteComposer } from './SvcTeam';
-import { FileList, UploadButton } from './SvcFiles';
+import { FileList, PrioFileList, UploadButton } from './SvcFiles';
 import { INTERNAL_ACCEPT } from './svcFileTypes';
 import { Composer, MessageList, OutboxList, TicketActions } from './SvcTicketParts';
 import { DraftButton } from './SvcAssist';
@@ -52,14 +52,14 @@ export const TicketBadges: React.FC<{ t: SvcTicketCard; sla?: boolean; prefix?: 
     </>
 );
 
-/** customer (link to the file), contact (link to «עובדים»), phone + «התקשרות» + the PBX dial, opened, owner */
+/** customer (link to the file), contact (link to «עובדים»), phone + «התקשרות» (asks the number / my device — DialButton), opened, owner */
 export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full?: boolean }> = ({ t, onReload, full }) => (
     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 0.75, fontSize: 13.5, color: 'text.secondary' }}>
         <span>לקוח: {t.company_id && t.company ? <Link component={RouterLink} to={`/portfolio/${t.company_id}`}>{t.company}</Link> : (t.company || t.cust_des || '—')}</span>
         {(t.employee || t.contact_name) && <span>· {t.employee && t.company_id
             ? <><Link component={RouterLink} to={`/portfolio/${t.company_id}/employees`}>{t.employee.name}</Link>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
             : t.contact_name}</span>}
-        {t.contact_phone && <span>· <bdi dir="ltr">{t.contact_phone}</bdi> <a href={`tel:${t.contact_phone.replace(/[^\d+]/g, '')}`} data-testid="svc-tel">התקשרות</a> <DialButton t={t} onDone={onReload} /></span>}
+        {t.contact_phone && <span>· <bdi dir="ltr">{t.contact_phone}</bdi> <DialButton t={t} onDone={onReload} /></span>}
         {full && <span>· נפתחה {dt(t.started_at)}</span>}
         {full && t.owner && <span>· מטפל: {t.owner}</span>}
         {!t.company && <Chip size="small" label="לקוח לא מקושר" sx={{ height: 20 }} />}
@@ -116,28 +116,41 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
             </Tabs>
             <Box sx={{ p: { xs: 1.5, md: 2 }, ...pad }}>
                 {tab === 'chat' && <Box data-testid="svc-chat">
-                    {t.mine && t.prio_active && <DraftButton t={t} onDraft={text => setDraft(d => ({ text, n: d.n + 1 }))} />}
-                    {t.mine && t.prio_active && <Composer key={draft.n} initialText={draft.text} label="תשובה ללקוח…" button="שליחה ללקוח" testid="svc-reply"
-                        confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
-                        templates={t.templates} onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />}
-                    <MessageList items={chat} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
-                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', mt: 1.5 }}>
+                    {/* owner 2026-11-22 («Service Calls v2»): a conversation, oldest first, the reply box under it */}
+                    <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mb: 1.25 }}>
+                        <Typography sx={{ fontSize: 15, fontWeight: 600 }}>היסטוריית התכתבות</Typography>
+                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-chat-count">{chat.length === 1 ? 'הודעה אחת' : `${chat.length} הודעות`}</Typography>
+                    </Box>
+                    <MessageList chat items={chat} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
+                    <PrioFileList docno={t.docno} files={t.prio_files || []} />
+                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', mt: 1.25 }}>
                         {t.full_text && <Button size="small" variant="text" onClick={() => setFull(!full)} sx={{ fontSize: 13, px: 0.5, minWidth: 0 }} data-testid="svc-full-toggle">
                             {full ? 'הסתרת הטקסט המלא' : 'הצגת הטקסט המלא מ-Priority'}</Button>}
                         {t.body_read_at && <Typography variant="caption" color="text.secondary">הטקסט נקרא מ-Priority {dt(t.body_read_at)}</Typography>}
                     </Box>
                     {full && t.full_text && <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', bgcolor: SVC.elevated, p: 1.5, borderRadius: 2, mt: 1 }} data-testid="svc-full">{t.full_text}</Typography>}
+                    {t.mine && t.prio_active && <Box sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: SVC.border }}>
+                        <DraftButton t={t} onDraft={text => setDraft(d => ({ text, n: d.n + 1 }))} />
+                        <Composer key={draft.n} initialText={draft.text} label="תשובה ללקוח… (תתווסף לטקסט הקריאה ב-Priority)" button="שליחה ללקוח" testid="svc-reply"
+                            confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
+                            templates={t.templates} onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />
+                    </Box>}
                 </Box>}
                 {tab === 'internal' && <Box data-testid="svc-internal">
                     <TaskList t={t} onCard={onCard} />
                     <MentionList t={t} onCard={onCard} />
-                    {t.can_work && <NoteComposer t={t} onCard={onCard} />}
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
                         <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }}>קבצים פנימיים</Typography>
                         {t.can_work && <UploadButton label="קובץ פנימי" accept={INTERNAL_ACCEPT} testId="svc-file-upload" upload={async f => onCard(await api.svcFileUpload(t.docno, f))} />}
                     </Box>
                     <FileList files={t.files} onChanged={reload} />
-                    <MessageList items={internal} empty="אין הערות פנימיות." />
+                    {/* owner 2026-11-22: the internal notes look like the conversation with the customer — oldest first, the box under it */}
+                    <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mt: 2, mb: 1.25 }}>
+                        <Typography sx={{ fontSize: 15, fontWeight: 600 }}>הערות פנימיות</Typography>
+                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }} data-testid="svc-internal-count">{internal.length === 1 ? 'הערה אחת' : `${internal.length} הערות`}</Typography>
+                    </Box>
+                    <MessageList chat items={internal} empty="אין הערות פנימיות." />
+                    {t.can_work && <Box sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: SVC.border }}><NoteComposer t={t} onCard={onCard} /></Box>}
                 </Box>}
                 {tab === 'timeline' && <Box data-testid="svc-timeline">
                     {t.events.map((e, i) => (

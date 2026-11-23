@@ -11,7 +11,7 @@ import AttachFileIcon from '@mui/icons-material/AttachFile';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
-import type { SvcFile } from '../../types/serviceCalls';
+import type { SvcFile, SvcPrioFile } from '../../types/serviceCalls';
 
 const size = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const when = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '');
@@ -60,5 +60,63 @@ export const UploadButton: React.FC<{ label: string; accept: string; upload: (fi
             <input ref={ref} type="file" hidden accept={accept} onChange={pick} data-testid={testId ? `${testId}-input` : undefined} />
             <Button size="small" variant="outlined" color="inherit" startIcon={<AttachFileIcon />} disabled={busy} onClick={() => ref.current?.click()} data-testid={testId}>{label}</Button>
         </>
+    );
+};
+
+/**
+ * «קבצים מ-Priority» (owner 2026-11-22): the ticket's attachments in Priority — a customer's e-mail attachments, files the office attached.
+ * The same file sent several times (an e-mail signature «image001.png») is one row with «N פעמים». A click asks the server: the first time
+ * the worker reads the file from Priority (one paid call), the row shows «מוריד…» and is asked again until it is kept; then it downloads.
+ */
+export const PrioFileList: React.FC<{ docno: string; files: SvcPrioFile[] }> = ({ docno, files }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [busy, setBusy] = useState<Record<number, boolean>>({});
+    const [state, setState] = useState<Record<number, SvcPrioFile>>({});
+    if (!files.length) return null;
+    const groups = new Map<string, { f: SvcPrioFile; n: number }>();
+    for (const f of files) {
+        const k = `${f.name}|${f.size ?? ''}`;
+        const g = groups.get(k);
+        if (!g) groups.set(k, { f, n: 1 }); else { g.n += 1; if (f.num > g.f.num) g.f = f; }
+    }
+    const open = async (f: SvcPrioFile) => {
+        setBusy(b => ({ ...b, [f.id]: true }));
+        try {
+            for (let i = 0; i < 40; i += 1) {              // ~60 seconds at most
+                const r = await api.svcPrioFileFetch(docno, f.id);
+                setState(s => ({ ...s, [f.id]: r }));
+                if (r.ready) { await api.svcPrioFileDownload(f.id, f.name); return; }
+                if (r.state !== 'pending') { enqueueSnackbar(r.error || r.state_label || 'לא ניתן להוריד את הקובץ', { variant: 'warning', autoHideDuration: 8000 }); return; }
+                await new Promise(res => setTimeout(res, 1500));
+            }
+            enqueueSnackbar('הקובץ עוד לא הגיע מ-Priority — נסו שוב בעוד רגע', { variant: 'info' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'ההורדה נכשלה'), { variant: 'error' });
+        } finally {
+            setBusy(b => ({ ...b, [f.id]: false }));
+        }
+    };
+    return (
+        <Box sx={{ mt: 1.5 }} data-testid="svc-prio-files">
+            <Typography sx={{ fontSize: 13.5, fontWeight: 600, mb: 0.5 }}>קבצים מ-Priority</Typography>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                {[...groups.values()].map(({ f, n }) => {
+                    const cur = state[f.id] || f;
+                    const note = busy[f.id] ? 'מוריד…' : cur.state === 'unavailable' || cur.state === 'failed' ? cur.state_label : '';
+                    return (
+                        <Tooltip key={f.id} title={cur.error || (n > 1 ? `נשלח ${n} פעמים` : 'הורדה')}>
+                            <Button size="small" variant="outlined" color="inherit" onClick={() => open(f)} disabled={!!busy[f.id]} data-testid="svc-prio-file"
+                                startIcon={<AttachFileIcon sx={{ fontSize: 16 }} />}
+                                sx={{ textTransform: 'none', borderColor: '#CFD8DC', borderRadius: '8px', maxWidth: '100%', justifyContent: 'flex-start', fontWeight: 400 }}>
+                                <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}><bdi>{f.name}</bdi></Box>
+                                <Box component="span" sx={{ color: 'text.secondary', fontSize: 12, ml: 0.75, flexShrink: 0 }}>
+                                    {[n > 1 ? `${n} פעמים` : '', f.size ? size(f.size) : '', note].filter(Boolean).join(' · ')}
+                                </Box>
+                            </Button>
+                        </Tooltip>
+                    );
+                })}
+            </Box>
+        </Box>
     );
 };

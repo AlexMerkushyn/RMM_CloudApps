@@ -9,6 +9,7 @@ import { SnackbarProvider } from 'notistack';
 import { LoginPage } from './pages/LoginPage';
 import FeedbackButton from './components/Feedback/FeedbackButton';
 import { CallWatcher } from './components/Telephony/CallWatcher';
+import { SvcAssignWatcher } from './components/ServiceCalls/SvcAssignWatcher';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { RequireAuth, HomeRedirect } from './components/RequireAuth';
@@ -188,6 +189,7 @@ function App() {
                 <Footer />
                 <FeedbackButton />
                 <CallWatcher />
+                <SvcAssignWatcher />
                </HelpGate>
               </SettingsProvider>
             </AuthProvider>

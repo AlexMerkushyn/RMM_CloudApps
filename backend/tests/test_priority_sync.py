@@ -59,7 +59,17 @@ class FakePriority:
 
     def update(self, custname, key, fields):
         self.calls.append(("PATCH", custname, dict(key), dict(fields)))
-        self._find(custname, key).update(fields)
+        rec = self._find(custname, key)
+        # like Priority (test company 11599, 2026-11-23): NAME is the subform's key — «200», the old name stays
+        rec.update({k: v for k, v in fields.items() if k != "NAME"})
+        return dict(rec)
+
+    def rename(self, custname, key, name):
+        """PATCH PHONEBOOK(FIRMA, NAMEA) {NAME} — where NAME is an ordinary column."""
+        self.calls.append(("RENAME", custname, dict(key), name))
+        rec = self._find(custname, key)
+        rec["NAME"] = name
+        return dict(rec)
 
     def delete(self, custname, key):
         self.calls.append(("DELETE", custname, dict(key)))
@@ -211,7 +221,7 @@ def test_sync_rules(ctx, monkeypatch):
             await db.commit()
     client.portal.call(turn_on)
     opts = normalize({"enabled": True})
-    writes = lambda: [c for c in fake.calls if c[0] in ("POST", "PATCH", "DELETE")]       # noqa: E731
+    writes = lambda: [c for c in fake.calls if c[0] in ("POST", "PATCH", "RENAME", "DELETE")]       # noqa: E731
     base = f"/api/companies/{cid}/employees"
 
     # «בדיקה»: the same e-mail is only a suggestion; a contact nobody looks like → a new employee; nothing written
@@ -964,7 +974,7 @@ def test_pull_never_writes_and_never_loses_unsent(ctx, monkeypatch):
             await db.commit()
             return ident.priority_changes(e)
     assert set(client.portal.call(change_on_portal)) == {"fields", "status", "password"}
-    writes = lambda: [c for c in fake.calls if c[0] in ("POST", "PATCH", "DELETE")]       # noqa: E731
+    writes = lambda: [c for c in fake.calls if c[0] in ("POST", "PATCH", "RENAME", "DELETE")]       # noqa: E731
 
     async def employee():
         async with AsyncSessionLocal() as db:
@@ -1130,6 +1140,105 @@ def test_one_click_write_finds_a_stale_contact_key(ctx, monkeypatch):
     fake.contacts["P1"] = []
     r = client.post(f"/api/companies/{cid}/employees/{renamed}/service-main", headers=h["emp"], json={"value": True})
     assert r.status_code == 409 and "לא נמצא ב-Priority" in r.json()["detail"]
+
+
+def test_rename_goes_through_phonebook_and_priority_answer_is_checked(ctx, monkeypatch):
+    """Owner's bug 2026-11-23 (test company 11599, «אלכס בודק» → «אלכס בודק 2»): the portal PATCHed the new name into the
+    subform's key, Priority answered «200» and kept the old name, and the portal said it was sent. A new name goes through
+    PHONEBOOK (NAME is an ordinary column there), the other columns through the subform; what Priority answers is checked —
+    a value it did not keep waits, marked, and is never reported as sent; a name «sent» that way before is a person's choice."""
+    import uuid as _uuid
+    from app.models.employee import EmployeeHistory
+    client, cid, h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "אלכס בודק", "FIRM": "F1", "PHONE": 61, "EMAIL": "rn@x.co.il", "POSITIONDES": "מנהל",
+                            "INACTIVE": None, "EPIL_SITEPASS": "Pri-1"},
+                           {"NAME": "ישן בפריוריטי", "FIRM": "F1", "PHONE": 62, "EMAIL": "old@x.co.il", "INACTIVE": None,
+                            "EPIL_SITEPASS": "Pri-2"}]
+    cid_ = _uuid.UUID(cid)
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            out = []
+            for name, mail, phone, pos in (("אלכס בודק", "rn@x.co.il", 61, "מנהל"), ("חדש שלא נשמר", "old@x.co.il", 62, None)):
+                e = Employee(company_id=cid_, full_name=name, email=mail, position=pos, extra_data={},
+                             site_password_enc=__import__("app.services.site_password", fromlist=["x"]).encrypt(f"Pri-{phone - 60}"),
+                             priority_key={"custname": "P1", "NAME": name, "FIRM": "F1", "id": str(phone)},
+                             priority_fields={"_sync": {"NAME": engine.canon("NAME", name), "EMAIL": mail, "POSITIONDES": pos or "",
+                                                        "INACTIVE": "", "PHONE": str(phone)}})
+                db.add(e)
+                await db.flush()
+                out.append(e.id)
+            # the second one: «sent» before the fix — the history says the portal pushed this name, Priority kept its own
+            db.add(EmployeeHistory(company_id=cid_, employee_id=out[1], source="manual", action="push",
+                                   changes=[{"field": "NAME", "label": "שם מלא", "old": "ישן בפריוריטי", "new": "חדש שלא נשמר"}]))
+            await db.commit()
+            return [str(x) for x in out]
+    eid, legacy = client.portal.call(add)
+
+    async def factory(_db):
+        return fake
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
+
+    async def turn_on():
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            row.options = normalize({"enabled": True, "create_on_portal": False})
+            await db.commit()
+    client.portal.call(turn_on)
+    opts = normalize({"enabled": True, "create_on_portal": False})
+    base = f"/api/companies/{cid}/employees"
+
+    async def emp(x):
+        async with AsyncSessionLocal() as db:
+            return await db.get(Employee, _uuid.UUID(x))
+    try:
+        # 0. the name «sent» before the fix: the pull does not take Priority's name silently — a person chooses
+        r = _run(client, cid, fake, opts)
+        assert r["status"] == "ok", r
+        e = client.portal.call(emp, legacy)
+        assert e.full_name == "ישן בפריוריטי" and e.priority_key["NAME"] == "ישן בפריוריטי"
+        assert e.proposed["NAME"]["new"] == "חדש שלא נשמר" and "Priority לא שמרה אותו" in e.proposed["NAME"]["conflict"]["why"]
+        assert not [c for c in fake.calls if c[0] in ("POST", "PATCH", "RENAME")]                # the pull writes nothing
+        assert client.portal.call(emp, eid).priority_fields["_sync"]["NAME"] == engine.canon("NAME", "אלכס בודק")
+
+        # 1. a new name and a position: the position in the subform PATCH (by the old key), the name through PHONEBOOK
+        r = client.put(f"{base}/{eid}", headers=h["emp"], json={"full_name": "אלכס בודק 2", "position": "יועץ"})
+        assert r.status_code == 200, r.text
+        r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]})
+        assert r.status_code == 200 and r.json()["counts"]["update"] == 1, r.text
+        patch = next(c for c in fake.calls if c[0] == "PATCH")
+        assert patch[2] == {"NAME": "אלכס בודק", "FIRM": "F1"} and "NAME" not in patch[3] and patch[3]["POSITIONDES"] == "יועץ"
+        assert ("RENAME", "P1", {"NAME": "אלכס בודק", "FIRM": "F1"}, "אלכס בודק 2") in fake.calls
+        assert fake.contacts["P1"][0]["NAME"] == "אלכס בודק 2"
+        e = client.portal.call(emp, eid)
+        assert e.full_name == "אלכס בודק 2" and e.position == "יועץ" and not e.proposed and e.priority_key["NAME"] == "אלכס בודק 2"
+
+        # 2. Priority answers with another name (it did not keep ours): not reported as sent — it waits, marked
+        fake.rename = lambda custname, key, name: (fake.calls.append(("RENAME", custname, dict(key), name)), dict(fake._find(custname, key)))[1]
+        r = client.put(f"{base}/{eid}", headers=h["emp"], json={"full_name": "אלכס בודק 3"})
+        assert r.status_code == 200, r.text
+        r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]})
+        assert r.status_code == 200, r.text
+        e = client.portal.call(emp, eid)
+        assert e.priority_key["NAME"] == "אלכס בודק 2" and e.full_name == "אלכס בודק 2", (e.full_name, e.priority_key)
+        assert e.proposed["NAME"]["new"] == "אלכס בודק 3" and "לא נשמר" in e.proposed["NAME"]["refused"], e.proposed
+        async def last_push():
+            async with AsyncSessionLocal() as db:
+                return (await db.execute(select(EmployeeHistory).where(EmployeeHistory.employee_id == _uuid.UUID(eid),
+                                                                       EmployeeHistory.action == "push")
+                                         .order_by(EmployeeHistory.id.desc()).limit(1))).scalars().first()
+        hp = client.portal.call(last_push)
+        assert "לא נשמר: שם מלא" in hp.note and not [x for x in (hp.changes or []) if x["field"] == "NAME"], (hp.note, hp.changes)
+
+    finally:
+        async def rm():
+            async with AsyncSessionLocal() as db:
+                await db.execute(delete(EmployeeHistory).where(EmployeeHistory.company_id == cid_))
+                await db.execute(delete(Employee).where(Employee.company_id == cid_))
+                await db.commit()
+        client.portal.call(rm)
 
 
 def test_excel_employees_push_says_what_really_happened(ctx, monkeypatch):

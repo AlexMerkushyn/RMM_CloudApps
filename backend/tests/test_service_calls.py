@@ -132,6 +132,11 @@ class FakeClient:
             from app.services.mail2priority.priority_client import PriorityError
             docno = re.search(r"DOCNO='([^']+)'", path).group(1)
             r = self.rows[docno]
+            m = re.search(r"/EXTFILES_SUBFORM\((\d+)\)$", path)
+            if m:                                   # one attachment: the whole file as a data: URI (or a path on Priority's server)
+                assert method == "GET" and "EXTFILENAME" in params["$select"]
+                f = next(x for x in r.get("_files", []) if x["EXTFILENUM"] == int(m.group(1)))
+                return {"EXTFILENUM": f["EXTFILENUM"], "EXTFILEDES": f["EXTFILEDES"], "EXTFILENAME": f["_data"]}
             if path.endswith("/DOCTEXT_Q_2_SUBFORM"):
                 if method == "GET":
                     return {"TEXT": r.get("_body", "")}
@@ -165,9 +170,13 @@ class FakeClient:
         flt = params["$filter"]
         if "DOCNO eq" in flt:
             want = set(re.findall(r"DOCNO eq '([^']+)'", flt))
-            if params.get("$expand") == "DOCTEXT_Q_2_SUBFORM":
+            if params.get("$expand", "").startswith("DOCTEXT_Q_2_SUBFORM"):
                 assert "TYPE" in params["$select"]
-                return {"value": [{"DOCNO": d, "TYPE": "Q", "DOCTEXT_Q_2_SUBFORM": {"TEXT": r.get("_body", "")}} for d, r in self.rows.items() if d in want]}
+                sel = re.search(r"EXTFILES_SUBFORM\(\$select=([^)]*)\)", params["$expand"])
+                assert sel and "EXTFILENAME" not in sel.group(1), "the list never asks for the files themselves"
+                keep = sel.group(1).split(",")
+                return {"value": [{"DOCNO": d, "TYPE": "Q", "DOCTEXT_Q_2_SUBFORM": {"TEXT": r.get("_body", "")},
+                                   "EXTFILES_SUBFORM": [{k: f.get(k) for k in keep} for f in r.get("_files", [])]} for d, r in self.rows.items() if d in want]}
             return {"value": [r for d, r in self.rows.items() if d in want]}
         since = datetime.fromisoformat(re.search(r"ge (\S+?Z)", flt).group(1).replace("Z", "+00:00"))
         if "ACTIVEFLAG eq 'N'" in flt:            # the history import: closed, STARTDATE in [ge, lt)
@@ -594,6 +603,21 @@ def test_take_move_and_push(env, monkeypatch):
     # «הקריאות שלי»
     mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True, "q": "SVT"}).json()
     assert [r["docno"] for r in mine["rows"]] == ["SVT26000032"]
+    # owner 2026-11-22: every column sorts on the server (the list is paged); an unknown key keeps the old order
+    def order(**p):
+        return [r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "active": True, **p}).json()["rows"]]
+    up, down = order(sort="docno", dir="asc"), order(sort="docno", dir="desc")
+    assert len(up) >= 3 and up == sorted(up) and down == sorted(up, reverse=True)
+    rank = ["unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab", "closed", "final", "cancelled"]
+    rows = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "sort": "state", "dir": "asc"}).json()["rows"]
+    assert [rank.index(r["state"]) for r in rows] == sorted(rank.index(r["state"]) for r in rows)
+    rows = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "sort": "owner", "dir": "asc"}).json()["rows"]
+    owners = [r["owner"] for r in rows]
+    assert owners == sorted([o for o in owners if o], key=str.lower) + [None] * owners.count(None)      # nobody — last
+    for key in ("flags", "details", "contact_name", "sla", "started_at"):
+        assert c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT", "sort": key, "dir": "asc"}).status_code == 200
+    assert order(sort="nope") == order()
+    assert c.get("/api/service-calls/tickets", headers=h["worker"], params={"sort": "docno", "dir": "sideways"}).status_code == 422
 
 
 
@@ -617,6 +641,25 @@ def test_body_parsing():
     assert es[2].text == "טקסט ישן בלי כותרת"
     assert bd.new_part("", "abc") == "abc" and bd.new_part("abc", "abc") == "" and bd.new_part("abc", "new\nabc") == "new" and bd.new_part("abc", "abx") is None
     assert bd.plain("<p>a &amp; b&nbsp;c</p><script>alert(1)</script>") == "a & b c"
+
+
+def test_body_due_owned_tickets_not_every_run():
+    """Priority is paid per call: an owned ticket's body every WORK_BODY_MINUTES, a card open in a browser every run."""
+    from types import SimpleNamespace as T
+    now = datetime.now(timezone.utc)
+    fresh = now - timedelta(minutes=1)
+    stale = now - timedelta(minutes=sync.WORK_BODY_MINUTES + 1)
+    rows = [T(docno="OWN_FRESH", owner_id=1, state="in_progress", body_read_at=fresh, started_at=now),
+            T(docno="OWN_STALE", owner_id=1, state="waiting", body_read_at=stale, started_at=now),
+            T(docno="OWN_NEVER", owner_id=1, state="assigned", body_read_at=None, started_at=now),
+            T(docno="OPEN_FRESH", owner_id=None, state="unassigned", body_read_at=fresh, started_at=now),
+            T(docno="IDLE_RECENT", owner_id=None, state="unassigned", body_read_at=stale, started_at=now),
+            T(docno="IDLE_OLD", owner_id=None, state="unassigned", body_read_at=now - timedelta(minutes=61), started_at=now),
+            T(docno="CLOSED_OWN", owner_id=1, state="closed", body_read_at=stale, started_at=now)]
+    got = [t.docno for t in sync.body_due(rows, {"OPEN_FRESH"}, now, 60)]
+    assert set(got) == {"OWN_STALE", "OWN_NEVER", "OPEN_FRESH", "IDLE_OLD"}
+    assert got[-1] == "IDLE_OLD"                      # the hot / owned ones first
+    assert sync.body_due(rows[:1], set(), now, 60) == []
 
 
 def test_body_reply_and_notes(env, monkeypatch):
@@ -971,6 +1014,19 @@ def test_duty_assign_and_dashboard(env, monkeypatch):
         assert card["owner"] == f"{PREFIX}_other" and card["state"] == "assigned"
         assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע"}      # the technician waits for «תחילת טיפול» (Priority's rule)
         assert card["events"][0]["text"] == "שובצה ע״י המנהל"
+        # owner 2026-11-22: the note is an internal note of the ticket (it was only in the timeline's small print) …
+        note = next(m for m in card["messages"] if m["kind"] == "internal")
+        assert note["text"] == f"שיבוץ ל-{PREFIX}_other: דחוף" and note["mine"] is True
+        assert c.get("/api/service-calls/tickets/SVT26000081", headers=h["other"]).json()["messages"][0]["mine"] is False
+        # … and the receiver gets the pop-up (and the bell) — not the manager who assigned
+        pop = c.get("/api/service-calls/assigned/mine", headers=h["other"]).json()["items"]
+        assert [(x["docno"], x["note"], x["by"]) for x in pop] == [("SVT26000081", "דחוף", f"{PREFIX}_worker")]
+        assert c.get("/api/service-calls/assigned/mine", headers=h["worker"]).json()["items"] == []
+        bell_other = c.get("/api/notifications", headers=h["other"]).json()["items"]
+        assert any(i["title"] == "שובצה אליך קריאה: SVT26000081" and "הערה: דחוף" in i["text"] for i in bell_other)
+        # «הקריאות שלי»: the tabs count only my tickets
+        mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True}).json()
+        assert mine["by_state"].get("assigned", 0) >= 1 and "unassigned" not in mine["by_state"], mine["by_state"]
         # «שיבוץ וניהול» sets another day's manager; the self switch off stops self-claims
         assert c.put("/api/service-calls/duty", headers=h["lead"], json={"user_id": env.users["other"], "day": tomorrow.isoformat()}).status_code == 200
         c.put("/api/service-calls/settings", headers=h["admin"], json={"duty_self": False})
@@ -2279,6 +2335,67 @@ def test_tags_due_and_bulk(env, monkeypatch):
     assert r["ok"] == 2 and c.get("/api/service-calls/tickets/SVT26000242", headers=h["tech"]).json()["due_at"]
     r = c.post("/api/service-calls/bulk", headers=h["other"], json={"action": "tag_remove", "docnos": docs, "tag": "SVT-מבצע", "dry_run": False}).json()
     assert r["ok"] == 2
+
+
+def test_priority_attachments_list_and_open(env, monkeypatch, tmp_path):
+    """Owner 2026-11-22: the ticket's attachments in Priority. The list comes with the body (no file content, no extra call); a file is
+    read from Priority only when a person opens it (one call «svc_file» in the worker), then kept and served as an attachment."""
+    import base64
+    from app.routers import service_calls as router
+    from app.services.service_calls import files as svc_files, prio_files
+    monkeypatch.setattr(svc_files, "STORE", tmp_path)
+    queued = []
+    monkeypatch.setattr(router, "_queue_files", lambda: queued.append(1))
+    monkeypatch.setattr(sync, "hot_now", lambda: {"SVT26000061"})
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    pdf = b"%PDF-1.4\n%svt\n"
+    fake = FakeClient()
+    fake.put("SVT26000061", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), _body="<p>שלום</p>", _files=[
+        {"EXTFILENUM": 1, "EXTFILEDES": "דוח.pdf", "SUFFIX": "pdf", "FILESIZE": len(pdf), "UDATE": _t(now - timedelta(minutes=50)),
+         "_data": "data:application/pdf;base64," + base64.b64encode(pdf).decode()},
+        {"EXTFILENUM": 2, "EXTFILEDES": "scan.jpg", "SUFFIX": "jpg", "FILESIZE": 10, "UDATE": _t(now - timedelta(minutes=40)),
+         "_data": "../../system/mail/202611/scan.jpg"}])
+    res, ops = c.portal.call(_run, "full", fake, now)
+    assert res["ok"] and "svc_file" not in ops
+    card = c.get("/api/service-calls/tickets/SVT26000061", headers=h["worker"]).json()
+    files = {f["name"]: f for f in card["prio_files"]}
+    assert set(files) == {"דוח.pdf", "scan.jpg"} and files["דוח.pdf"]["size"] == len(pdf) and files["דוח.pdf"]["state"] is None
+    url = f"/api/service-calls/tickets/SVT26000061/prio-files/{files['דוח.pdf']['id']}/fetch"
+    assert c.post(url, headers=h["none"]).status_code == 403
+    assert c.post(f"/api/service-calls/tickets/SVT26000060/prio-files/{files['דוח.pdf']['id']}/fetch", headers=h["worker"]).status_code == 404
+    assert c.get(f"/api/service-calls/prio-files/{files['דוח.pdf']['id']}", headers=h["worker"]).status_code == 409
+    r = c.post(url, headers=h["worker"]).json()
+    assert r["state"] == "pending" and not r["ready"] and queued == [1]
+    assert c.post(url, headers=h["worker"]).json()["state"] == "pending" and queued == [1]     # already on its way — not asked twice
+    c.post(f"/api/service-calls/tickets/SVT26000061/prio-files/{files['scan.jpg']['id']}/fetch", headers=h["worker"])
+
+    async def work():
+        async with AsyncSessionLocal() as db:
+            ops = []
+            return await prio_files.fetch_pending(db, fake, ops.append), ops
+    counts, ops = c.portal.call(work)
+    assert ops == ["svc_file", "svc_file"] and counts == {"ready": 1, "unavailable": 1}
+    r = c.post(url, headers=h["worker"]).json()
+    assert r["ready"] and r["state"] == "ready" and queued == [1, 1]
+    d = c.get(f"/api/service-calls/prio-files/{files['דוח.pdf']['id']}", headers=h["worker"])
+    assert d.status_code == 200 and d.content == pdf and d.headers["content-type"] == "application/pdf"
+    assert d.headers["content-disposition"].startswith("attachment;") and d.headers["x-content-type-options"] == "nosniff"
+    assert c.get(f"/api/service-calls/prio-files/{files['דוח.pdf']['id']}", headers=h["none"]).status_code == 403
+    card = c.get("/api/service-calls/tickets/SVT26000061", headers=h["worker"]).json()
+    scan = [f for f in card["prio_files"] if f["name"] == "scan.jpg"][0]
+    assert scan["state"] == "unavailable" and "Priority" in scan["error"]
+    assert all(m == "GET" for m in fake.methods)                    # nothing is ever written to Priority
+    # the next read: a new file → a timeline event; the removed one is hidden
+    fake.rows["SVT26000061"]["_files"] = [fake.rows["SVT26000061"]["_files"][0],
+                                          {"EXTFILENUM": 3, "EXTFILEDES": "image001.png", "SUFFIX": "png", "FILESIZE": 5, "UDATE": _t(now), "_data": ""}]
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=1))
+    card = c.get("/api/service-calls/tickets/SVT26000061", headers=h["worker"]).json()
+    assert sorted(f["name"] for f in card["prio_files"]) == ["image001.png", "דוח.pdf"]
+    assert "נוסף קובץ לקריאה ב-Priority" in [e["text"] for e in card["events"]]
+    # a data: URI is read, a path is not; a file that is not what its extension says is served as bytes
+    assert prio_files.parse("../x.jpg") is None and prio_files.parse("data:text/plain;base64,aGk=") == ("text/plain", b"hi")
+    assert prio_files.served_type("a.pdf", b"<html>") == "application/octet-stream" and prio_files.served_type("a.exe", b"MZ") == "application/octet-stream"
 
 
 def test_files_internal_quote_agreement(env, monkeypatch, tmp_path):

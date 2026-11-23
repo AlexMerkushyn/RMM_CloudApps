@@ -5,6 +5,7 @@ The only Priority calls of the sync (through the Mail2Priority client, its porte
     customer(custname)             GET  the customer (it must exist)
     create(custname, fields)       POST — no retries (a timeout may have created it; a retry would duplicate)
     update(custname, key, fields)  PATCH CUSTPERSONNEL_SUBFORM(NAME='…',FIRM='…')
+    rename(custname, key, name)    PATCH PHONEBOOK(FIRMA=…,NAMEA=…) {NAME} — NAME is the subform's key: a PATCH of it there is «200» and changes nothing
     delete(custname, key)          DELETE — only for a deletion whose delay ended (services/priority_sync/deletions.py)
     customers(columns, custnames)  GET  CUSTOMERS?$select=…[&$filter=CUSTNAME eq …]
     update_customer(custname, f)   PATCH CUSTOMERS('<c>') — the company data sync (customers.py)
@@ -141,10 +142,19 @@ class Port:
         return self.client._request("POST", f"CUSTOMERS({self.client._quote_literal(custname)})/CUSTPERSONNEL_SUBFORM",
                                     body=fields, retries=1) or {}
 
-    def update(self, custname: str, key: dict, fields: dict) -> None:
+    def update(self, custname: str, key: dict, fields: dict) -> dict:
+        """PATCH the contact's columns (never NAME — `rename`); returns Priority's answer (the record as it kept it)."""
         if not self.mock:
             count("contact_update")
-        self.client.update_company_contact(custname, key, fields)
+        return self.client.update_company_contact(custname, key, fields) or {}
+
+    def rename(self, custname: str, key: dict, name: str) -> dict:
+        """A new NAME. In CUSTPERSONNEL_SUBFORM NAME is part of the key (NAME, FIRM) and Priority answers a PATCH of it
+        «200 OK» while keeping the old name (seen on the test company 11599, 2026-11-23); PHONEBOOK is the same contacts
+        table keyed by its own copies (FIRMA, NAMEA — $metadata), where NAME is an ordinary column. Returns the answer."""
+        if not self.mock:
+            count("contact_rename")
+        return self.client.rename_contact(key, name) or {}
 
     def delete(self, custname: str, key: dict) -> None:
         if self.mock:

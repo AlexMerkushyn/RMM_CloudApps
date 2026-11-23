@@ -13,7 +13,8 @@ Computed on request from our DB (services/module_status.py, the firewall copy) �
 
   service_calls  «קריאות שירות» (stage 1B2b): on MY tickets — a customer answered after my last action, the follow-up
              time of a waiting ticket came, a write to Priority failed / conflicted; for everyone who works on tickets — a VIP
-             ticket nobody took for `auto_rules.vip_untaken_min` minutes (default 15). service_calls.work, the module on
+             ticket nobody took for `auto_rules.vip_untaken_min` minutes (default 15); a ticket the manager assigned to me (a day).
+             service_calls.work, the module on
 
 Each item: {key, kind, severity warn|error, title, text, link, at}. `key` changes when the condition changes (another
 day, another message), so the page can tell new ones from those already seen (kept per browser).
@@ -405,6 +406,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     if duty is None and holder and srow and svc_cfg.is_work_time(svc_cfg.normalize_calendar(srow.calendar)):
         out.append({"key": f"svc:noduty:{today.isoformat()}", "kind": "service_calls", "severity": "warn", "title": "לא הוגדר מנהל תורן להיום",
                     "text": "ההתראות של המנהל מגיעות לכל מי שיש לו «שיבוץ וניהול»", "link": "/service-calls/dashboard", "at": None})
+    # the manager gave me a ticket (owner 2026-11-22; the pop-up is components/ServiceCalls/SvcAssignWatcher.tsx) — for a day
+    from app.services.service_calls import manager as svc_manager
+    for a in await svc_manager.assigned_to(db, user, now, hours=24):
+        out.append({"key": f"svc:assigned:{a['id']}", "kind": "service_calls", "severity": "warn", "title": f"שובצה אליך קריאה: {a['docno']}",
+                    "text": " · ".join(x for x in (a["company"], a["details"], f"הערה: {a['note']}" if a["note"] else "", f"שיבץ: {a['by']}" if a["by"] else "") if x)[:200],
+                    "link": f"/service-calls?t={a['docno']}", "at": a["at"]})
     # hand-overs (stage 2e): offered to me; declined (mine, the last day); nobody accepted — the manager of the day
     from app.models.service_calls import SvcTransfer
     from app.models.user import User

@@ -1,5 +1,6 @@
 /**
- * The queue's side panel of a ticket. Opens from the RIGHT (owner 2026-11-22). Owner 2026-11-22: it works like the card of the
+ * The queue's side panel of a ticket. Opens from the RIGHT (owner 2026-11-22). On a wide screen it is `docked`: a column beside the
+ * queue that narrows the table instead of covering it (owner 2026-11-22, the «Service Calls v2» design); narrower — a drawer. Owner 2026-11-22: it works like the card of the
  * «Service Calls v2» design — and «דף מלא» still opens the full ticket page (/service-calls/ticket/:docno).
  * A fixed header (number, VIP, state, Priority, «דף מלא», close; the subject and a meta line), then a scrolling body:
  *   1. the work zone — the SLA bars, the main buttons with «עוד», the writes to Priority;
@@ -27,7 +28,7 @@ import { NoticePanel } from './SvcNotice';
 import { TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from './SvcTicketView';
 import { SVC } from './svcStyle';
 
-export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChanged: () => void }> = ({ docno, onClose, onChanged }) => {
+export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChanged: () => void; docked?: boolean }> = ({ docno, onClose, onChanged, docked }) => {
     const { user } = useAuth();
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
     const [t, setT] = useState<SvcTicketCard | null>(null);
@@ -44,7 +45,7 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
     const onCard = (c: SvcTicketCard) => { setT(c); onChanged(); };
     const ready = t && t.docno === docno;
     return (
-        <Box sx={{ width: { xs: '100vw', sm: 560 }, height: '100%', display: 'flex', flexDirection: 'column' }} data-testid="svc-peek">
+        <Box sx={{ width: docked ? '100%' : { xs: '100vw', sm: 560 }, height: '100%', display: 'flex', flexDirection: 'column' }} data-testid="svc-peek" data-docked={docked ? '1' : '0'}>
             <Box sx={{ px: 2.5, pt: 1.75, pb: 1.5, borderBottom: 1, borderColor: SVC.border, flexShrink: 0 }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                     {ready ? <TicketBadges t={t} /> : <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}><bdi dir="ltr">{docno}</bdi></Typography>}

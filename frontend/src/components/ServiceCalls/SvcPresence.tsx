@@ -1,11 +1,12 @@
 /**
  * «קריאות שירות» — presence (CONCEPT.md §12, stage 2d): the chip in the header (my shift / availability / where today, the
- * portal's heartbeat every minute) and the team's table on «לוח המנהל» with the manager's fix (a reason is required).
+ * portal's heartbeat every minute), the team's table on «לוח המנהל» with the manager's fix (a reason is required), and «בעבודה
+ * עכשיו» in the module's header for everyone (owner 2026-11-22: who is at work and where, as each one set «הנוכחות שלי»).
  * Being on a shift is not working on a ticket — that is the timer («השעון שלי»).
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-    Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, ListItemIcon, Menu, MenuItem, Paper, Table, TableBody,
+    Box, Button, ButtonBase, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, ListItemIcon, Menu, MenuItem, Paper, Popover, Table, TableBody,
     TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Check as CheckIcon, Circle as CircleIcon } from '@mui/icons-material';
@@ -163,5 +164,62 @@ export const PresencePanel: React.FC<{ rows: SvcPresence[]; isManager: boolean; 
             )}
             {fix && <FixDialog who={fix} onClose={() => setFix(null)} onDone={() => { setFix(null); onChange(); }} />}
         </Paper>
+    );
+};
+
+/** «בעבודה עכשיו» (owner 2026-11-22) — in the header of every «קריאות שירות» page, for everyone in the module: who started the day, how
+ * available and where (what each one chose in «הנוכחות שלי»), and who already ended it. Read-only — the fix stays on «לוח המנהל». */
+export const TeamPresenceButton: React.FC = () => {
+    const [team, setTeam] = useState<SvcPresence[] | null>(null);
+    const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+    const load = useCallback(() => { api.svcPresence().then(r => setTeam(r.team)).catch(() => undefined); }, []);
+    useEffect(() => {
+        load();
+        const h = setInterval(load, 60000);
+        window.addEventListener('svc-presence-changed', load);
+        return () => { clearInterval(h); window.removeEventListener('svc-presence-changed', load); };
+    }, [load]);
+    if (!team) return null;
+    const on = team.filter(p => p.on_shift);
+    const done = team.filter(p => !p.on_shift && p.status === 'done');
+    const Row: React.FC<{ p: SvcPresence }> = ({ p }) => (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.75, borderBottom: 1, borderColor: 'divider' }} data-testid="svc-team-now-row">
+            <Box sx={{ width: 28, height: 28, borderRadius: '50%', bgcolor: '#E1F5FE', color: 'primary.dark', fontSize: 13, fontWeight: 600, flexShrink: 0,
+                display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: `0 0 0 2px ${DOT[p.status || ''] || '#bdbdbd'}` }}>{p.name.trim().charAt(0)}</Box>
+            <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{p.name}</Typography>
+                <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary' }}>
+                    {p.status_label}{p.place_label ? ` · ${p.place_label}` : ''}{p.since ? ` · מ-${clock(p.since)}` : ''}{p.note ? ` · ${p.note}` : ''}
+                </Typography>
+            </Box>
+            {p.onsite_long && <Chip size="small" color="warning" label="זמן רב אצל לקוח" />}
+            <Tooltip title={CONN[p.connection]}><CircleIcon sx={{ fontSize: 9, color: p.connection === 'online' ? 'success.main' : '#CFD8DC' }} /></Tooltip>
+        </Box>
+    );
+    return (
+        <>
+            <ButtonBase onClick={e => { setAnchor(e.currentTarget); load(); }} data-testid="svc-team-now" aria-label="מי בעבודה עכשיו"
+                sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 1, height: 32, borderRadius: '16px', border: 1, borderColor: '#CFD8DC', '&:hover': { bgcolor: '#F5F9FC' } }}>
+                <Box sx={{ display: 'flex' }}>
+                    {on.slice(0, 5).map((p, i) => (
+                        <Box key={p.user_id} sx={{ width: 22, height: 22, borderRadius: '50%', bgcolor: '#E1F5FE', color: 'primary.dark', fontSize: 11, fontWeight: 600, ml: i ? -0.75 : 0,
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid #fff', boxShadow: `0 0 0 1.5px ${DOT[p.status || ''] || '#bdbdbd'}` }}>{p.name.trim().charAt(0)}</Box>
+                    ))}
+                </Box>
+                <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>בעבודה עכשיו: {on.length}</Typography>
+            </ButtonBase>
+            <Popover open={!!anchor} anchorEl={anchor} onClose={() => setAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                transformOrigin={{ vertical: 'top', horizontal: 'left' }} slotProps={{ paper: { sx: { width: 360, maxWidth: 'calc(100vw - 32px)', maxHeight: 480, p: 1.5 } } }}>
+                <Box data-testid="svc-team-now-list">
+                    <Typography fontWeight={700} sx={{ mb: 0.5 }}>בעבודה עכשיו</Typography>
+                    {on.length === 0 ? <Typography variant="body2" color="text.secondary">אף אחד עוד לא התחיל יום.</Typography> : on.map(p => <Row key={p.user_id} p={p} />)}
+                    {done.length > 0 && <>
+                        <Typography sx={{ fontSize: 12.5, color: 'text.secondary', mt: 1.25 }}>סיימו היום</Typography>
+                        {done.map(p => <Row key={p.user_id} p={p} />)}
+                    </>}
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>כל אחד מעדכן את עצמו ב«הנוכחות שלי» בראש הדף.</Typography>
+                </Box>
+            </Popover>
+        </>
     );
 };

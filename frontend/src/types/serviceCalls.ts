@@ -55,7 +55,7 @@ export interface SvcTicketRow {
     vip: boolean; synced_at: string | null; owner_id: string | null; version: number; replied: boolean;
     sla: SvcSlaBrief | null; tags: string[]; due_at: string | null;
 }
-export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; send_state: string | null; send_error: string | null }
+export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
 export interface SvcTicketList {
     total: number; page: number; page_size: number; rows: SvcTicketRow[]; by_state: Record<string, number>;
@@ -66,7 +66,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     contact_phone: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
-    mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
+    mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
     checklists: SvcChecklistRow[]; procedures: { id: string; title: string; items: string[] }[]; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
@@ -96,6 +96,8 @@ export interface SvcAssistResult {
     summary?: { problem: string; checked: string; blocking: string; now: string }; reply?: string;
     items?: { docno: string; details: string | null; closed_at: string | null; solution: string }[];
 }
+/** an attachment of the ticket in Priority (owner 2026-11-22): the list comes with the body; the file is read when opened */
+export interface SvcPrioFile { id: number; num: number; name: string; size: number | null; at: string | null; state: 'pending' | 'ready' | 'failed' | 'unavailable' | null; state_label: string; error: string | null }
 export interface SvcFile { id: number; kind: 'internal' | 'quote' | 'quote_ok' | 'agreement'; kind_label: string; name: string; size: number; by: string | null; by_id: string | null; at: string | null; can_remove?: boolean }
 export interface SvcQuote { id: number; step: string; step_label: string; description: string | null; amount: number | null; preparer: string | null; due_date: string | null; prio_number: string | null; valid_until: string | null; sent_at: string | null; answered_at: string | null; answer_by: string | null; answer_how: string | null; decline_reason: string | null; next: string[]; ticket?: SvcTicketBrief; files?: SvcFile[] }
 export interface SvcLab { id: number; step: string; step_label: string; step_since: string | null; device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null; complaint: string | null; how_arrived: string | null; received_by: string | null; received_at: string | null; part: string | null; part_eta: string | null; return_how: string | null; returned_to: string | null; returned_at: string | null; ticket?: SvcTicketBrief }
@@ -136,7 +138,7 @@ export interface SvcMyDay {
     transfers: { id: number; docno: string; details: string | null; company: string | null; from: string | null; reason: string }[];
 }
 export interface SvcMyTimer { running: boolean; docno?: string | null; details?: string | null; started_at?: string; id?: number }
-export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; tag?: string; page?: number; page_size?: number }
+export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; tag?: string; sort?: string; dir?: 'asc' | 'desc'; page?: number; page_size?: number }
 /** a hand-over with acceptance (stage 2e) */
 export interface SvcTransferRow {
     id: number; from: string | null; to: string | null; reason: string; checked: string | null; next_step: string | null; customer_due: string | null;
@@ -275,3 +277,5 @@ export interface SvcIncident {
     can_manage?: boolean; result?: { added: string[]; skipped: { docno: string; why: string }[] };
 }
 export interface SvcIncidentPlan { dry_run: boolean; send: number; skipped: { docno: string; why: string }[]; preview?: { docno: string; text: string }[] }
+/** the pop-up «שובצה אליך קריאה» (owner 2026-11-22) — the manager's assignments to me of the last hours */
+export interface SvcAssigned { id: number; docno: string; details: string | null; company: string | null; vip: boolean; by: string | null; note: string | null; at: string }

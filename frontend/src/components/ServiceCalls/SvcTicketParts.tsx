@@ -11,6 +11,7 @@ import type { SvcMessage, SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { ActionButton } from './SvcKits';
 import { MOVE_LABEL, OUT_COLOR, dt, localInput, payloadText } from './svcTicketUtil';
+import { SVC } from './svcStyle';
 
 export const Field: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, value }) => (
     <Box sx={{ display: 'flex', gap: 1, py: 0.5 }}>
@@ -30,6 +31,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [more, setMore] = useState(false);
     const [form, setForm] = useState<'' | 'waiting' | 'closed' | 'transfer' | 'assign'>('');
     const [people, setPeople] = useState<{ id: string; name: string; username: string }[]>([]);
+    const [here, setHere] = useState<Record<string, string>>({});       // «שיבוץ ל…» shows who is at work and where (owner 2026-11-22)
     const [to, setTo] = useState('');
     const [note, setNote] = useState('');
     const [reason, setReason] = useState('customer');
@@ -78,6 +80,8 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                 {t.can_assign && !closedState && <Button variant="outlined" disabled={busy} data-testid="svc-assign" onClick={async () => {
                     setForm('assign');
                     if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
+                    api.svcPresence().then(r => setHere(Object.fromEntries(r.team.filter(p => p.on_shift)
+                        .map(p => [p.user_id, [p.status_label, p.place_label].filter(Boolean).join(' · ')])))).catch(() => undefined);
                 }}>שיבוץ ל…</Button>}
                 {t.mine && t.moves.map(m => {
                     const solid = m === 'in_progress' || (m === 'closed' && t.state === 'in_progress');
@@ -113,10 +117,18 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
             </Collapse>
             {form === 'assign' && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
-                    <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}>
-                        {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
+                    <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}
+                        SelectProps={{ renderValue: v => people.find(p => p.id === v)?.name || '' }}>
+                        {[...people].sort((a, b) => Number(!here[a.id]) - Number(!here[b.id])).map(p => (
+                            <MenuItem key={p.id} value={p.id}>
+                                <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+                                    <span>{p.name}</span>
+                                    <Typography component="span" sx={{ fontSize: 12, color: here[p.id] ? 'success.dark' : 'text.disabled' }}>{here[p.id] || 'לא בעבודה עכשיו'}</Typography>
+                                </Box>
+                            </MenuItem>
+                        ))}
                     </TextField>
-                    <TextField size="small" label="הערה" value={note} onChange={e => setNote(e.target.value)} sx={{ flex: 1, minWidth: 140 }} />
+                    <TextField size="small" label="הערה (תישמר כהערה פנימית ותוצג למשובץ)" value={note} onChange={e => setNote(e.target.value)} sx={{ flex: 1, minWidth: 220 }} inputProps={{ maxLength: 300 }} />
                     <Button size="small" variant="contained" disabled={busy || !to} onClick={() => run(() => api.svcAssign(t.docno, t.version, to, note), 'שובץ')}>שיבוץ</Button>
                     <Button size="small" onClick={() => setForm('')}>ביטול</Button>
                 </Box>
@@ -211,31 +223,47 @@ export const OutboxList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
     );
 };
 
-const MSG_STYLE: Record<string, { bg: string; label: string }> = {
-    customer: { bg: '#F5F9FC', label: 'לקוח' },
-    reply: { bg: '#E1F5FE', label: 'טכנאי' },
-    unknown: { bg: '#F5F9FC', label: 'לא מזוהה' },
-    internal: { bg: '#FFF8E1', label: 'פנימי בלבד' },
+const MSG_STYLE: Record<string, { bg: string; border: string; label: string }> = {
+    customer: { bg: '#F5F7FA', border: '#E3E8EF', label: 'לקוח' },
+    reply: { bg: '#EAF7FC', border: '#B3E5FC', label: 'טכנאי' },
+    unknown: { bg: '#F5F7FA', border: '#E3E8EF', label: 'לא מזוהה' },
+    internal: { bg: '#FFF8E1', border: '#FFE082', label: 'פנימי בלבד' },
 };
 const SOURCE: Record<string, string> = { bots: 'מייל / WhatsApp / עוזר קולי', priority: 'Priority', portal: 'הפורטל', internal: 'הפורטל', unknown: '' };
 
-export const MessageList: React.FC<{ items: SvcMessage[]; empty: string }> = ({ items, empty }) => (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        {items.length === 0 && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
-        {items.map(m => (
-            <Box key={m.id} sx={{ px: 1.75, py: 1.25, borderRadius: '10px', bgcolor: MSG_STYLE[m.kind]?.bg }} data-testid={`svc-msg-${m.kind}`}>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 0.5 }}>
-                    <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{m.author || MSG_STYLE[m.kind]?.label}</Typography>
-                    <Typography sx={{ fontSize: 12, color: '#78909C' }}>{MSG_STYLE[m.kind]?.label}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
-                    {m.send_state && <Chip size="small" label={m.send_state} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} sx={{ height: 20 }} />}
-                    <Typography sx={{ flex: 1, textAlign: 'left', fontSize: 12, color: '#78909C' }}>{dt(m.at)}</Typography>
-                </Box>
-                <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>
-                {m.send_error && <Typography variant="caption" color="error" display="block">{m.send_error}</Typography>}
-            </Box>
-        ))}
-    </Box>
-);
+/**
+ * The messages. `chat` (owner 2026-11-22, the «Service Calls v2» design): a conversation — oldest first, the customer's
+ * bubbles on the right (the start), ours on the left (the end), at most 86% wide. The internal notes are a conversation too (owner
+ * 2026-11-22: «like with the customer») — mine on the left, the colleagues' on the right. Without `chat`: full width, newest first.
+ */
+export const MessageList: React.FC<{ items: SvcMessage[]; empty: string; chat?: boolean }> = ({ items, empty, chat }) => {
+    const list = chat ? [...items].reverse() : items;           // the API sends newest first
+    return (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+            {list.length === 0 && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
+            {list.map(m => {
+                const st = MSG_STYLE[m.kind] || MSG_STYLE.unknown;
+                return (
+                    <Box key={m.id} sx={{ display: 'flex', justifyContent: chat && (m.kind === 'reply' || (m.kind === 'internal' && m.mine)) ? 'flex-end' : 'flex-start' }}>
+                        <Box sx={{ maxWidth: chat ? '86%' : '100%', width: chat ? 'auto' : '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 0.75,
+                            px: 1.75, py: 1.25, borderRadius: '10px', bgcolor: st.bg, border: 1, borderColor: st.border }} data-testid={`svc-msg-${m.kind}`}>
+                            {/* one line: the author, «לקוח · מקור» (cut with «…» when narrow), the send state, the time at the far end */}
+                            <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'baseline', minWidth: 0 }}>
+                                <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>{m.author || st.label}</Typography>
+                                <Typography component="span" title={SOURCE[m.source] || undefined} sx={{ fontSize: 12.5, color: SVC.hint, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+                                    {st.label}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
+                                {m.send_state && <Chip size="small" label={m.send_state} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} sx={{ height: 20, alignSelf: 'center', flexShrink: 0 }} />}
+                                <Typography component="span" sx={{ ml: 'auto', pl: 1, fontSize: 12, color: SVC.hint, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', flexShrink: 0 }}>{dt(m.at)}</Typography>
+                            </Box>
+                            <Typography sx={{ fontSize: 14, lineHeight: 1.55, color: '#37474F', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>
+                            {m.send_error && <Typography variant="caption" color="error" display="block">{m.send_error}</Typography>}
+                        </Box>
+                    </Box>
+                );
+            })}
+        </Box>
+    );
+};
 
 /** The reply box (redesign 2026-11-22): a framed text area, the template picker and the send button in its bottom bar. */
 export const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean>; templates?: { id: number; title: string; text: string }[]; initialText?: string; tone?: 'reply' | 'note' }> = ({ label, button, testid, confirm, onSend, templates, initialText, tone = 'reply' }) => {

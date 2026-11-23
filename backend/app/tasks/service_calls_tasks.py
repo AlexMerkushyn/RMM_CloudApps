@@ -7,6 +7,8 @@
 - service_calls_sync_now: «סנכרון עכשיו» (a full list) — also while the automatic sync is off
 - service_calls_push: send the waiting writes (svc_outbox → Priority) — queued right after a person's action; the tick also
   sends what is due (retries). Only while «כתיבה ל-Priority» is on (services/service_calls/outbox.py)
+- service_calls_fetch_files: the Priority attachments a person opened (services/service_calls/prio_files.py) — one counted GET per
+  file (op `svc_file`), queued by the API; its own lock `svc:files` (it does not wait for a long sync)
 One read at a time (Redis lock `svc:sync`); nothing runs while the module is off, the Priority connection is MOCK / missing
 or no «מעקב מתאריך» date is set. Tests never queue these tasks — they call `sync.run` with a fake reader.
 """
@@ -130,6 +132,26 @@ async def _history() -> str:
         return f"history: {await history.step(db, sync.Reader(port.client, count))}"
 
 
+async def _files() -> str:
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.priority_sync.port import SyncError, count, port_for
+    from app.services.service_calls import prio_files
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "service_calls"):
+            return "files: module off"
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            await prio_files.fail_pending(db, str(e))
+            return f"files: no connection: {e}"
+        if port.client.is_mock:
+            await prio_files.fail_pending(db, "החיבור ל-Priority במצב MOCK — אין ממנו קבצים")
+            return "files: priority is MOCK"
+        return f"files: {await prio_files.fetch_pending(db, port.client, count)}"
+
+
 def _locked(fn):
     r = _redis()
     if not r.set(LOCK, "1", nx=True, ex=900):
@@ -142,7 +164,8 @@ def _locked(fn):
 
 @celery_app.task(name="service_calls_tick")
 def service_calls_tick():
-    return _locked(lambda: f"{run_async(_run(False))}; {run_async(_history())}; {run_async(_sla())}; {run_async(_push())}")
+    # the files a person asked for while the broker was down are fetched here too (no Priority call when none is waiting)
+    return _locked(lambda: f"{run_async(_run(False))}; {run_async(_history())}; {run_async(_sla())}; {run_async(_push())}; {run_async(_files())}")
 
 
 @celery_app.task(name="service_calls_push")
@@ -154,3 +177,14 @@ def service_calls_push():
 def service_calls_sync_now(user_name: Optional[str] = None):
     log.info("service_calls: full sync asked by %s", user_name)
     return _locked(lambda: run_async(_run(True)))
+
+
+@celery_app.task(name="service_calls_fetch_files")
+def service_calls_fetch_files():
+    r = _redis()
+    if not r.set("svc:files", "1", nx=True, ex=300):
+        return "already running"
+    try:
+        return run_async(_files())
+    finally:
+        r.delete("svc:files")

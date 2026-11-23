@@ -10,7 +10,8 @@ Priority has no «modified» date on DOCUMENTS_Q, so:
 Every call is counted (`priority_sync.port.count`, ops `svc_list` / `svc_get`). With a daily limit set and reached, only a
 full list once in a while runs (the card says so). Each change becomes an svc_events row («priority» source).
 After the list, the BODY (DOCTEXT_Q_2_SUBFORM) of up to BODY_MAX tickets is read in batches by number (op `svc_text`):
-tickets people work on or have open now («hot»), tickets never read, then those not read for `body_minutes`. New entries
+tickets open in a browser now («hot», every run), tickets people work on (once per WORK_BODY_MINUTES — every run cost
+~1 paid call a minute on production, owner 2026-11-22), tickets never read, then those not read for `body_minutes`. New entries
 become svc_messages (services/service_calls/body.py); our own replies are recognized by their header line.
 """
 from __future__ import annotations
@@ -46,13 +47,17 @@ EVENT_TEXT = {
     "vip_contact": "סומנה VIP: איש הקשר מסומן VIP ב«עובדים»",
     "customer_message": "הודעה חדשה בקריאה",
     "body_edited": "הטקסט של הקריאה שונה ב-Priority (לא רק נוסף) — הטקסט המלא בלשונית «טקסט מלא»",
+    "prio_file": "נוסף קובץ לקריאה ב-Priority",
 }
 
 
 BODY_BATCH = 40
+# the attachments' list comes with the body (owner 2026-11-22) — the same call; never EXTFILENAME (the whole file as a data: URI)
+FILE_SELECT = "EXTFILENUM,EXTFILEDES,SUFFIX,FILESIZE,UDATE"
 BODY_MAX = 80
 HOT_KEY = "svc:hot"            # Redis sorted set: docno → until (epoch) — cards open in a browser
 WORK_STATES = ("assigned", "in_progress", "waiting")
+WORK_BODY_MINUTES = 5          # the body of a ticket someone works on (not open in a browser) is read again after this
 
 
 class Reader:
@@ -87,14 +92,15 @@ class Reader:
         return out
 
 
-    def bodies(self, docnos: Iterable[str]) -> dict[str, str]:
-        """DOCNO → the body HTML, one call per BODY_BATCH tickets (TYPE must be in $select with $expand)."""
+    def bodies(self, docnos: Iterable[str]) -> dict[str, tuple[str, list[dict]]]:
+        """DOCNO → (the body HTML, the attachments' list), one call per BODY_BATCH tickets (TYPE must be in $select with $expand)."""
         docnos, out = list(docnos), {}
         for i in range(0, len(docnos), BODY_BATCH):
             part = docnos[i:i + BODY_BATCH]
             flt = " or ".join("DOCNO eq '" + d.replace("'", "''") + "'" for d in part)
-            for r in self.get("svc_text", "DOCUMENTS_Q", {"$select": "DOCNO,TYPE", "$filter": flt, "$expand": "DOCTEXT_Q_2_SUBFORM"}).get("value", []):
-                out[r.get("DOCNO")] = ((r.get("DOCTEXT_Q_2_SUBFORM") or {}).get("TEXT")) or ""
+            for r in self.get("svc_text", "DOCUMENTS_Q", {"$select": "DOCNO,TYPE", "$filter": flt,
+                                                          "$expand": f"DOCTEXT_Q_2_SUBFORM,EXTFILES_SUBFORM($select={FILE_SELECT})"}).get("value", []):
+                out[r.get("DOCNO")] = (((r.get("DOCTEXT_Q_2_SUBFORM") or {}).get("TEXT")) or "", list(r.get("EXTFILES_SUBFORM") or []))
         return out
 
 
@@ -372,15 +378,19 @@ async def _people(db: AsyncSession) -> set[str]:
     return {n.strip() for n in names}
 
 
-async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minutes: int, hot: Optional[set] = None) -> dict:
-    hot = hot_now() if hot is None else hot
+def body_due(tickets: Iterable[Any], hot: set, now: datetime, body_minutes: int) -> list:
+    """Which active tickets get their body read in this run, most urgent first (at most BODY_MAX)."""
     old = now - timedelta(minutes=body_minutes)
-    tickets = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True)))).scalars().all()
+    work_old = now - timedelta(minutes=WORK_BODY_MINUTES)
+    never = datetime.min.replace(tzinfo=timezone.utc)
 
-    def rank(t: SvcTicket):
-        is_hot = t.docno in hot or (t.owner_id is not None and t.state in WORK_STATES)
-        if is_hot:
-            return (0, (t.body_read_at or datetime.min.replace(tzinfo=timezone.utc)).timestamp())
+    def rank(t: Any):
+        if t.docno in hot:              # its card is open in a browser: every run
+            return (0, (t.body_read_at or never).timestamp())
+        if t.owner_id is not None and t.state in WORK_STATES:
+            if t.body_read_at is None or t.body_read_at < work_old:
+                return (0, (t.body_read_at or never).timestamp())
+            return None
         if t.body_read_at is None:      # never read: the newest first (a first sync can bring hundreds of old tickets)
             return (1, -(t.started_at or now).timestamp())
         if t.body_read_at < old:
@@ -388,7 +398,13 @@ async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minu
         return None
     ranked = [(r, t) for t in tickets if (r := rank(t)) is not None]
     ranked.sort(key=lambda x: x[0])
-    due_tickets = [t for _, t in ranked[:BODY_MAX]]
+    return [t for _, t in ranked[:BODY_MAX]]
+
+
+async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minutes: int, hot: Optional[set] = None) -> dict:
+    hot = hot_now() if hot is None else hot
+    tickets = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True)))).scalars().all()
+    due_tickets = body_due(tickets, hot, now, body_minutes)
     if not due_tickets:
         return {"read": 0, "new": 0}
     texts = reader.bodies(t.docno for t in due_tickets)
@@ -396,9 +412,40 @@ async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minu
     counts = {"read": len(texts), "new": 0}
     for t in due_tickets:
         if t.docno in texts:
-            counts["new"] += await apply_body(db, t, texts[t.docno], now, people)
+            first = t.body_read_at is None
+            html_text, prio_files = texts[t.docno]
+            counts["new"] += await apply_body(db, t, html_text, now, people)
+            await apply_files(db, t, prio_files, now, first)
     await db.commit()
     return counts
+
+
+async def apply_files(db: AsyncSession, t: SvcTicket, rows: list[dict], now: datetime, first: bool) -> None:
+    """The ticket's attachments in Priority as just read: new ones added (a timeline event unless it is the first read), changed ones
+    updated, those no longer listed hidden (`gone_at`). The bytes are never read here (`prio_files.fetch`, on a person's request)."""
+    from app.models.service_calls import SvcPrioFile
+    have = {f.num: f for f in (await db.execute(select(SvcPrioFile).where(SvcPrioFile.ticket_id == t.id))).scalars().all()}
+    seen: set[int] = set()
+    for r in rows:
+        try:
+            num = int(r.get("EXTFILENUM"))
+        except (TypeError, ValueError):
+            continue
+        seen.add(num)
+        name = _s(r.get("EXTFILEDES"), 255) or f"file-{num}"
+        size = r.get("FILESIZE") if isinstance(r.get("FILESIZE"), int) else None
+        f = have.get(num)
+        if f is None:
+            db.add(SvcPrioFile(ticket_id=t.id, num=num, name=name, suffix=_s(r.get("SUFFIX"), 20), size=size, prio_at=_when(r.get("UDATE"))))
+            if not first:
+                _event(db, t, "prio_file", {"name": name}, now)
+            continue
+        if (f.name, f.size) != (name, size):           # another file under the same number: the kept copy is no longer it
+            f.state, f.stored, f.mime, f.sha256, f.error, f.fetched_at = None, None, None, None, None, None
+        f.name, f.suffix, f.size, f.prio_at, f.gone_at = name, _s(r.get("SUFFIX"), 20), size, _when(r.get("UDATE")), None
+    for num, f in have.items():
+        if num not in seen and f.gone_at is None:
+            f.gone_at = now
 
 
 async def apply_body(db: AsyncSession, t: SvcTicket, html_text: str, now: datetime, people: set[str]) -> int:

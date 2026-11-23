@@ -5,16 +5,17 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItemButton, ListItemIcon,
-    ListItemText, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+    Alert, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton,
+    MenuItem, Paper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Link } from 'react-router-dom';
 import {
-    Computer as DesktopIcon, DeviceUnknown as OtherIcon, Headset as SoftIcon, Phone as DeskIcon, PhoneAndroid as MobileIcon, Link as LinkIcon, PhoneForwarded as DialIcon, Refresh as RefreshIcon, SettingsPhone as AllIcon,
+    Link as LinkIcon, PhoneForwarded as DialIcon, Refresh as RefreshIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { TpNumberDialog } from './TpNumberDialog';
+import { DevicePickDialog } from './TpDevicePick';
 import { CallTicketsDialog } from '../ServiceCalls/SvcCalls';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSettings } from '../../contexts/SettingsContext';
@@ -25,9 +26,6 @@ import { apiErrorText } from '../../utils/passwords';
 const PAGE = 50;
 const DISP: Record<string, string> = { answered: 'נענתה', missed: 'לא נענתה', busy: 'תפוס', failed: 'נכשלה', shidurit: 'הועברה לשידורית', ai: 'נענתה ע"י העוזר הקולי' };
 const when = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL') : '—');
-const KIND_ICON: Record<TpMyDevice['kind'], React.ReactNode> = {
-    desk: <DeskIcon />, mobile: <MobileIcon />, desktop: <DesktopIcon />, softphone: <SoftIcon />, other: <OtherIcon />,
-};
 const dur = (s: number | null) => (s === null ? '—' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
 
 export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate: boolean }> = ({ canAll, canWrite, canSimulate }) => {
@@ -144,25 +142,7 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
                 <Typography variant="body2">{page + 1} / {pages} · {data.total} שיחות</Typography>
                 <Button size="small" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>הבא</Button>
             </Box>}
-            <Dialog open={!!pick} onClose={() => setPick(null)} maxWidth="xs" fullWidth>
-                <DialogTitle>מאיזה מכשיר להתקשר ל-<span dir="ltr">{pick?.call.external_number}</span>?</DialogTitle>
-                <DialogContent sx={{ pt: '0 !important' }}>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>המכשיר שתבחרו יצלצל; כשתרימו, המרכזייה תחייג ללקוח.</Typography>
-                    <List dense data-testid="tp-dial-devices">
-                        {pick?.devices.map(d => (
-                            <ListItemButton key={d.id} onClick={() => dialOn(pick.call, d)} data-testid="tp-dial-device">
-                                <ListItemIcon>{KIND_ICON[d.kind]}</ListItemIcon>
-                                <ListItemText primary={d.label} secondary={`${d.kind_label}${d.ip ? ` · ${d.ip}` : ''}`} />
-                            </ListItemButton>
-                        ))}
-                        <ListItemButton onClick={() => pick && dialOn(pick.call, null)} data-testid="tp-dial-all">
-                            <ListItemIcon><AllIcon /></ListItemIcon>
-                            <ListItemText primary="כל המכשירים שלי" secondary="יצלצלו כולם, והראשון שעונה מתחיל את השיחה" />
-                        </ListItemButton>
-                    </List>
-                </DialogContent>
-                <DialogActions><Button onClick={() => setPick(null)}>ביטול</Button></DialogActions>
-            </Dialog>
+            <DevicePickDialog open={!!pick} number={pick?.call.external_number} devices={pick?.devices || []} onPick={d => pick && dialOn(pick.call, d)} onClose={() => setPick(null)} />
             <TpNumberDialog number={bind} onClose={() => setBind(null)} onSaved={() => { setBind(null); load(); }} />
             <CallTicketsDialog callId={tickets} canWrite={svcWrite} onClose={() => setTickets(null)} />
         </Box>

@@ -8,10 +8,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
+    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, useMediaQuery, useTheme, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
     ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
-import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel } from '@mui/x-data-grid';
+import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel, type GridSortModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import { Add as AddIcon, Search as SearchIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -61,7 +61,17 @@ const ServiceCallsPage: React.FC = () => {
     const [sla, setSla] = useState<string>(() => params.get('sla') || '');
     const [tag, setTag] = useState<string>(() => params.get('tag') || '');
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
+    // owner 2026-11-22: every column sorts — on the server (the list is paged); nothing chosen = VIP first, the newest first
+    const [sort, setSort] = useState<GridSortModel>([]);
     const open = params.get('t');
+    const theme = useTheme();
+    const docked = useMediaQuery(theme.breakpoints.up('lg'));     // ≥1200px: the ticket beside the queue
+    useEffect(() => {      // Esc closes the docked panel like it closed the drawer (not while a dialog / menu of it is open)
+        if (!open || !docked) return;
+        const h = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.MuiModal-root:not(.MuiModal-hidden)')) setParams({}); };
+        window.addEventListener('keydown', h);
+        return () => window.removeEventListener('keydown', h);
+    }, [open, docked, setParams]);
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
     const [more, setMore] = useState<HTMLElement | null>(null);
@@ -90,13 +100,21 @@ const ServiceCallsPage: React.FC = () => {
         return () => clearTimeout(h);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied, tag]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied, tag, sort]);
     const load = useCallback(async () => {
         setLoading(true);
         try {
-            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, tag: tag || undefined, page: page.page, page_size: page.pageSize }));
+            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, tag: tag || undefined,
+                sort: sort[0]?.field, dir: sort[0]?.sort || undefined, page: page.page, page_size: page.pageSize }));
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, sla, active, vip, noTech, mine, replied, tag, page, enqueueSnackbar]);
+    }, [query, state, sla, active, vip, noTech, mine, replied, tag, sort, page, enqueueSnackbar]);
+    // owner 2026-11-22: «הקריאות שלי» on «ממתינה להקצאה» never matches (mine are taken) — it moves to «משויכת», and back when turned off
+    const toggleMine = () => {
+        const next = !mine;
+        setMine(next);
+        if (next && state === DEFAULT_STATE) setState('assigned');
+        else if (!next && state === 'assigned') setState(DEFAULT_STATE);
+    };
     useEffect(() => { load(); }, [load]);
     useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
 
@@ -106,14 +124,14 @@ const ServiceCallsPage: React.FC = () => {
     }, [enqueueSnackbar, load]);
 
     const columns = useMemo<GridColDef<SvcTicketRow>[]>(() => [
-        { field: 'flags', headerName: '', width: 26, minWidth: 26, sortable: false, renderCell: p => (
+        { field: 'flags', headerName: '', description: 'VIP', width: 26, minWidth: 26, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.5, height: '100%' }}>
                 {p.row.vip && <Tooltip title="VIP"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} aria-label="VIP" /></Tooltip>}
                 {p.row.replied && <Tooltip title="הלקוח השיב"><Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main' }} aria-label="הלקוח השיב" /></Tooltip>}
             </Box>) },
-        { field: 'docno', headerName: 'מספר', width: 118, sortable: false, renderCell: p => (
+        { field: 'docno', headerName: 'מספר', width: 118, renderCell: p => (
             <Typography component="span" sx={{ fontFamily: SVC.mono, fontSize: 12.5, color: 'primary.dark' }}><bdi dir="ltr">{p.row.docno}</bdi></Typography>) },
-        { field: 'details', headerName: 'לקוח · נושא', flex: 2, minWidth: 260, sortable: false, renderCell: p => (
+        { field: 'details', headerName: 'לקוח · נושא', flex: 2, minWidth: 260, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', height: '100%', minWidth: 0, lineHeight: 1.35 }}>
                 <Typography noWrap sx={{ fontSize: 14, fontWeight: 500 }}>{p.row.details || '—'}</Typography>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
@@ -122,13 +140,13 @@ const ServiceCallsPage: React.FC = () => {
                         onClick={e => { e.stopPropagation(); setTag(x); }} />)}
                 </Box>
             </Box>) },
-        { field: 'contact_name', headerName: 'איש קשר', flex: 0.8, minWidth: 120, sortable: false, renderCell: p => <Typography noWrap sx={{ fontSize: 13, color: 'text.secondary', lineHeight: '56px' }}>{p.row.contact_name}</Typography> },
-        { field: 'state', headerName: 'מצב', width: 150, sortable: false, renderCell: p => (
+        { field: 'contact_name', headerName: 'איש קשר', flex: 0.8, minWidth: 120, renderCell: p => <Typography noWrap sx={{ fontSize: 13, color: 'text.secondary', lineHeight: '56px' }}>{p.row.contact_name}</Typography> },
+        { field: 'state', headerName: 'מצב', width: 150, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-start', gap: 0.25, height: '100%' }}>
                 <StateChip state={p.row.state} label={p.row.state_label} />
                 <Typography noWrap sx={{ fontSize: 11.5, color: SVC.hint, maxWidth: '100%' }}>Priority: {p.row.prio_status || '—'}</Typography>
             </Box>) },
-        { field: 'owner', headerName: 'מטפל', width: 150, sortable: false, renderCell: p => (
+        { field: 'owner', headerName: 'מטפל', width: 150, renderCell: p => (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: '100%', minWidth: 0 }}>
                 {p.row.owner ? <>
                     <Box sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: SVC.sky, color: 'primary.dark', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{p.row.owner.trim().charAt(0)}</Box>
@@ -138,12 +156,12 @@ const ServiceCallsPage: React.FC = () => {
                         sx={{ borderStyle: 'dashed', borderRadius: '12px', height: 26, minWidth: 0, px: 1.25, fontSize: 12.5, '&:hover': { borderStyle: 'dashed', bgcolor: SVC.sky } }}>קח אליי</Button>
                     : <Typography sx={{ fontSize: 13, color: SVC.hint }}>—</Typography>}
             </Box>) },
-        { field: 'sla', headerName: 'SLA', width: 120, sortable: false, renderCell: p => (
+        { field: 'sla', headerName: 'SLA', width: 120, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 0.25, height: '100%' }}>
                 <SlaChip sla={p.row.sla} />
                 {p.row.due_at && <Tooltip title="מועד יעד"><Typography sx={{ fontSize: 11.5, color: SVC.hint }}>יעד {dt(p.row.due_at)}</Typography></Tooltip>}
             </Box>) },
-        { field: 'started_at', headerName: 'נפתחה', width: 96, sortable: false, renderCell: p => (
+        { field: 'started_at', headerName: 'נפתחה', width: 96, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', height: '100%', lineHeight: 1.3 }}>
                 <Typography sx={{ fontSize: 13 }}>{day(p.row.started_at)}</Typography>
                 <Typography sx={{ fontSize: 11.5, color: SVC.hint }}>{time(p.row.started_at)}</Typography>
@@ -151,7 +169,7 @@ const ServiceCallsPage: React.FC = () => {
     ], [canWrite, take]);
 
     const total = data ? Object.values(data.by_state).reduce((a, b) => a + b, 0) : 0;
-    const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state || (s === DEFAULT_STATE && active)) : [];
+    const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state || (s === DEFAULT_STATE && active && !mine)) : [];
     const hidden = Number(vip) + Number(noTech) + Number(sla === 'risk');
     const anyFilter = !!(q || state !== DEFAULT_STATE || sla || vip || noTech || mine || replied || tag || !active);
     const clear = () => { setQ(''); setQuery(''); setState(DEFAULT_STATE); setSla(''); setVip(false); setNoTech(false); setMine(false); setReplied(false); setTag(''); setActive(true); };
@@ -167,7 +185,14 @@ const ServiceCallsPage: React.FC = () => {
             {data && !data.monitor_from && (
                 <Alert severity="warning" sx={{ mb: 2 }}>עוד לא נקבע «מעקב מתאריך» — הקריאות לא נקראות מ-Priority. {canSettings ? 'קובעים אותו בהגדרות המודול.' : 'פנו למנהל המערכת.'}</Alert>
             )}
-            <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden' }}>
+            {/* a wide screen: the ticket is a column on the right and the queue narrows (owner 2026-11-22); narrower — a drawer over it */}
+            <Box sx={{ display: 'flex', gap: 2, alignItems: 'stretch' }}>
+            {open && docked && (
+                <Paper variant="outlined" sx={{ ...cardSx, width: { lg: 480, xl: 540 }, flexShrink: 0, position: 'relative', overflow: 'hidden' }} data-testid="svc-peek-dock">
+                    <Box sx={{ position: 'absolute', inset: 0 }}><TicketPeek docked docno={open} onClose={() => setParams({})} onChanged={load} /></Box>
+                </Paper>
+            )}
+            <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden', flex: 1, minWidth: 0 }}>
                 <Tabs value={data ? state : false} onChange={(_, v) => setState(v)} variant="scrollable" allowScrollButtonsMobile data-testid="svc-states"
                     sx={{ minHeight: 44, px: 1, borderBottom: 1, borderColor: SVC.border, '& .MuiTab-root': { minHeight: 44, px: 1.5, fontSize: 13.5, color: 'text.secondary' }, '& .Mui-selected': { color: 'primary.dark', fontWeight: 600 } }}>
                     {data && states.map(s => (
@@ -186,7 +211,7 @@ const ServiceCallsPage: React.FC = () => {
                         <ToggleButton value="open">פתוחות</ToggleButton>
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
-                    <FilterChip label="הקריאות שלי" on={mine} onClick={() => setMine(!mine)} testid="svc-mine" />
+                    <FilterChip label="הקריאות שלי" on={mine} onClick={toggleMine} testid="svc-mine" />
                     <FilterChip label="הלקוח השיב" on={replied} onClick={() => setReplied(!replied)} testid="svc-replied" />
                     <FilterChip label="חריגה מ-SLA" on={sla === 'breached'} color="error" onClick={() => setSla(sla === 'breached' ? '' : 'breached')} testid="svc-sla-breached" />
                     <Badge badgeContent={hidden} color="primary" invisible={!hidden}>
@@ -209,6 +234,7 @@ const ServiceCallsPage: React.FC = () => {
                 )}
                 <Box sx={{ height: { xs: 560, md: 'calc(100vh - 330px)' }, minHeight: 420, borderTop: 1, borderColor: SVC.border }}>
                     <DataGrid rows={data?.rows || []} columns={columns} getRowId={r => r.docno} loading={loading} rowCount={data?.total || 0}
+                        sortingMode="server" sortModel={sort} onSortModelChange={m => setSort(m.slice(0, 1))} sortingOrder={['asc', 'desc', null]}
                         paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100]}
                         checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
                         disableColumnMenu disableRowSelectionOnClick rowHeight={56} columnHeaderHeight={38}
@@ -226,10 +252,11 @@ const ServiceCallsPage: React.FC = () => {
                         }} />
                 </Box>
             </Paper>
+            </Box>
             <CallTicketsDialog callId={params.get('call')} canWrite={canWrite} onClose={() => setParams({})} />
             {/* the RTL theme flips horizontal anchors: «left» is drawn on the right side of the screen (owner 2026-11-22: the summary opens on the right) */}
-            <Drawer anchor="left" open={!!open} onClose={() => setParams({})} slotProps={{ paper: { sx: { boxShadow: '0 8px 24px rgba(0,168,232,.16)' } } }}>
-                {open && <TicketPeek docno={open} onClose={() => setParams({})} onChanged={load} />}
+            <Drawer anchor="left" open={!!open && !docked} onClose={() => setParams({})} slotProps={{ paper: { sx: { boxShadow: '0 8px 24px rgba(0,168,232,.16)' } } }}>
+                {open && !docked && <TicketPeek docno={open} onClose={() => setParams({})} onChanged={load} />}
             </Drawer>
         </Box>
     );

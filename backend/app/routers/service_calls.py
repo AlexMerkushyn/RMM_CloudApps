@@ -29,6 +29,7 @@ GET  /service-calls/lab, POST /service-calls/lab/{id}/step; GET /service-calls/q
 GET  /service-calls/duty, PUT|DELETE /service-calls/duty  «מנהל תורן» (service_calls.assign, or oneself today if allowed)
 POST /service-calls/tickets/{docno}/assign                the manager of the day / service_calls.assign — give to anyone
 GET  /service-calls/dashboard                             service_calls.work:read — the manager's board (our copy only)
+GET  /service-calls/assigned/mine                        service_calls.work:read — the manager's assignments to me (the pop-up)
 GET  /service-calls/templates (work:read), POST|PUT|DELETE /service-calls/templates[/{id}] (settings:write) — reply templates
 POST /service-calls/tickets/{docno}/tasks, POST /service-calls/tasks/{id}/done, DELETE /service-calls/tasks/{id}  service_calls.work:write
 GET  /service-calls/my-day                                service_calls.work:read — «היום שלי»
@@ -66,6 +67,7 @@ from app.services.service_calls import assets as svc_assets
 from app.services.service_calls import incidents
 from app.services.service_calls import labels as svc_labels
 from app.services.service_calls import files as svc_files
+from app.services.service_calls import prio_files
 from app.services.service_calls import assist as svc_assist
 from app.services.service_calls import notices as svc_notices
 from app.services.service_calls import calls as svc_calls
@@ -204,6 +206,33 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
     }
 
 
+QUEUE_STATE_ORDER = ("unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab", "closed", "final", "cancelled")
+
+
+def _queue_order(sort: Optional[str], direction: str, owner_name) -> list:
+    """Owner 2026-11-22: every column of the queue sorts (on the server — the list is paged). No / an unknown key = the old order
+    (VIP first, the newest first); a key sorts by it, empty values last, then the newest first."""
+    from sqlalchemy import case
+    if sort not in QUEUE_SORTS:
+        return [SvcTicket.vip.desc(), SvcTicket.started_at.desc().nullslast(), SvcTicket.docno.desc()]
+    if sort == "state":
+        col = case({s: i for i, s in enumerate(QUEUE_STATE_ORDER)}, value=SvcTicket.state, else_=len(QUEUE_STATE_ORDER))
+    elif sort == "owner":
+        col = func.lower(owner_name)
+    else:
+        col = QUEUE_SORTS[sort]
+    first = col.asc().nullslast() if direction == "asc" else col.desc().nullslast()
+    return [first, SvcTicket.started_at.desc().nullslast(), SvcTicket.docno.desc()]
+
+
+QUEUE_SORTS = {
+    "flags": SvcTicket.vip, "docno": SvcTicket.docno,
+    "details": func.lower(func.coalesce(Company.name, SvcTicket.cust_des, SvcTicket.custname)),     # the column's first line is the customer
+    "contact_name": func.lower(SvcTicket.contact_name), "state": None, "owner": None,
+    "sla": SvcTicket.sla_due_at, "started_at": SvcTicket.started_at,
+}
+
+
 @router.get("/tickets")
 async def tickets(
     q: Optional[str] = Query(None, max_length=100),
@@ -217,6 +246,8 @@ async def tickets(
     replied: bool = False,
     sla_filter: Optional[str] = Query(None, alias="sla", max_length=12),
     tag: Optional[str] = Query(None, max_length=60),
+    sort: Optional[str] = Query(None, max_length=16),
+    direction: str = Query("desc", alias="dir", pattern="^(asc|desc)$"),
     page: int = Query(0, ge=0),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
@@ -258,9 +289,11 @@ async def tickets(
             .outerjoin(tech, tech.c.priority_login == SvcTicket.prio_technician)
             .where(and_(*conds)))
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
-    rows = (await db.execute(base.order_by(SvcTicket.vip.desc(), SvcTicket.started_at.desc().nullslast())
+    rows = (await db.execute(base.order_by(*_queue_order(sort, direction, owner.c.username))
                              .offset(page * page_size).limit(page_size))).all()
-    by_state = dict((await db.execute(select(SvcTicket.state, func.count()).where(SvcTicket.prio_active.is_(active))
+    # the tabs count what «הקריאות שלי» shows when it is on (owner 2026-11-22: the counts of everyone's tickets misled)
+    by_state = dict((await db.execute(select(SvcTicket.state, func.count())
+                                      .where(SvcTicket.prio_active.is_(active), *([SvcTicket.owner_id == me.id] if mine else []))
                                       .group_by(SvcTicket.state))).all())
     return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules) for r in rows],
             "by_state": by_state, "states": cfg.STATES, "close_codes": cfg.CLOSE_CODES, "wait_reasons": cfg.WAIT_REASONS,
@@ -326,6 +359,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "time": [_time_row(e, name, me) for e, name in entries],
         "time_total_min": sum(timer.minutes(e) for e, _ in entries),
         "messages": [{"id": m.id, "kind": m.kind, "source": m.source, "author": m.author, "text": m.text, "at": _iso(m.at), "history": m.history,
+                      "mine": bool(m.user_id and m.user_id == me.id),
                       "send_state": (OUTBOX_STATE.get(out_state[m.outbox_id].state) if m.outbox_id in out_state else None),
                       "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
         "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
@@ -333,6 +367,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "sla_card": await sla.card(db, t),
         "calls": await svc_calls.card(db, t, me),
         "files": await _files_of(db, me, ticket_id=t.id, kinds=("internal",)),
+        "prio_files": await prio_files.of(db, t.id),
         "ai_on": (await svc_assist.options(db))["enabled"],
         "notify": await svc_notices.card(db, t, me),
         "devices": await svc_assets.card(db, t, me),
@@ -931,6 +966,12 @@ async def assign(docno: str, body: AssignIn, db: AsyncSession = Depends(get_db),
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     await _act(db, manager.assign, db, t, me, body.version, to, rules, body.note or "")
     return await ticket(docno, db, me)
+
+
+@router.get("/assigned/mine")
+async def assigned_mine(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """The pop-up «שובצה אליך קריאה» (owner 2026-11-22): the manager's assignments to me of the last hours (our DB only)."""
+    return {"items": await manager.assigned_to(db, me)}
 
 
 @router.get("/dashboard")
@@ -2306,6 +2347,47 @@ async def _file_for(db: AsyncSession, file_id: int, user: User, write: bool):
         if write and f.uploaded_by != user.id and not await manager.is_manager(db, user):
             raise HTTPException(status_code=403, detail="רק מי שהעלה את הקובץ או המנהל התורן")
     return f
+
+
+# ---------- the attachments of a ticket in Priority (owner 2026-11-22): the list comes with the body; a file is read when opened ----------
+
+def _queue_files() -> None:
+    try:
+        from app.tasks.service_calls_tasks import service_calls_fetch_files
+        service_calls_fetch_files.delay()
+    except Exception:   # noqa: BLE001 — no broker: the next tick fetches it
+        pass
+
+
+async def _prio_file(db: AsyncSession, file_id: int, docno: Optional[str] = None):
+    from app.models.service_calls import SvcPrioFile
+    f = await db.get(SvcPrioFile, file_id)
+    t = await db.get(SvcTicket, f.ticket_id) if f is not None else None
+    if f is None or t is None or f.gone_at is not None or (docno is not None and t.docno != docno):
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    return f, t
+
+
+@router.post("/tickets/{docno}/prio-files/{file_id}/fetch")
+async def prio_file_fetch(docno: str, file_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """Open a Priority attachment: ready → download it; otherwise the worker reads it from Priority (one counted call) — ask again."""
+    f, _ = await _prio_file(db, file_id, docno)
+    if await prio_files.request(db, f):
+        _queue_files()
+    return {**prio_files.row(f), "ready": prio_files.ready(f)}
+
+
+@router.get("/prio-files/{file_id}")
+async def prio_file_download(file_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from urllib.parse import quote as _q
+    from fastapi.responses import FileResponse
+    f, _ = await _prio_file(db, file_id)
+    if not prio_files.ready(f):
+        raise HTTPException(status_code=409, detail="הקובץ עוד לא הורד מ-Priority")
+    name = svc_files.clean_name(f.name)
+    return FileResponse(svc_files.STORE / f.stored, media_type=f.mime or "application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename=file.{svc_files.ext_of(name) or 'bin'}; filename*=UTF-8''{_q(name)}",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
 @router.get("/files/{file_id}")
