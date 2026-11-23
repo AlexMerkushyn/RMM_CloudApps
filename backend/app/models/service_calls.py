@@ -245,6 +245,11 @@ class SvcQuote(Base):
     decline_reason = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # the PDF read from Priority (CPROF attachments, owner 2026-11-23): pending / ready / none / unavailable / failed
+    pdf_state = Column(String(12), nullable=True)
+    pdf_error = Column(String(300), nullable=True)
+    pdf_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)    # who asked (the file's uploader)
+    pdf_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class SvcLabJob(Base):
@@ -268,6 +273,7 @@ class SvcLabJob(Base):
     returned_to = Column(String(120), nullable=True)
     returned_at = Column(DateTime(timezone=True), nullable=True)
     step_since = Column(DateTime(timezone=True), nullable=True)
+    quote_id = Column(BigInteger, ForeignKey("svc_quotes.id", ondelete="SET NULL"), nullable=True)   # «לפי הצעת מחיר» (owner 2026-11-23)
 
 
 class SvcDuty(Base):

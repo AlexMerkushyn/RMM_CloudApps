@@ -367,7 +367,7 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
                         "text": f"נשלחה {q.sent_at.astimezone(svc_cfg.TZ).strftime('%d/%m/%Y')}" + (f" · {q.prio_number}" if q.prio_number else ""),
                         "link": f"/service-calls?t={t.docno}", "at": q.sent_at.isoformat()})
     for j, t in (await db.execute(select(SvcLabJob, SvcTicket).join(SvcTicket, SvcTicket.id == SvcLabJob.ticket_id)
-                                  .where(SvcLabJob.step != "returned", SvcTicket.owner_id == user.id))).all():
+                                  .where(SvcLabJob.step.not_in(("returned", "out")), SvcTicket.owner_id == user.id))).all():
         if j.step == "waiting_parts" and j.part_eta and j.part_eta <= today:
             out.append({"key": f"svc:part:{j.id}:{j.part_eta.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"הגיע מועד החלק: {t.docno}", "text": (j.part or "")[:80], "link": f"/service-calls?t={t.docno}", "at": None})

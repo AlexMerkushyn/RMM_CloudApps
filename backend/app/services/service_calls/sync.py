@@ -10,8 +10,10 @@ Priority has no «modified» date on DOCUMENTS_Q, so:
 Every call is counted (`priority_sync.port.count`, ops `svc_list` / `svc_get`). With a daily limit set and reached, only a
 full list once in a while runs (the card says so). Each change becomes an svc_events row («priority» source).
 After the list, the BODY (DOCTEXT_Q_2_SUBFORM) of up to BODY_MAX tickets is read in batches by number (op `svc_text`):
-tickets open in a browser now («hot», every run), tickets people work on (once per WORK_BODY_MINUTES — every run cost
-~1 paid call a minute on production, owner 2026-11-22), tickets never read, then those not read for `body_minutes`. New entries
+tickets open in a browser now («hot», every run, always first), tickets people work on NOW — «בטיפול» with an owner (once per
+WORK_BODY_MINUTES; 2026-11-23: no longer every owned ticket — since the owner follows Priority's technician most tickets have one, and
+re-reading them all every 5 minutes pushed the open cards out of BODY_MAX and cost ~2 paid calls a minute), tickets never read,
+then those not read for `body_minutes`. New entries
 become svc_messages (services/service_calls/body.py); our own replies are recognized by their header line.
 """
 from __future__ import annotations
@@ -59,7 +61,7 @@ BODY_BATCH = 40
 FILE_SELECT = "EXTFILENUM,EXTFILEDES,SUFFIX,FILESIZE,UDATE"
 BODY_MAX = 80
 HOT_KEY = "svc:hot"            # Redis sorted set: docno → until (epoch) — cards open in a browser
-WORK_STATES = ("assigned", "in_progress", "waiting")
+WORK_STATES = ("in_progress",)      # 2026-11-23: was assigned / in_progress / waiting — see the docstring
 WORK_BODY_MINUTES = 5          # the body of a ticket someone works on (not open in a browser) is read again after this
 
 
@@ -486,16 +488,16 @@ def body_due(tickets: Iterable[Any], hot: set, now: datetime, body_minutes: int)
     never = datetime.min.replace(tzinfo=timezone.utc)
 
     def rank(t: Any):
-        if t.docno in hot:              # its card is open in a browser: every run
+        if t.docno in hot:              # its card is open in a browser: every run, before anything else
             return (0, (t.body_read_at or never).timestamp())
         if t.owner_id is not None and t.state in WORK_STATES:
             if t.body_read_at is None or t.body_read_at < work_old:
-                return (0, (t.body_read_at or never).timestamp())
+                return (1, (t.body_read_at or never).timestamp())
             return None
         if t.body_read_at is None:      # never read: the newest first (a first sync can bring hundreds of old tickets)
-            return (1, -(t.started_at or now).timestamp())
+            return (2, -(t.started_at or now).timestamp())
         if t.body_read_at < old:
-            return (2, t.body_read_at.timestamp())
+            return (3, t.body_read_at.timestamp())
         return None
     ranked = [(r, t) for t in tickets if (r := rank(t)) is not None]
     ranked.sort(key=lambda x: x[0])

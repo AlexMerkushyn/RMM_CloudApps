@@ -261,6 +261,8 @@ def env(app_client):
                              "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
                              "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
                              "bulker": {"service_calls.work": "write", "service_calls.bulk_state": "write"},
+                             "fieldro": {"service_calls.work": "write", "service_calls.field": "read"},
+                             "fieldrw": {"service_calls.work": "write", "service_calls.field": "write"},
                              "tv": {"service_calls.tv": "read"},
                              "contract": {"service_calls.agreements": "write", "service_calls.work": "read"},
                              "folio": {"portfolio.service_calls": "read"},
@@ -666,7 +668,9 @@ def test_body_due_owned_tickets_not_every_run():
     fresh = now - timedelta(minutes=1)
     stale = now - timedelta(minutes=sync.WORK_BODY_MINUTES + 1)
     rows = [T(docno="OWN_FRESH", owner_id=1, state="in_progress", body_read_at=fresh, started_at=now),
-            T(docno="OWN_STALE", owner_id=1, state="waiting", body_read_at=stale, started_at=now),
+            T(docno="OWN_STALE", owner_id=1, state="in_progress", body_read_at=stale, started_at=now),
+            # 2026-11-23: an owned ticket nobody works on now («משויכת» / «ממתינה») — the usual `body_minutes`, not every 5 minutes
+            T(docno="OWN_WAITING", owner_id=1, state="waiting", body_read_at=stale, started_at=now),
             T(docno="OWN_NEVER", owner_id=1, state="assigned", body_read_at=None, started_at=now),
             T(docno="OPEN_FRESH", owner_id=None, state="unassigned", body_read_at=fresh, started_at=now),
             T(docno="IDLE_RECENT", owner_id=None, state="unassigned", body_read_at=stale, started_at=now),
@@ -674,7 +678,10 @@ def test_body_due_owned_tickets_not_every_run():
             T(docno="CLOSED_OWN", owner_id=1, state="closed", body_read_at=stale, started_at=now)]
     got = [t.docno for t in sync.body_due(rows, {"OPEN_FRESH"}, now, 60)]
     assert set(got) == {"OWN_STALE", "OWN_NEVER", "OPEN_FRESH", "IDLE_OLD"}
-    assert got[-1] == "IDLE_OLD"                      # the hot / owned ones first
+    assert got[0] == "OPEN_FRESH" and got[1] == "OWN_STALE" and got[-1] == "IDLE_OLD"   # the open card first, then the one worked on
+    # many owned tickets never push an open card out of BODY_MAX
+    many = [T(docno=f"W{i}", owner_id=1, state="in_progress", body_read_at=stale - timedelta(minutes=i), started_at=now) for i in range(sync.BODY_MAX + 5)]
+    assert "OPEN_FRESH" in [t.docno for t in sync.body_due(many + rows, {"OPEN_FRESH"}, now, 60)]
     assert sync.body_due(rows[:1], set(), now, 60) == []
 
 
@@ -890,11 +897,14 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     card = c.post("/api/service-calls/tickets/SVT26000071/onsite", headers=h["worker"], json={"version": card["version"], "what": "החלפת ספק כוח",
                   "address": "הרצל 1, חולון", "duration_min": 60, "bring": "ספק כוח"}).json()
     assert card["state"] == "onsite" and card["visit"]["status"] == "pool" and card["outbox"] == [o for o in card["outbox"] if o["payload"].get("CALLTYPECODE") != ""]
-    pool = c.get("/api/service-calls/field", headers=h["worker"]).json()
+    # owner 2026-11-23: «יציאות לשטח» has its own permission — read: the board; write: planning (for anyone)
+    assert c.get("/api/service-calls/field", headers=h["worker"]).status_code == 403
+    pool = c.get("/api/service-calls/field", headers=h["fieldro"]).json()
+    assert pool["can_write"] is False
     vid = [v for v in pool["pool"] if v["ticket"]["docno"] == "SVT26000071"][0]["id"]
     today = routes.today_il().isoformat()
-    # planning for someone else needs «שיבוץ וניהול»
     assert c.post("/api/service-calls/field/plan", headers=h["other"], json={"day": today, "user_id": env.users["worker"], "visit_ids": [vid]}).status_code == 403
+    assert c.post("/api/service-calls/field/plan", headers=h["fieldro"], json={"day": today, "user_id": env.users["worker"], "visit_ids": [vid]}).status_code == 403
     assert c.post("/api/service-calls/field/plan", headers=h["lead"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid]}).json() == {"planned": 1}
     card = c.get("/api/service-calls/tickets/SVT26000071", headers=h["other"]).json()
     assert card["owner"] == f"{PREFIX}_other" and card["visit"]["status"] == "planned" and card["visit"]["order_no"] == 1
@@ -908,10 +918,10 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     r = c.post(f"/api/service-calls/visits/{vid}/outcome", headers=h["other"], json={"outcome": "again", "note": "חסר חלק"}).json()
     assert r["status"] == "done" and r["outcome_label"] == "נדרשת הגעה נוספת"
     assert c.get("/api/service-calls/timer", headers=h["other"]).json() == {"running": False}
-    pool = c.get("/api/service-calls/field", headers=h["other"]).json()
+    pool = c.get("/api/service-calls/field", headers=h["fieldrw"]).json()
     vid2 = [v for v in pool["pool"] if v["ticket"]["docno"] == "SVT26000071"][0]["id"]
     # a planned visit of a past day goes back to the pool by itself
-    c.post("/api/service-calls/field/plan", headers=h["other"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
+    c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
     async def yesterday():
         from app.models.service_calls import SvcVisit
         async with AsyncSessionLocal() as db:
@@ -922,7 +932,7 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert c.portal.call(yesterday) >= 1
     assert c.get("/api/service-calls/tickets/SVT26000071", headers=h["other"]).json()["visit"]["status"] == "pool"
     # «נפתר במקום» closes the ticket (Priority: «נסגרה»)
-    c.post("/api/service-calls/field/plan", headers=h["other"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
+    c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
     c.post(f"/api/service-calls/visits/{vid2}/arrive", headers=h["other"])
     c.post(f"/api/service-calls/visits/{vid2}/outcome", headers=h["other"], json={"outcome": "solved"})
     card = c.get("/api/service-calls/tickets/SVT26000071", headers=h["other"]).json()
@@ -951,7 +961,13 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert any(q["id"] == qid for q in c.get("/api/service-calls/quotes", headers=h["tech"]).json()["quotes"])
     assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "declined"}).status_code == 422
     r = c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "approved", "answer_by": "דנה", "answer_how": "טלפון"}).json()
-    assert r["step"] == "approved" and get("SVT26000072")["state"] == "assigned"
+    # owner 2026-11-23: an approved quote goes to the lab by itself, prepared by the quote; its PDF is asked from Priority
+    card = get("SVT26000072")
+    assert r["step"] == "approved" and r["pdf_state"] == "pending" and card["state"] == "lab"
+    assert card["lab"]["how_arrived"] == "לפי הצעת מחיר" and card["lab"]["quote"]["prio_number"] == "PQ26000123" and card["route_path"] == ["quote", "lab"]
+    assert not any(q["id"] == qid for q in c.get("/api/service-calls/quotes", headers=h["tech"]).json()["quotes"])
+    lab = [j for j in c.get("/api/service-calls/lab", headers=h["tech"]).json()["jobs"] if j["ticket"]["docno"] == "SVT26000072"][0]
+    assert lab["quote"]["description"] == "החלפת SSD 1TB" and lab["ticket"]["path"] == ["quote", "lab"]
 
     # ---- «מעבדה»
     card = get("SVT26000073")
@@ -988,6 +1004,122 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
 
 
 # ------------------------------------------------------------------ stage 2b: «מנהל תורן», assigning, the dashboard
+
+def test_routes_one_at_a_time_back_edit_and_quote_pdf(env, monkeypatch, tmp_path):
+    """Owner 2026-11-23: a route needs no owner; the Hebrew name of a missing field; one route at a time (from any to any);
+    «החזרה לתור»; editing what was typed; «יציאות לשטח» by its permission; an approved quote → the lab, its PDF from Priority."""
+    import base64
+    from app.routers import service_calls as router
+    from app.services.service_calls import files as svc_files, prio_files, routes
+    from app.services.priority_sync.port import count
+    monkeypatch.setattr(svc_files, "STORE", tmp_path)
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    queued = []
+    monkeypatch.setattr(router, "_queue_files", lambda: queued.append(1))
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("311", "312", "313"):
+        fake.put(f"SVT26000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+
+    # nobody took it: the route buttons are there; a missing field is named in Hebrew (also when the key is not sent at all)
+    card = get("SVT26000311")
+    assert card["state"] == "unassigned" and card["can_route"] is True and card["owner"] is None
+    for body in ({"version": card["version"], "address": "הרצל 1"}, {"version": card["version"], "address": "הרצל 1", "what": "  "}):
+        r = c.post("/api/service-calls/tickets/SVT26000311/onsite", headers=h["worker"], json=body)
+        assert r.status_code == 422 and r.json()["detail"] == "חסר שדה חובה: «מה לעשות במקום»"
+    r = c.post("/api/service-calls/tickets/SVT26000311/quote", headers=h["worker"], json={"version": card["version"]})
+    assert r.status_code == 422 and r.json()["detail"] == "חסר שדה חובה: «מה מציעים»"
+    r = c.post("/api/service-calls/tickets/SVT26000311/onsite", headers=h["worker"], json={"version": card["version"], "address": "x", "what": "y", "duration_min": "abc"})
+    assert r.status_code == 422 and "משך משוער" in r.json()["detail"]
+    card = c.post("/api/service-calls/tickets/SVT26000311/onsite", headers=h["worker"], json={"version": card["version"], "address": "הרצל 1, חולון",
+                  "what": "התקנת מדפסת"}).json()
+    assert card["state"] == "onsite" and card["owner"] is None and card["visit"]["status"] == "pool" and card["visit"]["can_edit"] is False
+    vid = card["visit"]["id"]
+    # someone else's ticket: only its owner or the manager
+    c.post("/api/service-calls/tickets/SVT26000312/take", headers=h["other"], json={"version": get("SVT26000312")["version"]})
+    card2 = get("SVT26000312")
+    assert card2["can_route"] is False
+    assert c.post("/api/service-calls/tickets/SVT26000312/lab", headers=h["worker"], json={"version": card2["version"]}).status_code == 403
+    assert c.post("/api/service-calls/tickets/SVT26000312/lab", headers=h["lead"], json={"version": card2["version"], "kind": "מדפסת"}).json()["state"] == "lab"
+
+    # editing a visit: «יציאות לשטח» in writing (or its technician / the ticket's owner)
+    assert c.put(f"/api/service-calls/visits/{vid}", headers=h["worker"], json={"address": "x", "what": "y"}).status_code == 403
+    assert c.put(f"/api/service-calls/visits/{vid}", headers=h["fieldrw"], json={"address": "", "what": "y"}).json()["detail"] == "חסר שדה חובה: «כתובת»"
+    v = c.put(f"/api/service-calls/visits/{vid}", headers=h["fieldrw"], json={"address": "ביאליק 5, רמת גן", "what": "התקנת מדפסת", "bring": "כבל USB", "duration_min": "45"}).json()
+    assert (v["address"], v["bring"], v["duration_min"]) == ("ביאליק 5, רמת גן", "כבל USB", 45)
+    assert "פרטי היציאה עודכנו" in [e["text"] for e in get("SVT26000311")["events"]]
+
+    # one route at a time: onsite → quote → lab → onsite; each board shows the ticket only where it went last
+    on_board = lambda kind, who="fieldrw": [x["ticket"]["docno"] for x in c.get(f"/api/service-calls/{kind}", headers=h[who]).json()[{"field": "pool", "quotes": "quotes", "lab": "jobs"}[kind]]]
+    assert "SVT26000311" in on_board("field")
+    card = c.post("/api/service-calls/tickets/SVT26000311/quote", headers=h["worker"], json={"version": get("SVT26000311")["version"], "description": "מדפסת חדשה"}).json()
+    assert card["state"] == "quote" and card["visit"] is None and "SVT26000311" not in on_board("field") and "SVT26000311" in on_board("quotes")
+    qid = card["quote"]["id"]
+    q = c.put(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"description": "מדפסת HP חדשה", "amount": "1200"}).json()
+    assert (q["description"], q["amount"]) == ("מדפסת HP חדשה", 1200.0)
+    card = c.post("/api/service-calls/tickets/SVT26000311/lab", headers=h["worker"], json={"version": get("SVT26000311")["version"], "kind": "מדפסת"}).json()
+    assert card["state"] == "lab" and card["quote"]["step"] == "cancelled" and "SVT26000311" not in on_board("quotes") and "SVT26000311" in on_board("lab")
+    jid = card["lab"]["id"]
+    j = c.put(f"/api/service-calls/lab/{jid}", headers=h["worker"], json={"kind": "מדפסת", "model": "HP M404", "complaint": "לא מדפיסה"}).json()
+    assert j["device"]["model"] == "HP M404" and j["complaint"] == "לא מדפיסה"
+    card = c.post("/api/service-calls/tickets/SVT26000311/onsite", headers=h["worker"], json={"version": get("SVT26000311")["version"], "address": "ביאליק 5", "what": "להחזיר את המדפסת"}).json()
+    assert card["state"] == "onsite" and card["lab"]["step"] == "out" and "SVT26000311" not in on_board("lab")
+    assert card["route_path"] == ["lab", "onsite"]           # the cancelled visit / quote are not a way it went
+    vid = card["visit"]["id"]
+
+    # «החזרה לתור»: the visits need «יציאות לשטח» in writing; nobody's ticket → «ממתינה להקצאה»
+    assert c.post("/api/service-calls/routes/back", headers=h["worker"], json={"kind": "onsite", "ids": [vid]}).status_code == 403
+    assert c.post("/api/service-calls/routes/back", headers=h["fieldro"], json={"kind": "onsite", "ids": [vid]}).status_code == 403
+    r = c.post("/api/service-calls/routes/back", headers=h["fieldrw"], json={"kind": "onsite", "ids": [vid]}).json()
+    assert r == {"done": ["SVT26000311"], "skipped": []}
+    card = get("SVT26000311")
+    assert card["state"] == "unassigned" and card["visit"] is None and "הוחזרה לתור הקריאות" in [e["text"] for e in card["events"]]
+    assert c.post("/api/service-calls/routes/back", headers=h["fieldrw"], json={"kind": "onsite", "ids": [vid]}).json()["skipped"][0]["docno"] == "SVT26000311"
+    # the lab: back to the queue of its owner — the device «יצא מהמעבדה», the ticket can close
+    r = c.post("/api/service-calls/routes/back", headers=h["worker"], json={"kind": "lab", "ids": [get("SVT26000312", "other")["lab"]["id"]]}).json()
+    card2 = get("SVT26000312", "other")
+    assert r["done"] == ["SVT26000312"] and card2["state"] == "assigned" and card2["owner"] == f"{PREFIX}_other" and card2["lab"]["step"] == "out"
+
+    # a move out of a route (by its owner) ends its visit
+    c.post("/api/service-calls/tickets/SVT26000313/take", headers=h["worker"], json={"version": get("SVT26000313")["version"]})
+    card = c.post("/api/service-calls/tickets/SVT26000313/onsite", headers=h["worker"], json={"version": get("SVT26000313")["version"], "address": "a", "what": "b"}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000313/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"}).json()
+    assert card["state"] == "in_progress" and card["visit"] is None and "היציאה בוטלה — הקריאה עברה למקום אחר" in [e["text"] for e in card["events"]]
+
+    # an approved quote → the lab with its PDF read from Priority (one call), shown in the lab
+    card = c.post("/api/service-calls/tickets/SVT26000313/quote", headers=h["worker"], json={"version": card["version"], "description": "מסך"}).json()
+    qid = card["quote"]["id"]
+    c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ26000777"})
+    queued.clear()
+    assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "approved"}).json()["pdf_state"] == "pending" and queued
+    pdf = b"%PDF-1.4\n%svt quote\n"
+    asked = []
+    class Quotes:
+        def _request(self, method, path, params=None, **kw):
+            asked.append((method, path, params))
+            return {"value": [{"CPROFNUM": "PQ26000777", "EXTFILES_SUBFORM": [
+                {"EXTFILENUM": 1, "EXTFILEDES": "logo.png", "SUFFIX": "png", "EXTFILENAME": "data:image/png;base64,AAAA"},
+                {"EXTFILENUM": 2, "EXTFILEDES": "PQ26000777.pdf", "SUFFIX": "pdf", "EXTFILENAME": "data:application/pdf;base64," + base64.b64encode(pdf).decode()}]}]}
+    async def fetch(client):
+        async with AsyncSessionLocal() as db:
+            return await prio_files.fetch_quote_pdfs(db, client, count)
+    assert c.portal.call(fetch, Quotes()) == {"ready": 1}
+    assert [(m, p, prm["$filter"]) for m, p, prm in asked] == [("GET", "CPROF", "CPROFNUM eq 'PQ26000777'")]
+    card = get("SVT26000313")
+    assert card["state"] == "lab" and card["lab"]["quote"]["pdf_state"] == "ready"
+    f = card["lab"]["quote"]["files"][0]
+    assert f["name"] == "PQ26000777.pdf" and c.get(f"/api/service-calls/files/{f['id']}", headers=h["tech"]).content == pdf
+    # no PDF in Priority: said so — attached by hand
+    c.post(f"/api/service-calls/quotes/{qid}/prio-pdf", headers=h["worker"])
+    class NoPdf:
+        def _request(self, *a, **kw):
+            return {"value": [{"CPROFNUM": "PQ26000777", "EXTFILES_SUBFORM": []}]}
+    assert c.portal.call(fetch, NoPdf()) == {"none": 1}
+    assert "אין PDF" in get("SVT26000313")["lab"]["quote"]["pdf_error"]
+
 
 def test_duty_assign_and_dashboard(env, monkeypatch):
     from app.models.service_calls import SvcDuty

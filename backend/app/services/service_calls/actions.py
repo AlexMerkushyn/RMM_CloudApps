@@ -215,6 +215,9 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     before = t.state
     await _bump(db, t, version, **values)
     await db.refresh(t)
+    if before in cfg.ROUTES:              # one route at a time (owner 2026-11-23): its visit / quote ends; a device stays in the lab
+        from app.services.service_calls.routes import end_routes
+        await end_routes(db, t, user, None, lab_out=False)
     if state == "closed":
         from app.services.service_calls.transfers import cancel_open
         await cancel_open(db, t.id, "הקריאה נסגרה")

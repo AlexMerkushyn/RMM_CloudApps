@@ -4,9 +4,10 @@
  * Redesign 2026-11-22 (the owner's «Service Calls v2» handoff): the hand-overs waiting for me on top with «קבלה» / «דחייה» right
  * there (the same POST /transfers/{id}/accept|decline the ticket page uses — the server checks who may), four numbers, the day as a
  * bar 08:00–18:00 (work, a running timer, gaps), then my tickets beside my tasks and visits.
+ * Owner 2026-11-23: a ticket opens in the side panel on this page (`PeekDrawer`, `?t=`), not on a page of its own.
  */
-import React, { useCallback, useEffect, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
+import React, { useCallback, useContext, useEffect, useState } from 'react';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import { Box, Button, CircularProgress, Link, Paper, Tooltip, Typography } from '@mui/material';
 import { Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -16,12 +17,17 @@ import { apiErrorText } from '../utils/passwords';
 import { PresenceChip } from '../components/ServiceCalls/SvcPresence';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 import { StateChip } from '../components/ServiceCalls/SvcStateChip';
+import { PeekDrawer } from '../components/ServiceCalls/SvcTicketPeek';
 import { SVC, cardSx } from '../components/ServiceCalls/svcStyle';
 
 const tm = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
-const page = (d: string) => `/service-calls/ticket/${encodeURIComponent(d)}`;
-const T: React.FC<{ d: string }> = ({ d }) => <Link component={RouterLink} to={page(d)} title="פתיחת דף הקריאה" sx={{ fontFamily: SVC.mono, fontSize: 12.5 }}><bdi dir="ltr">{d}</bdi></Link>;
+/** opens a ticket in the side panel of this page (owner 2026-11-23) */
+const PeekCtx = React.createContext<(docno: string) => void>(() => undefined);
+const T: React.FC<{ d: string }> = ({ d }) => {
+    const open = useContext(PeekCtx);
+    return <Link component="button" type="button" onClick={() => open(d)} title="פתיחת הקריאה בחלון הצד — בלי לצאת מהדף" sx={{ fontFamily: SVC.mono, fontSize: 12.5, verticalAlign: 'baseline' }}><bdi dir="ltr">{d}</bdi></Link>;
+};
 
 const Block: React.FC<{ title: string; children: React.ReactNode; testid?: string; action?: React.ReactNode; hint?: string }> = ({ title, children, testid, action, hint }) => (
     <Paper variant="outlined" sx={{ ...cardSx, p: 2 }} data-testid={testid}>
@@ -79,6 +85,8 @@ const ServiceCallsMyDayPage: React.FC = () => {
     const { enqueueSnackbar } = useSnackbar();
     const [d, setD] = useState<SvcMyDay | null>(null);
     const [busy, setBusy] = useState(false);
+    const [params, setParams] = useSearchParams();
+    const peek = params.get('t');
     const load = useCallback(() => api.svcMyDay().then(setD).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' })), [enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
     const transfer = async (id: number, act: 'accept' | 'decline') => {
@@ -94,6 +102,7 @@ const ServiceCallsMyDayPage: React.FC = () => {
         finally { setBusy(false); }
     };
     return (
+        <PeekCtx.Provider value={docno => setParams({ t: docno })}>
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-myday">
             <SvcModuleNav actions={<PresenceChip onPage />} />
             {d && d.transfers.length > 0 && (
@@ -125,10 +134,10 @@ const ServiceCallsMyDayPage: React.FC = () => {
                     </Block>
                 </Box>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: 'repeat(auto-fit, minmax(420px, 1fr))' }, alignItems: 'start' }}>
-                    <Block title="הקריאות שלי" testid="svc-myday-tickets" hint="הקריאות הפתוחות שאצלך — לחיצה פותחת את דף הקריאה">
+                    <Block title="הקריאות שלי" testid="svc-myday-tickets" hint="הקריאות הפתוחות שאצלך — לחיצה פותחת את הקריאה בחלון הצד">
                         {d.tickets.length === 0 && <Typography variant="body2" color="text.secondary">אין קריאות פתוחות אצלך.</Typography>}
                         {d.tickets.map((x, i) => (
-                            <Box key={x.docno} component={RouterLink} to={page(x.docno)} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine, textDecoration: 'none', color: 'inherit', '&:hover': { bgcolor: SVC.elevated } }}>
+                            <Box key={x.docno} role="button" tabIndex={0} onClick={() => setParams({ t: x.docno })} onKeyDown={e => { if (e.key === 'Enter') setParams({ t: x.docno }); }} data-testid="svc-myday-ticket" sx={{ cursor: 'pointer', display: 'flex', gap: 1, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine, textDecoration: 'none', color: 'inherit', '&:hover': { bgcolor: SVC.elevated } }}>
                                 <Box sx={{ width: 16, flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.5 }}>
                                     {x.vip && <Tooltip title="קריאת VIP"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} /></Tooltip>}
                                     {x.replied && <Tooltip title="הלקוח השיב — הגיעה הודעה חדשה אחרי הפעולה האחרונה של טכנאי"><Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main' }} /></Tooltip>}
@@ -169,7 +178,9 @@ const ServiceCallsMyDayPage: React.FC = () => {
                     </Box>
                 </Box>
             </>}
+            <PeekDrawer docno={peek} onClose={() => setParams({})} onChanged={load} />
         </Box>
+        </PeekCtx.Provider>
     );
 };
 

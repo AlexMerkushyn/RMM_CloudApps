@@ -280,7 +280,7 @@ async def summary(db: AsyncSession, f: Filters, now: Optional[datetime] = None) 
         "quotes": {"created": len(quotes), "by_step": {s: sum(1 for q in quotes if q.step == s) for s in cfg.QUOTE_STEPS},
                    "approved_amount": float(sum((q.amount or 0) for q in quotes if q.step == "approved")),
                    "declined_amount": float(sum((q.amount or 0) for q in quotes if q.step == "declined")), "step_labels": cfg.QUOTE_STEPS},
-        "lab": {"received": len(labs), "returned": sum(1 for j in labs if j.step == "returned"), "in_lab": sum(1 for j in labs if j.step != "returned"),
+        "lab": {"received": len(labs), "returned": sum(1 for j in labs if j.step == "returned"), "in_lab": sum(1 for j in labs if j.step not in ("returned", "out")),
                 "avg_days_to_ready": avg(lab_days)},
         "transfers": {"created": len(trs), "accepted": sum(1 for t in trs if t.state == "accepted"), "declined": sum(1 for t in trs if t.state == "declined"),
                       "avg_min_to_accept": avg(accept_min)},

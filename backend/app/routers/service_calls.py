@@ -56,7 +56,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user
+from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user, user_can
 from app.models.company import Company
 from app.models.employee import Employee
 from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTask, SvcTechnician,
@@ -355,7 +355,8 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "body_read_at": _iso(t.body_read_at), "last_customer_at": _iso(t.last_customer_at), "last_tech_at": _iso(t.last_tech_at),
         "full_text": snap.text if snap else None,
         "work_kinds": cfg.WORK_KINDS,
-        "visit": await _visit_of(db, t.id), "quote": await _quote_of(db, t.id, me), "lab": await _lab_of(db, t.id),
+        "visit": await _visit_of(db, t, me), "quote": await _quote_of(db, t.id, me), "lab": await _lab_of(db, t.id, me),
+        "can_route": await routes.can_route(db, t, me), "route_path": (await routes.path_of(db, [t.id])).get(t.id, []),
         "visit_outcomes": cfg.VISIT_OUTCOMES, "quote_steps": cfg.QUOTE_STEPS, "lab_steps": cfg.LAB_STEPS,
         "default_address": await routes.default_address(db, t.company_id) if t.state in cfg.ROUTE_FROM else None,
         "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
@@ -684,8 +685,8 @@ def _d(v) -> Optional[str]:
     return v.isoformat() if v else None
 
 
-def _visit_row(v: SvcVisit, names: dict) -> dict:
-    return {"id": v.id, "status": v.status, "address": v.address, "what": v.what, "bring": v.bring, "duration_min": v.duration_min,
+def _visit_row(v: SvcVisit, names: dict, can_edit: bool = False) -> dict:
+    return {"id": v.id, "status": v.status, "can_edit": can_edit and v.status in cfg.VISIT_OPEN, "address": v.address, "what": v.what, "bring": v.bring, "duration_min": v.duration_min,
             "window": v.window, "due_date": _d(v.due_date), "trip_date": _d(v.trip_date), "technician": names.get(v.technician_id),
             "technician_id": str(v.technician_id) if v.technician_id else None, "order_no": v.order_no, "arrived_at": _iso(v.arrived_at),
             "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note}
@@ -695,16 +696,37 @@ async def _names(db: AsyncSession) -> dict:
     return {u.id: (u.full_name or u.username) for u in (await db.execute(select(User))).scalars().all()}
 
 
-async def _visit_of(db: AsyncSession, tid: int) -> Optional[dict]:
-    v = (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == tid, SvcVisit.status != "cancelled").order_by(SvcVisit.id.desc()).limit(1))).scalars().first()
-    return _visit_row(v, await _names(db)) if v else None
+async def field_can(db: AsyncSession, me: User, level: str) -> bool:
+    """«יציאות לשטח» (owner 2026-11-23): its own permission `service_calls.field`; the manager of the day has it for the day."""
+    return user_can(me, "service_calls.field", level) or await manager.is_manager(db, me)
+
+
+async def _need_field(db: AsyncSession, me: User, level: str) -> None:
+    if not await field_can(db, me, level):
+        raise HTTPException(status_code=403, detail="«יציאות לשטח» — " + ("צפייה" if level == "read" else "שינוי ותכנון") + " רק בהרשאה «יציאות לשטח»")
+
+
+async def _visit_can_edit(db: AsyncSession, v: SvcVisit, t: SvcTicket, me: User) -> bool:
+    if await field_can(db, me, "write"):
+        return True
+    return user_can(me, "service_calls.work", "write") and me.id in (v.technician_id, t.owner_id)
+
+
+async def _visit_of(db: AsyncSession, t: SvcTicket, me: User) -> Optional[dict]:
+    v = (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == t.id, SvcVisit.status != "cancelled").order_by(SvcVisit.id.desc()).limit(1))).scalars().first()
+    return _visit_row(v, await _names(db), await _visit_can_edit(db, v, t, me)) if v else None
+
+
+QUOTE_PDF = {"pending": "קורא את ה-PDF מ-Priority…", "ready": "ה-PDF נקרא מ-Priority", "none": "ב-Priority אין PDF מצורף להצעה הזאת",
+             "unavailable": "ה-PDF שמור בשרת של Priority ולא נשלח דרך ה-API", "failed": "הקריאה מ-Priority נכשלה"}
 
 
 def _quote_row(q: SvcQuote, names: dict) -> dict:
     return {"id": q.id, "step": q.step, "step_label": cfg.QUOTE_STEPS.get(q.step), "description": q.description,
             "amount": float(q.amount) if q.amount is not None else None, "preparer": names.get(q.preparer_id), "due_date": _d(q.due_date),
             "prio_number": q.prio_number, "valid_until": _d(q.valid_until), "sent_at": _iso(q.sent_at), "answered_at": _iso(q.answered_at),
-            "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set()))}
+            "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set())),
+            "open": q.step in cfg.QUOTE_OPEN, "pdf_state": q.pdf_state, "pdf_label": QUOTE_PDF.get(q.pdf_state or "", ""), "pdf_error": q.pdf_error}
 
 
 async def _quote_of(db: AsyncSession, tid: int, me: Optional[User] = None) -> Optional[dict]:
@@ -721,32 +743,47 @@ async def _files_of(db: AsyncSession, me: User, **where) -> list[dict]:
     return [{**r, "can_remove": mgr or r["by_id"] == str(me.id)} for r in rows]
 
 
-def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict) -> dict:
-    return {"id": j.id, "step": j.step, "step_label": cfg.LAB_STEPS.get(j.step), "step_since": _iso(j.step_since),
+def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict, quote: Optional[dict] = None) -> dict:
+    return {"id": j.id, "step": j.step, "open": j.step not in cfg.LAB_DONE, "quote": quote, "step_label": cfg.LAB_STEPS.get(j.step), "step_since": _iso(j.step_since),
             "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
             "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
             "received_by": names.get(j.received_by), "received_at": _iso(j.received_at), "part": j.part, "part_eta": _d(j.part_eta),
             "return_how": j.return_how, "returned_to": j.returned_to, "returned_at": _iso(j.returned_at)}
 
 
-async def _lab_of(db: AsyncSession, tid: int) -> Optional[dict]:
+async def _lab_quote(db: AsyncSession, j: SvcLabJob, me: User, names: dict) -> Optional[dict]:
+    """The quote the lab prepares by (owner 2026-11-23): its number, what it offers and its files (the PDF to download)."""
+    if not j.quote_id:
+        return None
+    q = await db.get(SvcQuote, j.quote_id)
+    if not q:
+        return None
+    return {"id": q.id, "prio_number": q.prio_number, "description": q.description, "step_label": cfg.QUOTE_STEPS.get(q.step),
+            "pdf_state": q.pdf_state, "pdf_label": QUOTE_PDF.get(q.pdf_state or "", ""), "pdf_error": q.pdf_error,
+            "files": await _files_of(db, me, quote_id=q.id)}
+
+
+async def _lab_of(db: AsyncSession, tid: int, me: User) -> Optional[dict]:
     j = (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == tid).order_by(SvcLabJob.id.desc()).limit(1))).scalars().first()
-    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db)) if j else None
+    if not j:
+        return None
+    names = await _names(db)
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, names, await _lab_quote(db, j, me, names))
 
 
 class OnsiteIn(BaseModel):
     version: int
     address: Optional[str] = Field(None, max_length=300)
-    what: str = Field(..., max_length=2000)
+    what: Optional[str] = Field(None, max_length=2000)          # required — checked by routes.to_onsite with its Hebrew label
     bring: Optional[str] = Field(None, max_length=2000)
-    duration_min: Optional[int] = Field(None, ge=0, le=24 * 60)
+    duration_min: Optional[int | str] = Field(None)             # checked by routes._minutes (a Hebrew message)
     window: Optional[str] = Field(None, max_length=200)
     due_date: Optional[date] = None
 
 
 class QuoteIn(BaseModel):
     version: int
-    description: str = Field(..., max_length=4000)
+    description: Optional[str] = Field(None, max_length=4000)   # required — checked by routes.to_quote with its Hebrew label
     amount: Optional[str] = Field(None, max_length=20)
     preparer_id: Optional[UUID] = None
     due_date: Optional[date] = None
@@ -792,7 +829,8 @@ async def to_lab(docno: str, body: LabIn, db: AsyncSession = Depends(get_db), me
 
 def _ticket_brief(t: SvcTicket, company: Optional[str]) -> dict:
     return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "contact_name": t.contact_name,
-            "contact_phone": t.contact_phone, "vip": t.vip, "state": t.state, "started_at": _iso(t.started_at)}
+            "contact_phone": t.contact_phone, "vip": t.vip, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+            "active": bool(t.prio_active), "started_at": _iso(t.started_at)}
 
 
 async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
@@ -800,24 +838,35 @@ async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
     if not ids:
         return {}
     res = (await db.execute(select(SvcTicket, Company.name).outerjoin(Company, Company.id == SvcTicket.company_id).where(SvcTicket.id.in_(ids)))).all()
-    return {t.id: _ticket_brief(t, name) for t, name in res}
+    paths = await routes.path_of(db, ids)
+    return {t.id: {**_ticket_brief(t, name), "path": paths.get(t.id, []), "owner_id": str(t.owner_id) if t.owner_id else None} for t, name in res}
+
+
+def _on_route(rows: list, tickets: dict, state: str, tid_of) -> list:
+    """One route at a time (owner 2026-11-23): a board shows a record only while its ticket is in that state (and active)."""
+    return [r for r in rows if (tickets.get(tid_of(r)) or {}).get("state") == state and (tickets.get(tid_of(r)) or {}).get("active", True)]
 
 
 @router.get("/field")
 async def field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    """The pool of visits (VIP first, then the due date, then age) and the planned trips of `day` (default today)."""
+    """The pool of visits (VIP first, then the due date, then age) and the planned trips of `day` (default today). Owner 2026-11-23:
+    only with «יציאות לשטח»; a visit is listed only while its ticket is «הגעה ללקוח»."""
+    await _need_field(db, me, "read")
     day = day or routes.today_il()
     names = await _names(db)
     pool = (await db.execute(select(SvcVisit).where(SvcVisit.status == "pool"))).scalars().all()
     planned = (await db.execute(select(SvcVisit).where(SvcVisit.status.in_(("planned", "done")), SvcVisit.trip_date == day)
                                 .order_by(SvcVisit.technician_id, SvcVisit.order_no))).scalars().all()
     tickets = await _with_tickets(db, list(pool) + list(planned), lambda v: v.ticket_id)
+    pool = _on_route(pool, tickets, "onsite", lambda v: v.ticket_id)
+    planned = [v for v in planned if v.status == "done" or (tickets.get(v.ticket_id) or {}).get("state") == "onsite"]
+    can_write = await field_can(db, me, "write")
     def pool_key(v):
         tk = tickets.get(v.ticket_id) or {}
         return (not tk.get("vip"), v.due_date or date.max, v.created_at)
-    return {"day": day.isoformat(), "can_plan_others": await manager.is_manager(db, me),
-            "pool": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in sorted(pool, key=pool_key)],
-            "planned": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in planned]}
+    return {"day": day.isoformat(), "can_plan_others": can_write, "can_write": can_write,
+            "pool": [{**_visit_row(v, names, can_write), "ticket": tickets.get(v.ticket_id)} for v in sorted(pool, key=pool_key)],
+            "planned": [{**_visit_row(v, names, can_write), "ticket": tickets.get(v.ticket_id)} for v in planned]}
 
 
 class PlanIn(BaseModel):
@@ -828,8 +877,7 @@ class PlanIn(BaseModel):
 
 @router.post("/field/plan")
 async def plan(body: PlanIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
-    if body.user_id != me.id and not await manager.is_manager(db, me):
-        raise HTTPException(status_code=403, detail="תכנון יציאה לטכנאי אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+    await _need_field(db, me, "write")
     if body.day < routes.today_il():
         raise HTTPException(status_code=422, detail="התאריך כבר עבר")
     tech = await db.get(User, body.user_id)
@@ -851,8 +899,66 @@ async def my_field(day: Optional[date] = None, db: AsyncSession = Depends(get_db
                                                     SvcVisit.status.in_(("planned", "done"))).order_by(SvcVisit.order_no))).scalars().all()
     tickets = await _with_tickets(db, rows, lambda v: v.ticket_id)
     names = await _names(db)
-    return {"day": day.isoformat(), "visits": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in rows],
+    return {"day": day.isoformat(), "visits": [{**_visit_row(v, names, user_can(me, "service_calls.work", "write")), "ticket": tickets.get(v.ticket_id)} for v in rows],
             "outcomes": cfg.VISIT_OUTCOMES}
+
+
+class VisitEditIn(BaseModel):
+    address: Optional[str] = Field(None, max_length=300)
+    what: Optional[str] = Field(None, max_length=2000)
+    bring: Optional[str] = Field(None, max_length=2000)
+    duration_min: Optional[int | str] = Field(None)
+    window: Optional[str] = Field(None, max_length=200)
+    due_date: Optional[date] = None
+
+
+@router.put("/visits/{vid}")
+async def visit_edit(vid: int, body: VisitEditIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """Owner 2026-11-23: what was typed (also the address) — «יציאות לשטח» in writing, or the visit's technician / the ticket's owner."""
+    v = await db.get(SvcVisit, vid)
+    if not v:
+        raise HTTPException(status_code=404, detail="הביקור לא נמצא")
+    if not await _visit_can_edit(db, v, await db.get(SvcTicket, v.ticket_id), me):
+        raise HTTPException(status_code=403, detail="עריכת היציאה — בהרשאה «יציאות לשטח», או הטכנאי של היציאה / המטפל בקריאה")
+    try:
+        v = await routes.edit_visit(db, vid, me, body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _visit_row(v, await _names(db), True)
+
+
+class BackIn(BaseModel):
+    kind: str = Field(..., pattern="^(onsite|quote|lab)$")
+    ids: list[int] = Field(..., min_length=1, max_length=100)
+
+
+@router.post("/routes/back")
+async def routes_back(body: BackIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """«החזרה לתור» (owner 2026-11-23): the chosen visits / quotes / lab jobs leave their board — the ticket back in the queue
+    («משויכת» to its owner, else «ממתינה להקצאה»). The visits need «יציאות לשטח» in writing; quotes and the lab — «עבודה על קריאות»."""
+    if body.kind == "onsite":
+        await _need_field(db, me, "write")
+    model = {"onsite": SvcVisit, "quote": SvcQuote, "lab": SvcLabJob}[body.kind]
+    rows = (await db.execute(select(model).where(model.id.in_(body.ids)))).scalars().all()
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    done, skipped = [], []
+    for tid in dict.fromkeys(r.ticket_id for r in rows):
+        t = await db.get(SvcTicket, tid)
+        if t is None:
+            continue
+        if t.state != body.kind:
+            skipped.append({"docno": t.docno, "why": f"הקריאה כבר «{cfg.STATES.get(t.state, t.state)}»"})
+            continue
+        try:
+            await routes.back_to_queue(db, t, me, rules)
+            await db.commit()
+            done.append(t.docno)
+        except actions.ActionError as e:
+            await db.rollback()
+            skipped.append({"docno": t.docno, "why": e.message})
+    if done and (await sync.get_or_create(db)).writes_enabled:
+        _queue_push()
+    return {"done": done, "skipped": skipped}
 
 
 class OutcomeIn(BaseModel):
@@ -888,11 +994,14 @@ async def visit_outcome(vid: int, body: OutcomeIn, db: AsyncSession = Depends(ge
 
 @router.get("/lab")
 async def lab_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    jobs = (await db.execute(select(SvcLabJob).where(SvcLabJob.step != "returned").order_by(SvcLabJob.received_at))).scalars().all()
-    assets = {a.id: a for a in (await db.execute(select(SvcAsset).where(SvcAsset.id.in_({j.asset_id for j in jobs if j.asset_id} or {0})))).scalars().all()}
+    """The devices in the lab — a job only while its ticket is «מעבדה» (owner 2026-11-23), with the quote it is prepared by."""
+    jobs = (await db.execute(select(SvcLabJob).where(SvcLabJob.step.not_in(cfg.LAB_DONE)).order_by(SvcLabJob.received_at))).scalars().all()
     tickets = await _with_tickets(db, jobs, lambda j: j.ticket_id)
+    jobs = _on_route(jobs, tickets, "lab", lambda j: j.ticket_id)
+    assets = {a.id: a for a in (await db.execute(select(SvcAsset).where(SvcAsset.id.in_({j.asset_id for j in jobs if j.asset_id} or {0})))).scalars().all()}
     names = await _names(db)
-    return {"steps": cfg.LAB_STEPS, "jobs": [{**_lab_row(j, assets.get(j.asset_id), names), "ticket": tickets.get(j.ticket_id)} for j in jobs]}
+    return {"steps": {k: v for k, v in cfg.LAB_STEPS.items() if k != "out"}, "can_write": user_can(me, "service_calls.work", "write"),
+            "jobs": [{**_lab_row(j, assets.get(j.asset_id), names, await _lab_quote(db, j, me, names)), "ticket": tickets.get(j.ticket_id)} for j in jobs]}
 
 
 class LabStepIn(BaseModel):
@@ -912,12 +1021,35 @@ async def lab_step(jid: int, body: LabStepIn, db: AsyncSession = Depends(get_db)
     return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db))
 
 
+class LabEditIn(BaseModel):
+    kind: Optional[str] = Field(None, max_length=40)
+    model: Optional[str] = Field(None, max_length=120)
+    serial: Optional[str] = Field(None, max_length=80)
+    name: Optional[str] = Field(None, max_length=120)
+    received_items: Optional[str] = Field(None, max_length=2000)
+    condition: Optional[str] = Field(None, max_length=2000)
+    complaint: Optional[str] = Field(None, max_length=2000)
+    how_arrived: Optional[str] = Field(None, max_length=40)
+
+
+@router.put("/lab/{jid}")
+async def lab_edit(jid: int, body: LabEditIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        j = await routes.edit_lab(db, jid, me, body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db))
+
+
 @router.get("/quotes")
 async def quotes_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    rows = (await db.execute(select(SvcQuote).where(SvcQuote.step.in_(("prepare", "sent", "expired"))).order_by(SvcQuote.created_at))).scalars().all()
+    """The open quotes — only while the ticket is «הצעת מחיר» (owner 2026-11-23)."""
+    rows = (await db.execute(select(SvcQuote).where(SvcQuote.step.in_(cfg.QUOTE_OPEN)).order_by(SvcQuote.created_at))).scalars().all()
     tickets = await _with_tickets(db, rows, lambda q: q.ticket_id)
+    rows = _on_route(rows, tickets, "quote", lambda q: q.ticket_id)
     names = await _names(db)
-    return {"steps": cfg.QUOTE_STEPS, "quotes": [{**_quote_row(q, names), "ticket": tickets.get(q.ticket_id)} for q in rows]}
+    return {"steps": cfg.QUOTE_STEPS, "can_write": user_can(me, "service_calls.work", "write"),
+            "quotes": [{**_quote_row(q, names), "ticket": tickets.get(q.ticket_id), "files": await _files_of(db, me, quote_id=q.id)} for q in rows]}
 
 
 class QuoteStepIn(BaseModel):
@@ -931,10 +1063,49 @@ class QuoteStepIn(BaseModel):
 
 @router.post("/quotes/{qid}")
 async def quote_step(qid: int, body: QuoteStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    srow = await sync.get_or_create(db)
     try:
-        q = await routes.quote_step(db, qid, me, body.step, body.model_dump())
+        q = await routes.quote_step(db, qid, me, body.step, body.model_dump(), cfg.normalize_rules(srow.rules))
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
+    if srow.writes_enabled:
+        _queue_push()
+    if q.pdf_state == "pending":
+        _queue_files()
+    return _quote_row(q, await _names(db))
+
+
+class QuoteEditIn(BaseModel):
+    description: Optional[str] = Field(None, max_length=4000)
+    amount: Optional[str] = Field(None, max_length=20)
+    due_date: Optional[date] = None
+    prio_number: Optional[str] = Field(None, max_length=32)
+    valid_until: Optional[date] = None
+
+
+@router.put("/quotes/{qid}")
+async def quote_edit(qid: int, body: QuoteEditIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        q = await routes.edit_quote(db, qid, me, body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _quote_row(q, await _names(db))
+
+
+@router.post("/quotes/{qid}/prio-pdf")
+async def quote_prio_pdf(qid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """Owner 2026-11-23: the quote's PDF from Priority by its number — the worker reads the quote's attachments (one counted GET)."""
+    q = await db.get(SvcQuote, qid)
+    if not q:
+        raise HTTPException(status_code=404, detail="ההצעה לא נמצאה")
+    if q.pdf_state == "pending" and q.pdf_at and datetime.now(timezone.utc) - q.pdf_at < timedelta(minutes=1):
+        raise HTTPException(status_code=429, detail="ה-PDF כבר בדרך מ-Priority — עוד רגע")
+    try:
+        routes.ask_pdf(q, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await db.commit()
+    _queue_files()
     return _quote_row(q, await _names(db))
 
 

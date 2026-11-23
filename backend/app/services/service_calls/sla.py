@@ -269,7 +269,7 @@ async def _visit_lab(db: AsyncSession, ticket_ids: list[int]) -> tuple[dict, dic
         visits[v.ticket_id] = (st or v.created_at, min(x for x in (met, v.arrived_at) if x) if (met or v.arrived_at) else None)
     labs: dict = {}
     for j in (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id.in_(ticket_ids)).order_by(SvcLabJob.received_at))).scalars():
-        ready = (j.step_since if j.step == "ready" else (j.returned_at or j.step_since) if j.step == "returned" else None)
+        ready = (j.step_since if j.step == "ready" else (j.returned_at or j.step_since) if j.step in ("returned", "out") else None)
         st, met = labs.get(j.ticket_id, (None, None))
         labs[j.ticket_id] = (st or j.received_at, min(x for x in (met, ready) if x) if (met or ready) else None)
     held = await lab_held(db, list(labs)) if labs else {}

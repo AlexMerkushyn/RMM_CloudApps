@@ -6,6 +6,9 @@ The attachments of a ticket in Priority (EXTFILES_SUBFORM) — owner 2026-11-22:
   file as a `data:` URI). A file Priority keeps on its own server (no `data:` URI) is «unavailable» — never guessed.
 * The copy is kept like the portal's files (`files.STORE`, a random name, 0600) and served only through the API, always as `attachment`
   with the type checked by extension AND first bytes (`files.ALLOWED`), otherwise `application/octet-stream`. Never written to Priority.
+* The PDF of a quote (owner 2026-11-23, `fetch_quote_pdfs`): by the quote's Priority number — ONE counted GET (op `svc_quote_pdf`)
+  of `CPROF` with its attachments (`EXTFILES_SUBFORM`, with `EXTFILENAME`); the newest PDF becomes the quote's file «PDF ההצעה»
+  (svc_files kind `quote`) — the lab downloads it. No PDF attached there → «none», the person attaches it by hand.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ from typing import Any, Callable, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.service_calls import SvcPrioFile, SvcTicket
+from app.models.service_calls import SvcPrioFile, SvcQuote, SvcTicket
 from app.services.service_calls import files as svc_files
 
 log = logging.getLogger(__name__)
@@ -132,4 +135,66 @@ async def fail_pending(db: AsyncSession, why: str) -> None:
     """No usable connection: the waiting requests end with the reason instead of waiting forever."""
     for f in (await db.execute(select(SvcPrioFile).where(SvcPrioFile.state == "pending"))).scalars().all():
         f.state, f.error = "failed", why[:300]
+    for q in (await db.execute(select(SvcQuote).where(SvcQuote.pdf_state == "pending"))).scalars().all():
+        q.pdf_state, q.pdf_error = "failed", why[:300]
     await db.commit()
+
+
+NO_QUOTE_PDF = "ב-Priority אין PDF מצורף להצעה הזאת — מצרפים אותו ידנית («PDF ההצעה»)"
+
+
+def _is_pdf(x: dict) -> bool:
+    return (x.get("SUFFIX") or "").lower().strip(".") == "pdf" or (x.get("EXTFILEDES") or "").lower().endswith(".pdf")
+
+
+async def fetch_quote_pdf(db: AsyncSession, client: Any, counter: Callable[[str], None], q: SvcQuote, now: datetime) -> str:
+    from app.models.user import User
+    from app.services.mail2priority.priority_client import PriorityAPIClient
+    counter("svc_quote_pdf")
+    params = {"$filter": f"CPROFNUM eq {PriorityAPIClient._quote_literal(q.prio_number or '')}", "$select": "CPROFNUM",
+              "$expand": "EXTFILES_SUBFORM($select=EXTFILENUM,EXTFILEDES,SUFFIX,EXTFILENAME)"}
+    try:
+        r = await asyncio.to_thread(client._request, "GET", "CPROF", params=params, retries=1)
+    except Exception as e:   # noqa: BLE001 — Priority's own text to the person
+        q.pdf_state, q.pdf_error = "failed", str(e)[:300]
+        return "failed"
+    found = (r or {}).get("value") or []
+    if not found:
+        q.pdf_state, q.pdf_error = "failed", f"ב-Priority אין הצעת מחיר {q.prio_number} — בודקים את המספר"
+        return "failed"
+    pdfs = sorted((x for x in (found[0].get("EXTFILES_SUBFORM") or []) if _is_pdf(x)), key=lambda x: x.get("EXTFILENUM") or 0)
+    if not pdfs:
+        q.pdf_state, q.pdf_error = "none", NO_QUOTE_PDF
+        return "none"
+    x = pdfs[-1]
+    got = parse(x.get("EXTFILENAME"))
+    if got is None:
+        q.pdf_state, q.pdf_error = "unavailable", UNAVAILABLE
+        return "unavailable"
+    name = svc_files.clean_name(x.get("EXTFILEDES") or f"{q.prio_number}.pdf")
+    if not name.lower().endswith(".pdf"):
+        name = f"{name}.pdf"
+    user = await db.get(User, q.pdf_by) if q.pdf_by else None
+    if user is None:
+        q.pdf_state, q.pdf_error = "failed", "מי שביקש את הקובץ כבר לא קיים — מבקשים שוב"
+        return "failed"
+    try:
+        await svc_files.save(db, user, "quote", name, got[1], ticket_id=q.ticket_id, quote_id=q.id)
+    except Exception as e:   # noqa: BLE001 — not a PDF / too big: the reason to the person
+        q.pdf_state, q.pdf_error = "failed", (getattr(e, "message", None) or str(e))[:300]
+        return "failed"
+    q.pdf_state, q.pdf_error = "ready", None
+    return "ready"
+
+
+async def fetch_quote_pdfs(db: AsyncSession, client: Any, counter: Callable[[str], None], now: Optional[datetime] = None) -> dict:
+    """The worker: the quote PDFs people asked for (or an approval asked for) in the last day, at most BATCH per run."""
+    now = now or datetime.now(timezone.utc)
+    rows = (await db.execute(select(SvcQuote).where(SvcQuote.pdf_state == "pending", SvcQuote.pdf_at >= now - timedelta(days=1))
+                             .order_by(SvcQuote.pdf_at).limit(BATCH))).scalars().all()
+    counts: dict[str, int] = {}
+    for q in rows:
+        res = await fetch_quote_pdf(db, client, counter, q, now)
+        counts[res] = counts.get(res, 0) + 1
+        await db.commit()
+    return counts
