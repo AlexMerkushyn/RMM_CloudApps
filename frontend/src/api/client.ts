@@ -1649,6 +1649,7 @@ export const api = {
         client.put<{ id: string; priority_login: string | null }>(`/service-calls/technicians/${userId}`, { priority_login }).then(r => r.data),
     svcTickets: (params: SvcTicketQuery) => client.get<SvcTicketList>('/service-calls/tickets', { params }).then(r => r.data),
     svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
+    svcRefresh: (docno: string) => client.post<{ queued: boolean; at: string }>(`/service-calls/tickets/${encodeURIComponent(docno)}/refresh`).then(r => r.data),
     svcTake: (docno: string, version: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/take`, { version }).then(r => r.data),
     svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; follow_up_at?: string; close_code?: string; override_reason?: string }) =>
         client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),

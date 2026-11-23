@@ -5,8 +5,7 @@
  */
 import React, { useState } from 'react';
 import {
-    Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, ListSubheader, Menu, MenuItem, TextField, Typography,
-} from '@mui/material';
+    Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, ListSubheader, Menu, MenuItem, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -24,8 +23,10 @@ const ItemsPicker: React.FC<{ items: (SvcChecklistItem & { on: boolean })[]; onC
             <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                 <Checkbox size="small" checked={it.on} onChange={e => onChange(items.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x)))} inputProps={{ 'aria-label': it.text }} />
                 <Typography variant="body2" sx={{ flex: 1 }}>{it.text}</Typography>
-                <Chip size="small" clickable color={it.required ? 'warning' : 'default'} variant={it.required ? 'filled' : 'outlined'} label="חובה"
-                    onClick={() => onChange(items.map((x, j) => (j === i ? { ...x, required: !x.required } : x)))} />
+                <Tooltip describeChild title={it.required ? 'משימת חובה — לא סוגרים את הקריאה לפני שבוצעה; לחיצה מבטלת' : 'לחיצה הופכת את הסעיף למשימת חובה — לא סוגרים את הקריאה לפני שבוצעה'}>
+                    <Chip size="small" clickable color={it.required ? 'warning' : 'default'} variant={it.required ? 'filled' : 'outlined'} label="חובה"
+                        onClick={() => onChange(items.map((x, j) => (j === i ? { ...x, required: !x.required } : x)))} />
+                </Tooltip>
             </Box>
         ))}
     </Box>
@@ -50,7 +51,7 @@ export const ChecklistButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicket
     };
     return (
         <>
-            <Button size="small" onClick={e => setAnchor(e.currentTarget)} data-testid="svc-checklist">צ'ק-ליסט</Button>
+            <Tooltip describeChild title="צ'ק-ליסט — בוחרים צ'ק-ליסט מההגדרות או נוהל עבודה של הלקוח, והסעיפים המסומנים נהיים משימות בקריאה"><Button size="small" onClick={e => setAnchor(e.currentTarget)} data-testid="svc-checklist">צ'ק-ליסט</Button></Tooltip>
             <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
                 {t.checklists.length > 0 && <ListSubheader>צ'ק-ליסטים</ListSubheader>}
                 {t.checklists.map(c => <MenuItem key={`c${c.id}`} onClick={() => pick({ checklist_id: c.id, title: c.title }, c.items)}>{c.title}</MenuItem>)}
@@ -68,7 +69,7 @@ export const ChecklistButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicket
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setSrc(null)}>ביטול</Button>
-                    <Button variant="contained" disabled={!items.some(x => x.on)} onClick={add} data-testid="svc-checklist-add">הוספה ({items.filter(x => x.on).length})</Button>
+                    <Tooltip describeChild title="מוסיף את הסעיפים המסומנים כמשימות בקריאה"><span><Button variant="contained" disabled={!items.some(x => x.on)} onClick={add} data-testid="svc-checklist-add">הוספה ({items.filter(x => x.on).length})</Button></span></Tooltip>
                 </DialogActions>
             </Dialog>
         </>
@@ -107,7 +108,7 @@ export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
     };
     return (
         <>
-            <Button size="small" color="inherit" onClick={e => setAnchor(e.currentTarget)} data-testid="svc-action">פעולה מוכנה…</Button>
+            <Tooltip describeChild title="פעולה מוכנה… — ממלאת מראש תשובה ללקוח, המתנה, משימה או צ'ק-ליסט; הכול נערך, ושום דבר לא נשלח לפני «ביצוע»"><Button size="small" color="inherit" onClick={e => setAnchor(e.currentTarget)} data-testid="svc-action">פעולה מוכנה…</Button></Tooltip>
             <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
                 {t.actions.map(x => <MenuItem key={x.id} onClick={() => open(x)}>{x.title}</MenuItem>)}
             </Menu>
@@ -121,7 +122,7 @@ export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                             <MenuItem value="">בלי המתנה</MenuItem>
                             {Object.entries(t.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                         </TextField>
-                        {f.wait_reason && <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד" value={f.follow_up_at} onChange={e => setF({ ...f, follow_up_at: e.target.value })} InputLabelProps={{ shrink: true }} />}
+                        {f.wait_reason && <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד (לא חובה)" value={f.follow_up_at} onChange={e => setF({ ...f, follow_up_at: e.target.value })} InputLabelProps={{ shrink: true }} />}
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                         <TextField size="small" label="משימה" value={f.task_title} onChange={e => setF({ ...f, task_title: e.target.value })} sx={{ flex: 1, minWidth: 180 }} />
@@ -135,7 +136,7 @@ export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setA(null)}>ביטול</Button>
-                    <Button variant="contained" disabled={busy || (f.wait_reason !== '' && !f.follow_up_at)} onClick={run} data-testid="svc-action-run">ביצוע</Button>
+                    <Tooltip describeChild title="ביצוע — שולח את התשובה ל-Priority, מעביר ל«ממתינה» ומוסיף את המשימות, לפי מה שמולא בטופס"><span><Button variant="contained" disabled={busy} onClick={run} data-testid="svc-action-run">ביצוע</Button></span></Tooltip>
                 </DialogActions>
             </Dialog>
         </>

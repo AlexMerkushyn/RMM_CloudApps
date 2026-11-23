@@ -45,7 +45,7 @@ const EMPTY_TERMS: SvcTerms = {
 /** the queue: the worst open target */
 /** The SLA of a row: a dot + text — green on time, amber at risk (80%+), red breached (redesign 2026-11-22). */
 const SlaDot: React.FC<{ color: string; text: string; title?: string; icon?: React.ReactNode }> = ({ color, text, title, icon }) => (
-    <Tooltip title={title || ''}>
+    <Tooltip describeChild title={title || ''}>
         <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, fontSize: 12.5, fontWeight: 500, color, whiteSpace: 'nowrap' }} data-testid="svc-sla-chip">
             {icon || <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: color, flexShrink: 0 }} />}{text}
         </Box>
@@ -54,10 +54,12 @@ const SlaDot: React.FC<{ color: string; text: string; title?: string; icon?: Rea
 
 export const SlaChip: React.FC<{ sla: SvcSlaBrief | null }> = ({ sla }) => {
     if (!sla || (sla.pct == null && !sla.breached)) return null;
-    if (sla.open_breach) return <SlaDot color="#D32F2F" text="חריגה" />;
-    if (sla.paused) return <SlaDot color="#546E7A" text={`${sla.pct ?? 0}% · עצר`} title="השעון עצר (המתנה)" icon={<PauseIcon sx={{ fontSize: 14 }} />} />;
-    if (sla.pct == null) return sla.breached ? <SlaDot color="#D32F2F" text="עמד באיחור" /> : null;
-    return <SlaDot color={sla.pct >= 80 ? '#B26A00' : '#00733A'} text={sla.pct >= 80 ? `בסיכון · ${sla.pct}%` : `${sla.pct}%`} title={sla.due_at ? `עד ${dt(sla.due_at)}` : ''} />;
+    const until = sla.due_at ? ` · עד ${dt(sla.due_at)}` : '';
+    if (sla.open_breach) return <SlaDot color="#D32F2F" text="חריגה" title="חריגה מ-SLA — הקריאה עברה את יעד הזמן שלה (תגובה ראשונה או פתרון)" />;
+    if (sla.paused) return <SlaDot color="#546E7A" text={`${sla.pct ?? 0}% · עצר`} title={`השעון של ה-SLA עצר — הקריאה ממתינה (או בהצעת מחיר) מסיבה שההסכם לא סופר; ${sla.pct ?? 0}% מהזמן ליעד כבר עבר`} icon={<PauseIcon sx={{ fontSize: 14 }} />} />;
+    if (sla.pct == null) return sla.breached ? <SlaDot color="#D32F2F" text="עמד באיחור" title="היעד של ה-SLA הושג, אבל אחרי המועד" /> : null;
+    return <SlaDot color={sla.pct >= 80 ? '#B26A00' : '#00733A'} text={sla.pct >= 80 ? `בסיכון · ${sla.pct}%` : `${sla.pct}%`}
+        title={sla.pct >= 80 ? `בסיכון — עבר ${sla.pct}% מהזמן ליעד ה-SLA הקרוב${until}` : `בזמן — עבר ${sla.pct}% מהזמן ליעד ה-SLA הקרוב${until}`} />;
 };
 
 const TargetRow: React.FC<{ label: string; st: SvcSlaTarget }> = ({ label, st }) => {
@@ -94,7 +96,7 @@ export const SlaBars: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
                 const text = st.met_at ? (st.breached ? 'עמד באיחור' : 'עמד') : st.final ? (st.breached ? 'לא עמד' : 'נסגרה') : st.paused ? 'השעון עצר'
                     : st.breached ? 'חריגה' : st.due_at ? `עד ${dt(st.due_at)}` : `${st.pct}%`;
                 return (
-                    <Tooltip key={k} title={`${s.labels[k] || k} · ${st.pct}%`}>
+                    <Tooltip describeChild key={k} title={`יעד ה-SLA «${s.labels[k] || k}»: ${text} — עבר ${st.pct}% מהזמן ליעד${st.unit === 'min' && st.elapsed != null && st.target != null ? ` (${fmtMin(st.elapsed)} מתוך ${fmtMin(st.target)})` : ''}. כחול — בזמן, כתום — בסיכון, אדום — חריגה`}>
                         <Box sx={{ minWidth: 0 }}>
                             <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'baseline' }}>
                                 <Typography noWrap sx={{ fontSize: 12, color: '#78909C', flexShrink: 0 }}>{s.labels[k] || k}</Typography>
@@ -124,9 +126,9 @@ export const SlaPanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) =
         <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2 }} data-testid="svc-sla">
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: rows.length ? 1 : 0 }}>
                 <Typography variant="subtitle2" fontWeight={700}>SLA</Typography>
-                <Chip size="small" variant="outlined" label={src} />
-                <Chip size="small" variant="outlined" label={`דחיפות: ${s.snapshot.level_label}`} />
-                {s.snapshot.hours === '24x7' && <Chip size="small" variant="outlined" label="24/7" />}
+                <Tooltip describeChild title="מאיפה היעדים של הקריאה — הסכם השירות של החברה (וגרסתו) או המדיניות; נקבעים פעם אחת כשהקריאה נקלטת"><Chip size="small" variant="outlined" label={src} /></Tooltip>
+                <Tooltip describeChild title="רמת הדחיפות של הקריאה (מהשדה PRIORITY ב-Priority) — לכל רמה יעדים משלה"><Chip size="small" variant="outlined" label={`דחיפות: ${s.snapshot.level_label}`} /></Tooltip>
+                {s.snapshot.hours === '24x7' && <Tooltip describeChild title="השעון של היעדים נספר 24/7, לא רק בשעות העבודה"><Chip size="small" variant="outlined" label="24/7" /></Tooltip>}
             </Box>
             {rows.length === 0 && <Typography variant="body2" color="text.secondary">אין יעד</Typography>}
             {rows.map(([k, st]) => <TargetRow key={k} label={s.labels[k] || k} st={st} />)}
@@ -135,7 +137,7 @@ export const SlaPanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) =
             )}
             {s.breaches.map(b => (
                 <Alert key={b.id} severity={b.explanation ? 'info' : 'error'} sx={{ mt: 1 }} data-testid="svc-sla-breach"
-                    action={!b.explanation && t.can_explain ? <Button size="small" color="inherit" onClick={() => { setText(''); setExplain({ id: b.id, label: b.label }); }} data-testid="svc-sla-explain">הסבר חריגה</Button> : undefined}>
+                    action={!b.explanation && t.can_explain ? <Tooltip describeChild title="הסבר חריגה — כותבים למה היעד לא נשמר; ההסבר מופיע בדוחות, והחריגה עצמה לא נמחקת"><Button size="small" color="inherit" onClick={() => { setText(''); setExplain({ id: b.id, label: b.label }); }} data-testid="svc-sla-explain">הסבר חריגה</Button></Tooltip> : undefined}>
                     חריגה מ«{b.label}» · {dt(b.at)}{b.data.state_label ? ` · המצב אז: ${String(b.data.state_label)}` : ''}
                     {b.explanation && <Typography variant="body2" sx={{ mt: 0.5 }}>הסבר: {b.explanation} <Typography component="span" variant="caption" color="text.secondary">({b.explained_by})</Typography></Typography>}
                 </Alert>
@@ -193,7 +195,7 @@ export const TermsEditor: React.FC<{ terms: SvcTerms; labels: Labels; onChange: 
                     onChange={e => onChange({ ...terms, visit_days: intOrNull(e.target.value) })} />
                 <TextField size="small" type="number" label="מעבדה (ימי עבודה)" value={terms.lab_days ?? ''} disabled={disabled} sx={{ width: 170 }}
                     onChange={e => onChange({ ...terms, lab_days: intOrNull(e.target.value) })} />
-                <FormControlLabel disabled={disabled} label="מעבדה: בלי ימי «ממתין לחלקים»" control={<Checkbox size="small" checked={terms.lab_stop_parts !== false}
+                <FormControlLabel disabled={disabled} title="ימי עבודה שבהם המכשיר חיכה לחלק לא נספרים ביעד המעבדה" label="מעבדה: בלי ימי «ממתין לחלקים»" control={<Checkbox size="small" checked={terms.lab_stop_parts !== false}
                     onChange={e => onChange({ ...terms, lab_stop_parts: e.target.checked })} />} />
             </Box>
             <Typography variant="body2" fontWeight={600}>השעון עוצר כשהקריאה:</Typography>
@@ -287,7 +289,7 @@ export const SvcSlaPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 </Paper>
             ))}
             {canWrite && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-                <Button variant="contained" onClick={save} data-testid="svc-sla-save">שמירת הגדרות ה-SLA</Button>
+                <Button variant="contained" onClick={save} data-testid="svc-sla-save" title="שמירה — חלה על קריאות חדשות; קריאות שכבר קיבלו יעדים לא משתנות">שמירת הגדרות ה-SLA</Button>
                 <Tooltip title="קריאות פתוחות שנקלטו כשלא היה להן אף יעד יקבלו יעדים לפי ההסכמים וההגדרות של היום. השעון שלהן נספר ממועד הפתיחה — ייתכן שיופיעו מיד בחריגה. קריאה שיש לה יעד לא משתנה.">
                     <Button color="inherit" onClick={async () => {
                         if (!window.confirm('להחיל את היעדים של היום על קריאות פתוחות שאין להן אף יעד? השעון שלהן נספר ממועד הפתיחה.')) return;
@@ -345,7 +347,7 @@ const AgreementDialog: React.FC<{ data: SvcAgreements; edit: SvcAgreementRow | n
                 <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
                     <TextField size="small" type="date" label="בתוקף מ" value={f.valid_from} InputLabelProps={{ shrink: true }} onChange={e => setF({ ...f, valid_from: e.target.value })} />
                     <TextField size="small" type="date" label="בתוקף עד" value={f.valid_to || ''} InputLabelProps={{ shrink: true }} onChange={e => setF({ ...f, valid_to: e.target.value || null })} helperText="ריק = בלי סוף" />
-                    <FormControlLabel control={<Switch checked={f.vip} onChange={e => setF({ ...f, vip: e.target.checked })} />} label="החברה VIP" />
+                    <FormControlLabel title="כל קריאה פתוחה של החברה תסומן VIP" control={<Switch checked={f.vip} onChange={e => setF({ ...f, vip: e.target.checked })} />} label="החברה VIP" />
                 </Box>
                 <TermsEditor terms={f.terms} labels={data.labels} onChange={terms => setF({ ...f, terms })} bank />
                 <Autocomplete multiple options={contacts} getOptionLabel={o => o.name} value={contacts.filter(c => f.escalation.includes(c.id))}
@@ -419,7 +421,7 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
             <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 }, mb: 2 }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
                     <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}>הסכמי שירות</Typography>
-                    {data.can_write && <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={() => setEdit(null)} data-testid="svc-agreement-new">הסכם</Button>}
+                    {data.can_write && <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={() => setEdit(null)} data-testid="svc-agreement-new" title="הסכם שירות חדש לחברה — היעדים שלו חלים על קריאות שנפתחות מיום התוקף">הסכם</Button>}
                 </Box>
                 {rows.length === 0 ? <Typography variant="body2" color="text.secondary">אין עדיין הסכמי שירות. לקוח בלי הסכם מקבל את מדיניות ברירת המחדל.</Typography> : (
                     <Box sx={{ overflowX: 'auto' }}>
@@ -428,18 +430,18 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
                             <TableBody>
                                 {rows.map(a => (
                                     <TableRow key={a.id} hover>
-                                        <TableCell>{a.company}{a.vip && <Chip size="small" color="warning" label="VIP" sx={{ ml: 1 }} />}</TableCell>
+                                        <TableCell>{a.company}{a.vip && <Chip size="small" color="warning" label="VIP" title="«החברה VIP» — כל קריאה פתוחה של החברה מסומנת VIP" sx={{ ml: 1 }} />}</TableCell>
                                         <TableCell>{a.title || a.plan || '—'}</TableCell>
                                         <TableCell><bdi>{a.valid_from}</bdi> – <bdi>{a.valid_to || '…'}</bdi></TableCell>
                                         <TableCell>{goals(a.terms)}{a.terms.hours === '24x7' ? ' · 24/7' : ''}</TableCell>
-                                        <TableCell><Chip size="small" color={a.status === 'active' ? 'success' : 'default'} variant="outlined" label={a.status_label} /></TableCell>
+                                        <TableCell><Chip size="small" color={a.status === 'active' ? 'success' : 'default'} variant="outlined" label={a.status_label} title="האם ההסכם בתוקף היום" /></TableCell>
                                         <TableCell>
                                             <FileList files={a.files || []} canRemove={() => data.can_write} onChanged={reload} />
                                             {data.can_write && <UploadButton label="קובץ" accept={AGREEMENT_ACCEPT} testId="svc-agreement-file" upload={async f => setData(await api.svcAgreementFileUpload(a.id, f))} />}
                                         </TableCell>
                                         <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                                            <Button size="small" onClick={async () => setVersions({ ag: a, rows: await api.svcAgreementVersions(a.id) })}>גרסאות ({a.version})</Button>
-                                            {data.can_write && <Button size="small" onClick={() => setEdit(a)}>עריכה</Button>}
+                                            <Button size="small" title="מי שינה את ההסכם, מתי ולמה" onClick={async () => setVersions({ ag: a, rows: await api.svcAgreementVersions(a.id) })}>גרסאות ({a.version})</Button>
+                                            {data.can_write && <Button size="small" title="עריכת ההסכם — כל שמירה היא גרסה חדשה, עם «מה השתנה ולמה»" onClick={() => setEdit(a)}>עריכה</Button>}
                                         </TableCell>
                                     </TableRow>
                                 ))}
@@ -451,7 +453,7 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
             {!companyId && <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 }, mb: 2 }} data-testid="svc-plans">
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
                     <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}>תוכניות</Typography>
-                    {data.can_write && <Button size="small" startIcon={<AddIcon />} onClick={() => setPlan(null)} data-testid="svc-plan-new">תוכנית</Button>}
+                    {data.can_write && <Button size="small" startIcon={<AddIcon />} onClick={() => setPlan(null)} data-testid="svc-plan-new" title="תוכנית — יעדים מוכנים שממלאים הסכם חדש; שינוי שלה לא משנה הסכמים קיימים">תוכנית</Button>}
                 </Box>
                 {data.plans.length === 0 && <Typography variant="body2" color="text.secondary">תוכנית («Basic», «Premium»…) היא יעדים מוכנים שממלאים הסכם חדש.</Typography>}
                 {data.plans.map(p => (

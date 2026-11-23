@@ -7,8 +7,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
     Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Table, TableBody,
-    TableCell, TableHead, TableRow, TextField, Typography, useTheme,
-} from '@mui/material';
+    TableCell, TableHead, TableRow, TextField, Typography, useTheme, Tooltip } from '@mui/material';
 import { Download as DownloadIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
@@ -23,17 +22,19 @@ const hrs = (m: number) => `${(Math.round((m / 60) * 10) / 10).toLocaleString('h
 const wmin = (m: number | null) => (m == null ? '—' : m < 60 ? `${m} דק׳` : hrs(m));
 type Drill = { metric: string; key?: string; title: string };
 
-const Tile: React.FC<{ label: string; value: React.ReactNode; onClick?: () => void; testid?: string }> = ({ label, value, onClick, testid }) => (
-    <Paper variant="outlined" onClick={onClick} data-testid={testid}
-        sx={{ p: 1.5, borderRadius: 2, minWidth: 130, flex: '1 1 130px', cursor: onClick ? 'pointer' : 'default', '&:hover': onClick ? { borderColor: 'primary.main' } : {} }}>
-        <Typography variant="h5" fontWeight={700}>{value}</Typography>
-        <Typography variant="body2" color="text.secondary">{label}</Typography>
-    </Paper>
+const Tile: React.FC<{ label: string; value: React.ReactNode; onClick?: () => void; testid?: string; hint?: string }> = ({ label, value, onClick, testid, hint }) => (
+    <Tooltip describeChild title={hint ? `${hint}${onClick ? ' — לחיצה מציגה את הקריאות' : ''}` : ''}>
+        <Paper variant="outlined" onClick={onClick} data-testid={testid}
+            sx={{ p: 1.5, borderRadius: 2, minWidth: 130, flex: '1 1 130px', cursor: onClick ? 'pointer' : 'default', '&:hover': onClick ? { borderColor: 'primary.main' } : {} }}>
+            <Typography variant="h5" fontWeight={700}>{value}</Typography>
+            <Typography variant="body2" color="text.secondary">{label}</Typography>
+        </Paper>
+    </Tooltip>
 );
 
-const Section: React.FC<{ title: string; children: React.ReactNode; testid?: string }> = ({ title, children, testid }) => (
+const Section: React.FC<{ title: string; children: React.ReactNode; testid?: string; hint?: string }> = ({ title, children, testid, hint }) => (
     <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, flex: '1 1 340px', minWidth: 0 }} data-testid={testid}>
-        <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>{title}</Typography>
+        <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }} title={hint}>{title}</Typography>
         {children}
     </Paper>
 );
@@ -60,7 +61,7 @@ const DayBars: React.FC<{ rows: SvcReport['by_day'] }> = ({ rows }) => {
         <Box>
             <Box sx={{ display: 'flex', gap: 2, mb: 1, alignItems: 'center', flexWrap: 'wrap' }}>
                 {(['received', 'closed'] as const).map(k => (
-                    <Box key={k} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <Box key={k} title={k === 'received' ? 'קריאות שנפתחו ב-Priority באותו יום' : 'קריאות שנסגרו באותו יום'} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                         <Box sx={{ width: 10, height: 10, borderRadius: 0.5, bgcolor: colors[k] }} />
                         <Typography variant="caption">{k === 'received' ? 'נפתחו' : 'נסגרו'}</Typography>
                     </Box>
@@ -111,14 +112,14 @@ const DrillDialog: React.FC<{ drill: Drill | null; q: SvcReportQuery; onClose: (
                     <Box sx={{ overflowX: 'auto' }}>
                         <Table size="small">
                             <TableHead><TableRow>
-                                <TableCell>מספר</TableCell><TableCell>לקוח</TableCell><TableCell>נושא</TableCell><TableCell>מצב</TableCell><TableCell>אצל</TableCell>
-                                <TableCell>נפתחה</TableCell><TableCell>נסגרה</TableCell><TableCell>SLA</TableCell>{contacts && <TableCell>איש קשר</TableCell>}
+                                <TableCell title="מספר הקריאה ב-Priority">מספר</TableCell><TableCell>לקוח</TableCell><TableCell>נושא</TableCell><TableCell title="המצב בפורטל">מצב</TableCell><TableCell title="מי שהקריאה אצלו בפורטל">אצל</TableCell>
+                                <TableCell>נפתחה</TableCell><TableCell>נסגרה</TableCell><TableCell title="היעד הפתוח הגרוע ביותר">SLA</TableCell>{contacts && <TableCell>איש קשר</TableCell>}
                             </TableRow></TableHead>
                             <TableBody>
                                 {rows.map(r => (
                                     <TableRow key={r.docno} hover>
                                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{r.vip && <StarIcon color="warning" sx={{ fontSize: 15, verticalAlign: 'middle', mr: 0.5 }} />}
-                                            {canOpen ? <RouterLink to={`/service-calls?t=${r.docno}`}><bdi dir="ltr">{r.docno}</bdi></RouterLink> : <bdi dir="ltr">{r.docno}</bdi>}</TableCell>
+                                            {canOpen ? <RouterLink to={`/service-calls?t=${r.docno}`} title="פתיחת הקריאה בתור"><bdi dir="ltr">{r.docno}</bdi></RouterLink> : <bdi dir="ltr">{r.docno}</bdi>}</TableCell>
                                         <TableCell>{r.company || '—'}</TableCell>
                                         <TableCell>{r.details || '—'}</TableCell>
                                         <TableCell><Chip size="small" variant="outlined" label={r.state_label} /></TableCell>
@@ -135,10 +136,10 @@ const DrillDialog: React.FC<{ drill: Drill | null; q: SvcReportQuery; onClose: (
                 )}
             </DialogContent>
             <DialogActions>
-                {drill && <Button startIcon={<DownloadIcon />} onClick={() => api.svcReportExport({ ...q, kind: 'tickets', metric: drill.metric, key: drill.key })
-                    .catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }))}>ייצוא CSV</Button>}
-                {drill && <Button startIcon={<DownloadIcon />} onClick={() => api.svcReportExport({ ...q, kind: 'tickets', metric: drill.metric, key: drill.key, format: 'xlsx' })
-                    .catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }))}>Excel</Button>}
+                {drill && <Tooltip describeChild title="הורדת הרשימה הזו כקובץ CSV (נרשם ביומן הפעולות)"><Button startIcon={<DownloadIcon />} onClick={() => api.svcReportExport({ ...q, kind: 'tickets', metric: drill.metric, key: drill.key })
+                    .catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }))}>ייצוא CSV</Button></Tooltip>}
+                {drill && <Tooltip describeChild title="הורדת הרשימה הזו כקובץ Excel (נרשם ביומן הפעולות)"><Button startIcon={<DownloadIcon />} onClick={() => api.svcReportExport({ ...q, kind: 'tickets', metric: drill.metric, key: drill.key, format: 'xlsx' })
+                    .catch(e => enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }))}>Excel</Button></Tooltip>}
                 <Button onClick={onClose}>סגירה</Button>
             </DialogActions>
         </Dialog>
@@ -168,10 +169,10 @@ const ServiceCallsReportsPage: React.FC = () => {
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-reports">
             <SvcModuleNav />
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets')} data-testid="svc-report-export">קריאות (CSV)</Button>
-                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time')}>זמן עבודה (CSV)</Button>
-                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets', 'xlsx')} data-testid="svc-report-xlsx">קריאות (Excel)</Button>
-                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time', 'xlsx')}>זמן עבודה (Excel)</Button>
+                <Tooltip describeChild title="הורדת הקריאות שנפתחו בתקופה כקובץ CSV (נרשם ביומן הפעולות)"><Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets')} data-testid="svc-report-export">קריאות (CSV)</Button></Tooltip>
+                <Tooltip describeChild title="הורדת כל רשומות הזמן של התקופה כקובץ CSV (נרשם ביומן הפעולות)"><Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time')}>זמן עבודה (CSV)</Button></Tooltip>
+                <Tooltip describeChild title="הורדת הקריאות שנפתחו בתקופה כקובץ Excel (נרשם ביומן הפעולות)"><Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('tickets', 'xlsx')} data-testid="svc-report-xlsx">קריאות (Excel)</Button></Tooltip>
+                <Tooltip describeChild title="הורדת כל רשומות הזמן של התקופה כקובץ Excel (נרשם ביומן הפעולות)"><Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => exportCsv('time', 'xlsx')}>זמן עבודה (Excel)</Button></Tooltip>
             </Box>
             <Paper variant="outlined" sx={{ p: 1.5, mb: 2, borderRadius: 3, display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
                 <TextField size="small" type="date" label="מתאריך" value={from} onChange={e => e.target.value && setFrom(e.target.value)} InputLabelProps={{ shrink: true }} inputProps={{ 'data-testid': 'svc-report-from' }} />
@@ -179,64 +180,64 @@ const ServiceCallsReportsPage: React.FC = () => {
                 <Autocomplete size="small" sx={{ minWidth: 220 }} options={d?.choices.companies || []} getOptionLabel={o => o.name}
                     value={(d?.choices.companies || []).find(c => c.id === company) || null} onChange={(_, v) => setCompany(v?.id || '')}
                     renderInput={p => <TextField {...p} label="לקוח" />} />
-                <TextField select size="small" label="טכנאי" value={owner} onChange={e => setOwner(e.target.value)} sx={{ minWidth: 160 }}>
+                <TextField select size="small" label="טכנאי" title="מי שהקריאה אצלו; בזמן עבודה — מי שעבד" value={owner} onChange={e => setOwner(e.target.value)} sx={{ minWidth: 160 }}>
                     <MenuItem value="">כולם</MenuItem>
                     {(d?.choices.technicians || []).map(t => <MenuItem key={t.id} value={t.id}>{t.name}</MenuItem>)}
                 </TextField>
-                <Chip icon={<StarIcon />} label="VIP בלבד" color={vip ? 'warning' : 'default'} variant={vip ? 'filled' : 'outlined'} onClick={() => setVip(!vip)} />
+                <Tooltip describeChild title={vip ? 'רק קריאות VIP — לחיצה מבטלת' : 'רק קריאות VIP'}><Chip icon={<StarIcon />} label="VIP בלבד" color={vip ? 'warning' : 'default'} variant={vip ? 'filled' : 'outlined'} onClick={() => setVip(!vip)} /></Tooltip>
             </Paper>
             {err && <Alert severity="error" sx={{ mb: 2 }}>{err}</Alert>}
             {!d ? (!err && <Box textAlign="center" py={4}><CircularProgress /></Box>) : <>
                 <Box sx={{ display: 'flex', gap: 1, mb: 2, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <Chip size="small" variant="outlined" label={`עודכן מ-Priority: ${dt(d.freshness.synced_at)}`} />
-                    {d.freshness.partial && <Chip size="small" color="warning" label="נתונים חלקיים" title={d.freshness.monitor_from ? `המעקב מ-${d.freshness.monitor_from}` : 'אין «מעקב מתאריך»'} data-testid="svc-report-partial" />}
+                    <Tooltip describeChild title="מתי הפורטל קרא לאחרונה את הקריאות מ-Priority — הדוח מחושב מהעותק של הפורטל"><Chip size="small" variant="outlined" label={`עודכן מ-Priority: ${dt(d.freshness.synced_at)}`} /></Tooltip>
+                    {d.freshness.partial && <Chip size="small" color="warning" label="נתונים חלקיים" title={`התקופה מתחילה לפני «מעקב מתאריך» או שהסנכרון האחרון נכשל — חלק מהקריאות לא נספרו${d.freshness.monitor_from ? ` (המעקב מ-${d.freshness.monitor_from})` : ' (אין «מעקב מתאריך»)'}`} data-testid="svc-report-partial" />}
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mb: 2 }}>
-                    <Tile label="נפתחו" value={d.totals.received} onClick={() => open('received', 'נפתחו בתקופה')} testid="svc-report-received" />
-                    <Tile label="נסגרו" value={d.totals.closed} onClick={() => open('closed', 'נסגרו בתקופה')} />
-                    <Tile label="בוטלו" value={d.totals.cancelled} onClick={() => open('cancelled', 'בוטלו בתקופה')} />
-                    <Tile label="פתוחות עכשיו" value={d.totals.open_now} />
-                    <Tile label="VIP שנפתחו" value={d.totals.vip_received} onClick={() => open('vip', 'VIP שנפתחו בתקופה')} />
-                    <Tile label="נפתחו מחדש" value={d.totals.reopened} onClick={() => open('reopened', 'נפתחו מחדש ב-Priority')} />
-                    <Tile label="תקלה חוזרת במכשיר" value={d.totals.repeats} onClick={() => open('repeat', 'תקלה חוזרת במכשיר (30 יום)')} testid="svc-report-repeats" />
+                    <Tile label="נפתחו" hint="קריאות שתאריך הפתיחה שלהן ב-Priority בתקופה" value={d.totals.received} onClick={() => open('received', 'נפתחו בתקופה')} testid="svc-report-received" />
+                    <Tile label="נסגרו" hint="קריאות שנסגרו בתקופה (גם אם נפתחו לפניה)" value={d.totals.closed} onClick={() => open('closed', 'נסגרו בתקופה')} />
+                    <Tile label="בוטלו" hint="קריאות שבוטלו בתקופה" value={d.totals.cancelled} onClick={() => open('cancelled', 'בוטלו בתקופה')} />
+                    <Tile label="פתוחות עכשיו" hint="קריאות פעילות ב-Priority ולא סגורות, נכון לעכשיו" value={d.totals.open_now} />
+                    <Tile label="VIP שנפתחו" hint="קריאות VIP שנפתחו בתקופה" value={d.totals.vip_received} onClick={() => open('vip', 'VIP שנפתחו בתקופה')} />
+                    <Tile label="נפתחו מחדש" hint="קריאות שנסגרו ונפתחו מחדש ב-Priority" value={d.totals.reopened} onClick={() => open('reopened', 'נפתחו מחדש ב-Priority')} />
+                    <Tile label="תקלה חוזרת במכשיר" hint="קריאות שנפתחו בתקופה, שלמכשיר שקושר אליהן הייתה קריאה אחרת ב-30 הימים שלפניהן" value={d.totals.repeats} onClick={() => open('repeat', 'תקלה חוזרת במכשיר (30 יום)')} testid="svc-report-repeats" />
                 </Box>
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: 2 }}>
-                    <Section title="נפתחו ונסגרו"><DayBars rows={d.by_day} /></Section>
-                    <Section title="ערוצים" testid="svc-report-channels">
+                    <Section title="נפתחו ונסגרו" hint="כמה קריאות נפתחו ונסגרו בכל יום (בתקופה ארוכה — בכל שבוע); מעבר עם העכבר מראה את המספרים"><DayBars rows={d.by_day} /></Section>
+                    <Section title="ערוצים" testid="svc-report-channels" hint="מאיפה הגיעה כל קריאה שנפתחה בתקופה">
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                             {d.channels.length === 0 && <Typography variant="body2" color="text.secondary">אין קריאות בתקופה.</Typography>}
-                            {d.channels.map(c => <Chip key={c.key} label={`${c.label} · ${c.count}`} variant="outlined" onClick={() => open('channel', `נפתחו — ${c.label}`, c.key)} />)}
+                            {d.channels.map(c => <Chip key={c.key} label={`${c.label} · ${c.count}`} variant="outlined" title={`קריאות שהגיעו מ«${c.label}» — לחיצה מציגה את הקריאות`} onClick={() => open('channel', `נפתחו — ${c.label}`, c.key)} />)}
                         </Box>
                         <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>לפי הרישומים של הפורטל: בוט WhatsApp, Mail2Priority, העוזר הקולי, שיחה שקושרה לקריאה עד חצי שעה לפני הפתיחה, בוט אחר, אחרת Priority.</Typography>
                     </Section>
-                    <Section title="פתוחות עכשיו" testid="svc-report-backlog">
+                    <Section title="פתוחות עכשיו" testid="svc-report-backlog" hint="הקריאות הפתוחות עכשיו — לפי כמה זמן הן פתוחות ולפי המצב">
                         <Typography variant="body2" fontWeight={600}>לפי גיל</Typography>
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', my: 1 }}>
-                            {d.backlog.ages.map(a => <Chip key={a.key} label={`${a.label} · ${a.count}`} onClick={() => open('backlog_age', `פתוחות — ${a.label}`, a.key)} variant="outlined" />)}
+                            {d.backlog.ages.map(a => <Chip key={a.key} label={`${a.label} · ${a.count}`} title={`פתוחות ${a.label} — לחיצה מציגה את הקריאות`} onClick={() => open('backlog_age', `פתוחות — ${a.label}`, a.key)} variant="outlined" />)}
                         </Box>
                         <Typography variant="body2" fontWeight={600}>לפי מצב</Typography>
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1 }}>
-                            {d.backlog.states.map(s => <Chip key={s.key} label={`${s.label} · ${s.count}`} onClick={() => open('backlog_state', `פתוחות — ${s.label}`, s.key)} variant="outlined" />)}
+                            {d.backlog.states.map(s => <Chip key={s.key} label={`${s.label} · ${s.count}`} title={`פתוחות במצב «${s.label}» — לחיצה מציגה את הקריאות`} onClick={() => open('backlog_state', `פתוחות — ${s.label}`, s.key)} variant="outlined" />)}
                         </Box>
                     </Section>
                 </Box>
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: 2 }}>
-                    <Section title="זמני תגובה ופתרון (שעות עבודה)">
+                    <Section title="זמני תגובה ופתרון (שעות עבודה)" hint="בשעות העבודה של הפורטל: מהפתיחה עד התגובה הראשונה / עד הסגירה (בפתרון — בלי ההמתנות שעוצרות את שעון ה-SLA)">
                         <Table size="small">
-                            <TableHead><TableRow><TableCell /><TableCell>חציון</TableCell><TableCell>90%</TableCell><TableCell>קריאות</TableCell></TableRow></TableHead>
+                            <TableHead><TableRow><TableCell /><TableCell title="חצי מהקריאות היו מהירות מזה">חציון</TableCell><TableCell title="90% מהקריאות היו מהירות מזה">90%</TableCell><TableCell title="כמה קריאות נמדדו">קריאות</TableCell></TableRow></TableHead>
                             <TableBody>
                                 <TableRow><TableCell>תגובה ראשונה</TableCell><TableCell>{wmin(d.response.median)}</TableCell><TableCell>{wmin(d.response.p90)}</TableCell><TableCell>{d.response.count}</TableCell></TableRow>
                                 <TableRow><TableCell>פתרון</TableCell><TableCell>{wmin(d.resolve.median)}</TableCell><TableCell>{wmin(d.resolve.p90)}</TableCell><TableCell>{d.resolve.count}</TableCell></TableRow>
                             </TableBody>
                         </Table>
                         {d.waits.length > 0 && <>
-                            <Typography variant="body2" fontWeight={600} sx={{ mt: 1.5 }}>זמן בהמתנה</Typography>
+                            <Typography variant="body2" fontWeight={600} sx={{ mt: 1.5 }} title="כמה זמן הקריאות היו «ממתינה», לפי סיבת ההמתנה">זמן בהמתנה</Typography>
                             {d.waits.map(w => <Typography key={w.key} variant="body2">{w.label}: {hrs(w.minutes)}</Typography>)}
                         </>}
                     </Section>
-                    <Section title="עמידה ב-SLA (קריאות שנפתחו בתקופה)" testid="svc-report-sla">
+                    <Section title="עמידה ב-SLA (קריאות שנפתחו בתקופה)" testid="svc-report-sla" hint="לקריאות שנפתחו בתקופה ושהיעד שלהן הסתיים: כמה בזמן וכמה באיחור; «בחריגה עכשיו» — פתוחות שכבר עברו את היעד. לחיצה על מספר מציגה את הקריאות">
                         <Table size="small">
-                            <TableHead><TableRow><TableCell>יעד</TableCell><TableCell>בזמן</TableCell><TableCell>באיחור</TableCell><TableCell>עמידה</TableCell><TableCell>בחריגה עכשיו</TableCell></TableRow></TableHead>
+                            <TableHead><TableRow><TableCell>יעד</TableCell><TableCell title="היעד הושג בזמן">בזמן</TableCell><TableCell title="היעד הושג אחרי המועד">באיחור</TableCell><TableCell title="אחוז הקריאות שעמדו ביעד">עמידה</TableCell><TableCell title="קריאות פתוחות שכבר עברו את היעד">בחריגה עכשיו</TableCell></TableRow></TableHead>
                             <TableBody>
                                 {Object.entries(d.sla).map(([k, v]) => (
                                     <TableRow key={k}>
@@ -252,9 +253,9 @@ const ServiceCallsReportsPage: React.FC = () => {
                     </Section>
                 </Box>
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: 2 }}>
-                    <Section title={`זמן עבודה · ${hrs(d.time.total_min)}`} testid="svc-report-technicians">
+                    <Section title={`זמן עבודה · ${hrs(d.time.total_min)}`} testid="svc-report-technicians" hint="רשומות הזמן שהתחילו בתקופה, לפי טכנאי — עומס, לא דירוג">
                         <Table size="small">
-                            <TableHead><TableRow><TableCell>טכנאי</TableCell><TableCell>פתוחות אצלו</TableCell><TableCell>נסגרו</TableCell><TableCell>זמן</TableCell></TableRow></TableHead>
+                            <TableHead><TableRow><TableCell>טכנאי</TableCell><TableCell title="קריאות פתוחות שאצלו עכשיו — לחיצה מציגה אותן">פתוחות אצלו</TableCell><TableCell title="קריאות שנסגרו אצלו בתקופה">נסגרו</TableCell><TableCell title="זמן העבודה שנרשם לו בתקופה">זמן</TableCell></TableRow></TableHead>
                             <TableBody>
                                 {d.technicians.map(t => (
                                     <TableRow key={t.user_id}>
@@ -267,13 +268,13 @@ const ServiceCallsReportsPage: React.FC = () => {
                             </TableBody>
                         </Table>
                         {d.time.by_kind.length > 0 && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1 }}>
-                            {d.time.by_kind.map(k => <Chip key={k.key} size="small" variant="outlined" label={`${k.label}: ${hrs(k.minutes)}`} />)}
+                            {d.time.by_kind.map(k => <Chip key={k.key} size="small" variant="outlined" label={`${k.label}: ${hrs(k.minutes)}`} title="זמן העבודה לפי סוג העבודה" />)}
                         </Box>}
                         <Typography variant="caption" color="text.secondary">זמן העבודה נספר ביום שבו הרשומה התחילה. לא דירוג — עומס.</Typography>
                     </Section>
-                    <Section title="לקוחות">
+                    <Section title="לקוחות" hint="כמה קריאות נפתחו לכל לקוח בתקופה וכמה זמן עבודה הושקע בו">
                         <Table size="small">
-                            <TableHead><TableRow><TableCell>לקוח</TableCell><TableCell>נפתחו</TableCell><TableCell>זמן</TableCell></TableRow></TableHead>
+                            <TableHead><TableRow><TableCell>לקוח</TableCell><TableCell title="קריאות שנפתחו בתקופה — לחיצה מציגה אותן">נפתחו</TableCell><TableCell title="זמן העבודה על הקריאות של הלקוח בתקופה">זמן</TableCell></TableRow></TableHead>
                             <TableBody>
                                 {d.companies.map(c => (
                                     <TableRow key={c.company_id || 'none'}>
@@ -287,19 +288,19 @@ const ServiceCallsReportsPage: React.FC = () => {
                     </Section>
                 </Box>
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
-                    <Section title="הגעה ללקוח">
+                    <Section title="הגעה ללקוח" hint="ביקורים אצל לקוחות שנוצרו בתקופה">
                         <Typography variant="body2">נוצרו {d.visits.created} · בוצעו {d.visits.done} · «לא בוצע» {d.visits.not_done} · ממתינות {d.visits.waiting}</Typography>
                         <Typography variant="body2">ממוצע עד ההגעה: {d.visits.avg_days_to_arrive ?? '—'} ימים</Typography>
                     </Section>
-                    <Section title="מעבדה">
+                    <Section title="מעבדה" hint="מכשירים שהתקבלו למעבדה בתקופה">
                         <Typography variant="body2">התקבלו {d.lab.received} · הוחזרו {d.lab.returned} · עדיין במעבדה {d.lab.in_lab}</Typography>
                         <Typography variant="body2">ממוצע עד «מוכן להחזרה»: {d.lab.avg_days_to_ready ?? '—'} ימים</Typography>
                     </Section>
-                    <Section title="הצעות מחיר">
+                    <Section title="הצעות מחיר" hint="הצעות מחיר שנוצרו בתקופה, לפי שלב, והסכומים שאושרו ונדחו">
                         <Typography variant="body2">נוצרו {d.quotes.created} · {Object.entries(d.quotes.by_step).filter(([, n]) => n).map(([k, n]) => `${d.quotes.step_labels[k]} ${n}`).join(' · ') || '—'}</Typography>
                         <Typography variant="body2">אושרו ₪{d.quotes.approved_amount.toLocaleString('he-IL')} · נדחו ₪{d.quotes.declined_amount.toLocaleString('he-IL')}</Typography>
                     </Section>
-                    <Section title="העברות">
+                    <Section title="העברות" hint="העברות של קריאות בין טכנאים בתקופה, ותוך כמה זמן התקבלו">
                         <Typography variant="body2">הוצעו {d.transfers.created} · התקבלו {d.transfers.accepted} · נדחו {d.transfers.declined}</Typography>
                         <Typography variant="body2">ממוצע עד הקבלה: {d.transfers.avg_min_to_accept ?? '—'} דקות</Typography>
                     </Section>

@@ -31,12 +31,12 @@ export const FileList: React.FC<{ files: SvcFile[]; canRemove?: (f: SvcFile) => 
             {files.map(f => (
                 <Box key={f.id} sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
                     <AttachFileIcon fontSize="small" color="action" />
-                    <Button size="small" sx={{ textTransform: 'none', p: 0, minWidth: 0 }} onClick={() => download(f)}><bdi>{f.name}</bdi></Button>
-                    <Typography variant="caption" color="text.secondary">
+                    <Tooltip describeChild title="הורדת הקובץ — הקובץ שמור בפורטל בלבד, לא נשלח ל-Priority ולא ללקוח"><Button size="small" sx={{ textTransform: 'none', p: 0, minWidth: 0 }} onClick={() => download(f)}><bdi>{f.name}</bdi></Button></Tooltip>
+                    <Typography variant="caption" color="text.secondary" title="סוג, גודל, מי העלה ומתי">
                         {[showKind ? f.kind_label : '', size(f.size), f.by, when(f.at)].filter(Boolean).join(' · ')}
                     </Typography>
                     <Tooltip title="הורדה"><IconButton size="small" onClick={() => download(f)}><DownloadIcon fontSize="small" /></IconButton></Tooltip>
-                    {(canRemove ? canRemove(f) : f.can_remove) && <Tooltip title="הסרה"><IconButton size="small" onClick={() => remove(f)}><DeleteOutlineIcon fontSize="small" /></IconButton></Tooltip>}
+                    {(canRemove ? canRemove(f) : f.can_remove) && <Tooltip describeChild title="הסרה — הקובץ יוסתר מהרשימה (הוא לא נמחק מהשרת)"><IconButton size="small" aria-label="הסרה" onClick={() => remove(f)}><DeleteOutlineIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
             ))}
         </Box>
@@ -98,13 +98,13 @@ export const PrioFileList: React.FC<{ docno: string; files: SvcPrioFile[] }> = (
     };
     return (
         <Box sx={{ mt: 1.5 }} data-testid="svc-prio-files">
-            <Typography sx={{ fontSize: 13.5, fontWeight: 600, mb: 0.5 }}>קבצים מ-Priority</Typography>
+            <Typography sx={{ fontSize: 13.5, fontWeight: 600, mb: 0.5 }} title="הקבצים שמצורפים לקריאה ב-Priority — קבצים ממיילים של הלקוח וקבצים שצורפו שם">קבצים מ-Priority</Typography>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
                 {[...groups.values()].map(({ f, n }) => {
                     const cur = state[f.id] || f;
                     const note = busy[f.id] ? 'מוריד…' : cur.state === 'unavailable' || cur.state === 'failed' ? cur.state_label : '';
                     return (
-                        <Tooltip key={f.id} title={cur.error || (n > 1 ? `נשלח ${n} פעמים` : 'הורדה')}>
+                        <Tooltip describeChild key={f.id} title={cur.error || `הורדת הקובץ המצורף מ-Priority (בפעם הראשונה הוא נקרא מ-Priority — כמה שניות)${n > 1 ? ` · נשלח ${n} פעמים` : ''}`}>
                             <Button size="small" variant="outlined" color="inherit" onClick={() => open(f)} disabled={!!busy[f.id]} data-testid="svc-prio-file"
                                 startIcon={<AttachFileIcon sx={{ fontSize: 16 }} />}
                                 sx={{ textTransform: 'none', borderColor: '#CFD8DC', borderRadius: '8px', maxWidth: '100%', justifyContent: 'flex-start', fontWeight: 400 }}>

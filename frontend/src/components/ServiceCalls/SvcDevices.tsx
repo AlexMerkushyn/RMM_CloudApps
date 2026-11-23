@@ -5,7 +5,7 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
-import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, TextField, Typography } from '@mui/material';
+import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -39,14 +39,14 @@ const SearchDialog: React.FC<{ t: SvcTicketCard; open: boolean; onClose: () => v
                         : rows.length === 0 ? <Typography color="text.secondary">לא נמצאו מכשירים.</Typography>
                             : rows.map(d => (
                                 <Box key={`${d.source}:${d.key}`} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
-                                    <Chip size="small" variant="outlined" label={d.source_label} />
+                                    <Tooltip describeChild title="מאיזה מקור בפורטל המכשיר"><Chip size="small" variant="outlined" label={d.source_label} /></Tooltip>
                                     <Box sx={{ flex: 1, minWidth: 0 }}>
                                         <Typography variant="body2" fontWeight={600}>{d.name}</Typography>
                                         <Typography variant="caption" color="text.secondary">{sub(d)}{d.last_seen ? ` · ${when(d.last_seen)}` : ''}</Typography>
                                     </Box>
-                                    {d.linked ? <Chip size="small" color="success" label="מקושר" /> : <Button size="small" onClick={async () => {
+                                    {d.linked ? <Tooltip describeChild title="המכשיר כבר מקושר לקריאה"><Chip size="small" color="success" label="מקושר" /></Tooltip> : <Tooltip describeChild title="קישור המכשיר לקריאה"><Button size="small" onClick={async () => {
                                         try { onCard(await api.svcDeviceLink(t.docno, d.source, d.key)); onClose(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הקישור נכשל'), { variant: 'error' }); }
-                                    }}>קישור</Button>}
+                                    }}>קישור</Button></Tooltip>}
                                 </Box>
                             ))}
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>מהעותקים של הפורטל: ציוד לקוח{t.devices.sources.includes('sc') ? ', ScreenConnect' : ''}{t.devices.sources.includes('acronis') ? ', Acronis' : ''}{t.devices.sources.includes('fortigate') ? ', FortiGate' : ''}{t.devices.sources.includes('m365') ? ', Microsoft 365' : ''}.</Typography>
@@ -66,28 +66,28 @@ export const DevicesBlock: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
     return (
         <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2 }} data-testid="svc-devices">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }}>ציוד</Typography>
-                {t.can_work && t.company_id && <Button size="small" onClick={() => setSearch(true)} data-testid="svc-device-add">הוספת מכשיר</Button>}
+                <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }} title="המכשירים שקושרו לקריאה">ציוד</Typography>
+                {t.can_work && t.company_id && <Tooltip describeChild title="הוספת מכשיר — חיפוש בין המכשירים של החברה מהעותקים של הפורטל (ציוד לקוח, ScreenConnect, Acronis, FortiGate, Microsoft 365)"><Button size="small" onClick={() => setSearch(true)} data-testid="svc-device-add">הוספת מכשיר</Button></Tooltip>}
             </Box>
             {dv.linked.length === 0 && dv.suggested.length === 0 && <Typography variant="body2" color="text.secondary">לא קושר מכשיר.</Typography>}
             {dv.linked.map(d => (
                 <Box key={d.id} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, flexWrap: 'wrap' }}>
-                    <Chip size="small" variant="outlined" label={d.source_label} />
+                    <Tooltip describeChild title="מאיזה מקור בפורטל המכשיר"><Chip size="small" variant="outlined" label={d.source_label} /></Tooltip>
                     <Box sx={{ flex: 1, minWidth: 140 }}>
                         <Typography variant="body2" fontWeight={600}>{d.name || '—'}</Typography>
                         <Typography variant="caption" color="text.secondary">{sub(d)}</Typography>
                     </Box>
-                    {d.repeat && <Chip size="small" color="warning" label={`חוזרת · ${d.history.recent} ב-${dv.repeat_days} יום`} data-testid="svc-device-repeat" />}
-                    {d.history.total > 0 && <Button size="small" onClick={async () => {
+                    {d.repeat && <Tooltip describeChild title={`חוזרת — הייתה עוד קריאה על המכשיר ב-${dv.repeat_days} הימים האחרונים`}><Chip size="small" color="warning" label={`חוזרת · ${d.history.recent} ב-${dv.repeat_days} יום`} data-testid="svc-device-repeat" /></Tooltip>}
+                    {d.history.total > 0 && <Tooltip describeChild title="קריאות קודמות — הקריאות האחרות של המכשיר (לפי המכשיר או לפי המספר הסידורי)"><Button size="small" onClick={async () => {
                         try { setHist({ name: d.name || '', rows: await api.svcDeviceHistory(t.docno, d.id) }); } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' }); }
-                    }}>קריאות קודמות ({d.history.total})</Button>}
-                    {t.can_work && <Button size="small" color="inherit" onClick={() => act(() => api.svcDeviceUnlink(t.docno, d.id))}>הסרה</Button>}
+                    }}>קריאות קודמות ({d.history.total})</Button></Tooltip>}
+                    {t.can_work && <Tooltip describeChild title="הסרה — מבטל את הקישור של המכשיר לקריאה (המכשיר עצמו לא נמחק)"><Button size="small" color="inherit" onClick={() => act(() => api.svcDeviceUnlink(t.docno, d.id))}>הסרה</Button></Tooltip>}
                 </Box>
             ))}
             {t.can_work && dv.suggested.map(d => (
                 <Box key={`${d.source}:${d.key}`} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>
                     <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>לפי המספר הסידורי: {d.name} ({d.source_label}) — לקשר?</Typography>
-                    <Button size="small" onClick={() => act(() => api.svcDeviceLink(t.docno, d.source, d.key))} data-testid="svc-device-suggest">קישור</Button>
+                    <Tooltip describeChild title="קישור — למכשיר יש אותו מספר סידורי כמו בקריאה ב-Priority"><Button size="small" onClick={() => act(() => api.svcDeviceLink(t.docno, d.source, d.key))} data-testid="svc-device-suggest">קישור</Button></Tooltip>
                 </Box>
             ))}
             <SearchDialog t={t} open={search} onClose={() => setSearch(false)} onCard={onCard} />

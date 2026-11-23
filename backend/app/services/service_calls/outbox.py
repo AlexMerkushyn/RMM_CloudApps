@@ -47,13 +47,14 @@ def _event(db: AsyncSession, row: SvcOutbox, kind: str, data: dict, now: datetim
 
 async def _append(db: AsyncSession, client: Any, counter: Callable[[str], None], row: SvcOutbox, t: SvcTicket, now: datetime) -> None:
     """A reply to the customer → APPEND to the body. After a failed attempt the body is read first: if our header is already
-    there (the earlier PATCH went through but its answer was lost), it is not appended twice."""
+    there (the earlier PATCH went through but its answer was lost), it is not appended twice — the whole entry's text is looked for
+    (a technician's header has only the minute)."""
     from app.services.service_calls import body as bd
-    header = (row.payload or {}).get("header") or ""
-    if row.attempts > 0 and header:
+    find = (row.payload or {}).get("find") or (row.payload or {}).get("header") or ""     # the whole entry (older rows: the header line)
+    if row.attempts > 0 and find:
         counter("svc_text_get")
         cur = client._request("GET", _key(t.docno) + "/DOCTEXT_Q_2_SUBFORM", ok_404=True) or {}
-        if header in bd.plain(cur.get("TEXT") or ""):
+        if find in bd.plain(cur.get("TEXT") or ""):
             row.state, row.sent_at, row.error = "sent", now, None
             _event(db, row, "priority_written", {"append": True, "found": True}, now)
             return

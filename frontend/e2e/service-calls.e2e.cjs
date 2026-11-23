@@ -119,6 +119,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('the side panel: the four tabs', await page.getByTestId('svc-peek').getByRole('tab').count() === 4);
         await page.getByTestId('svc-peek').getByRole('tab', { name: 'ציר זמן' }).click();
         await page.getByTestId('svc-peek').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
+        // owner 2026-11-23: «רענון מ-Priority» in the panel — looked at, never pressed (it reads Priority, paid)
+        check('the side panel: «רענון מ-Priority» is there (not pressed)', await page.getByTestId('svc-peek').getByTestId('svc-prio-refresh').count() === 1);
         await page.getByTestId('svc-peek-details').click();
         check('the side panel: «פרטי הקריאה» unfolds', (await page.getByTestId('svc-peek').innerText()).includes('מספר לקוח'));
         const box = await page.getByTestId('svc-peek').boundingBox();
@@ -136,6 +138,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.waitForURL(u => u.pathname === `/service-calls/ticket/${docno}`);
         await page.getByTestId('svc-card').waitFor();
         await page.getByTestId('svc-details').waitFor();
+        check('the ticket page: «רענון מ-Priority» is there (not pressed)', await page.getByTestId('svc-prio-refresh').count() === 1);
         await page.getByRole('tab', { name: 'ציר זמן' }).click();
         await page.getByTestId('svc-card').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
         const card = await page.getByTestId('svc-card').innerText();
@@ -350,11 +353,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('svc-incidents').waitFor({ timeout: 20000 });
         check('dashboard: «תקלות כלליות» (stage 4d; nothing is created here)', await page.getByTestId('svc-incidents').count() === 1);
         check('dashboard: «יומן כללים»', await page.getByTestId('svc-journal').count() === 1);
-        await page.getByTestId('svc-presence').click();
-        const menu = await page.getByTestId('svc-presence-menu').innerText();
-        check('presence menu: start the day or the availability / place / «סיום יום»', menu.includes('התחלת יום') || (menu.includes('איפה אני היום') && menu.includes('סיום יום')), menu.replace(/\n/g, ' ').slice(0, 120));
-        await page.keyboard.press('Escape');
-        await page.getByTestId('svc-presence-menu').waitFor({ state: 'hidden' });
+        // off the shift the chip is the «התחלת יום» button itself (owner 2026-11-23) — never pressed here; on the shift its menu is looked at
+        if (await page.getByTestId('svc-presence').getAttribute('data-on-shift') === '0') {
+            check('presence: off the shift the chip reads «התחלת יום» (one button, no menu)', (await page.getByTestId('svc-presence').innerText()).includes('התחלת יום'));
+        } else {
+            await page.getByTestId('svc-presence').click();
+            const menu = await page.getByTestId('svc-presence-menu').innerText();
+            check('presence menu: the availability / place / «סיום יום»', menu.includes('איפה אני היום') && menu.includes('סיום יום') && !menu.includes('התחלת יום'), menu.replace(/\n/g, ' ').slice(0, 120));
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-presence-menu').waitFor({ state: 'hidden' });
+        }
         const dutyNow = (await api('/service-calls/duty')).json;
         if (dutyNow && !dutyNow.days.some(x => x.day === dutyNow.today) && dutyNow.duty_self) {
             await page.getByTestId('svc-duty-me').click();

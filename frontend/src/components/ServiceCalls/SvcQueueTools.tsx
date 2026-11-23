@@ -7,7 +7,7 @@
 import React, { useEffect, useState } from 'react';
 import {
     Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, ListItemText, Menu, MenuItem,
-    Paper, TextField, Typography,
+    Paper, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Bookmark as BookmarkIcon, DeleteOutline as DeleteIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -34,19 +34,21 @@ export const ViewsMenu: React.FC<{ current: SvcViewQuery; onApply: (q: SvcViewQu
     };
     return (
         <>
-            <Button size="small" variant="outlined" startIcon={<BookmarkIcon />} onClick={e => setAnchor(e.currentTarget)} data-testid="svc-views">תצוגות</Button>
+            <Tooltip describeChild title="תצוגות — מסננים שמורים בשם: לחיצה על תצוגה מחילה אותה, ו«שמירת המסננים הנוכחיים…» שומרת את מה שמסונן עכשיו">
+                <Button size="small" variant="outlined" startIcon={<BookmarkIcon />} onClick={e => setAnchor(e.currentTarget)} data-testid="svc-views">תצוגות</Button>
+            </Tooltip>
             <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)} data-testid="svc-views-menu">
                 {(data?.views || []).map(v => (
-                    <MenuItem key={v.id} onClick={() => { onApply(v.query); setAnchor(null); }}>
+                    <MenuItem key={v.id} onClick={() => { onApply(v.query); setAnchor(null); }} title={`החלת התצוגה «${v.name}» על התור`}>
                         <ListItemText primary={v.name} secondary={v.shared ? `משותפת${v.by ? ` · ${v.by}` : ''}` : undefined} />
-                        {v.can_delete && <IconButton size="small" aria-label={`מחיקת ${v.name}`} sx={{ ml: 1 }} onClick={e => {
+                        {v.can_delete && <IconButton size="small" aria-label={`מחיקת ${v.name}`} title="מחיקת התצוגה (אחרי אישור)" sx={{ ml: 1 }} onClick={e => {
                             e.stopPropagation();
                             if (window.confirm(`למחוק את התצוגה «${v.name}»?`)) act(() => api.svcViewDelete(v.id));
                         }}><DeleteIcon fontSize="small" /></IconButton>}
                     </MenuItem>
                 ))}
                 {data && data.views.length === 0 && <MenuItem disabled>אין עדיין תצוגות שמורות</MenuItem>}
-                <MenuItem onClick={() => { setAnchor(null); setName(''); setShared(false); setSaving(true); }} data-testid="svc-view-save">שמירת המסננים הנוכחיים…</MenuItem>
+                <MenuItem onClick={() => { setAnchor(null); setName(''); setShared(false); setSaving(true); }} data-testid="svc-view-save" title="שומר את החיפוש והמסננים של עכשיו בשם; שם קיים — מתעדכן">שמירת המסננים הנוכחיים…</MenuItem>
             </Menu>
             <Dialog open={saving} onClose={() => setSaving(false)} maxWidth="xs" fullWidth>
                 <DialogTitle>שמירת תצוגה</DialogTitle>
@@ -87,7 +89,7 @@ export const BulkBar: React.FC<{
     const [busy, setBusy] = useState(false);
     const [stateOpen, setStateOpen] = useState(false);
     const [sf, setSf] = useState<BulkStateForm>({ state: 'closed', close_code: '', wait_reason: '', until: '' });
-    const stateReady = sf.state === 'closed' ? !!sf.close_code : !!(sf.wait_reason && sf.until);
+    const stateReady = sf.state === 'closed' ? !!sf.close_code : !!sf.wait_reason;      // the date is optional (owner 2026-11-23)
     useEffect(() => {
         if (!canAssign) return undefined;
         let alive = true;
@@ -119,23 +121,37 @@ export const BulkBar: React.FC<{
     };
     return (
         <Paper variant="outlined" sx={{ p: 1, mb: 1, borderRadius: 2, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }} data-testid="svc-bulk">
-            <Typography variant="body2" fontWeight={700}>{docnos.length} מסומנות</Typography>
+            <Tooltip describeChild title="כמה קריאות מסומנות בתיבות שבתחילת השורות — הפעולות בסרגל חלות עליהן, ותמיד קודם רואים «מה יקרה»">
+                <Typography variant="body2" fontWeight={700}>{docnos.length} מסומנות</Typography>
+            </Tooltip>
             {canAssign && <>
                 <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 160 }}>
                     {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
                 </TextField>
-                <Button size="small" variant="outlined" disabled={busy || !to} onClick={() => go('assign', true)} data-testid="svc-bulk-assign">שיבוץ ל…</Button>
+                <Tooltip describeChild title="שיבוץ ל… — נותן את הקריאות המסומנות לטכנאי שנבחר ב«לשבץ ל», מיד ובלי קבלה (למנהל התורן ולמי שיש לו «שיבוץ וניהול»)">
+                    <span><Button size="small" variant="outlined" disabled={busy || !to} onClick={() => go('assign', true)} data-testid="svc-bulk-assign">שיבוץ ל…</Button></span>
+                </Tooltip>
             </>}
-            <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('release', true)} data-testid="svc-bulk-release">שחרור</Button>
-            <TextField size="small" label="תווית" value={tag} onChange={e => setTag(e.target.value)} sx={{ width: 140 }}
+            <Tooltip describeChild title="שחרור — הקריאות שאצלך חוזרות ל«ממתינה להקצאה» בלי מטפל">
+                <span><Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('release', true)} data-testid="svc-bulk-release">שחרור</Button></span>
+            </Tooltip>
+            <TextField size="small" label="תווית" title="תווית פנימית של הפורטל (לא נשלחת ל-Priority) — כותבים או בוחרים מהתוויות שבשימוש" value={tag} onChange={e => setTag(e.target.value)} sx={{ width: 140 }}
                        slotProps={{ htmlInput: { list: 'svc-bulk-tags', maxLength: 30, 'data-testid': 'svc-bulk-tag' } }} />
             <datalist id="svc-bulk-tags">{known.map(t => <option key={t} value={t} />)}</datalist>
-            <Button size="small" variant="outlined" disabled={busy || !tag.trim()} onClick={() => go('tag_add', true)} data-testid="svc-bulk-tag-add">הוספת תווית</Button>
-            <Button size="small" variant="outlined" color="inherit" disabled={busy || !tag.trim()} onClick={() => go('tag_remove', true)}>הסרת תווית</Button>
-            <TextField size="small" type="datetime-local" label="מועד יעד" value={due} onChange={e => setDue(e.target.value)} sx={{ width: 200 }}
+            <Tooltip describeChild title="הוספת תווית — מוסיף את התווית שכתובה בשדה «תווית» לקריאות המסומנות">
+                <span><Button size="small" variant="outlined" disabled={busy || !tag.trim()} onClick={() => go('tag_add', true)} data-testid="svc-bulk-tag-add">הוספת תווית</Button></span>
+            </Tooltip>
+            <Tooltip describeChild title="הסרת תווית — מוריד את התווית שכתובה בשדה «תווית» מהקריאות המסומנות">
+                <span><Button size="small" variant="outlined" color="inherit" disabled={busy || !tag.trim()} onClick={() => go('tag_remove', true)}>הסרת תווית</Button></span>
+            </Tooltip>
+            <TextField size="small" type="datetime-local" label="מועד יעד" title="מועד יעד — תאריך פנימי של הפורטל לקריאה (לא נשלח ל-Priority)" value={due} onChange={e => setDue(e.target.value)} sx={{ width: 200 }}
                        slotProps={{ inputLabel: { shrink: true } }} />
-            <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('due', true)}>{due ? 'קביעת מועד יעד' : 'ניקוי מועד יעד'}</Button>
-            {canState && <Button size="small" variant="outlined" disabled={busy} onClick={() => setStateOpen(true)} data-testid="svc-bulk-state">שינוי מצב</Button>}
+            <Tooltip describeChild title={due ? 'קביעת מועד יעד — קובע את התאריך שבשדה «מועד יעד» לקריאות שאצלך (המנהל התורן — לכל קריאה)' : 'ניקוי מועד יעד — מוחק את «מועד יעד» מהקריאות שאצלך (המנהל התורן — מכל קריאה)'}>
+                <span><Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('due', true)}>{due ? 'קביעת מועד יעד' : 'ניקוי מועד יעד'}</Button></span>
+            </Tooltip>
+            {canState && <Tooltip describeChild title="שינוי מצב — מעביר את הקריאות המסומנות ל«נסגרה» או ל«ממתינה», כל אחת כאילו שינו אותה מהכרטיס שלה">
+                <span><Button size="small" variant="outlined" disabled={busy} onClick={() => setStateOpen(true)} data-testid="svc-bulk-state">שינוי מצב</Button></span>
+            </Tooltip>}
             {canAssign && <IncidentBulkButton docnos={docnos} onDone={onDone} />}
             <Dialog open={stateOpen} onClose={() => setStateOpen(false)} maxWidth="xs" fullWidth>
                 <DialogTitle>שינוי מצב ל-{docnos.length} קריאות</DialogTitle>
@@ -153,7 +169,7 @@ export const BulkBar: React.FC<{
                         <TextField select size="small" label="סיבת המתנה" value={sf.wait_reason} onChange={e => setSf({ ...sf, wait_reason: e.target.value })}>
                             {Object.entries(waitReasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                         </TextField>
-                        <TextField size="small" type="datetime-local" label="עד מתי" value={sf.until} onChange={e => setSf({ ...sf, until: e.target.value })}
+                        <TextField size="small" type="datetime-local" label="עד מתי (לא חובה)" value={sf.until} onChange={e => setSf({ ...sf, until: e.target.value })}
                                    slotProps={{ inputLabel: { shrink: true } }} />
                     </>}
                     <Typography variant="body2" color="text.secondary">
@@ -163,28 +179,37 @@ export const BulkBar: React.FC<{
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setStateOpen(false)}>ביטול</Button>
-                    <Button variant="contained" disabled={busy || !stateReady} data-testid="svc-bulk-state-preview"
-                            onClick={() => { setStateOpen(false); go('state', true); }}>מה יקרה</Button>
+                    <Tooltip describeChild title="מראה לכל קריאה אם תשתנה, ממה ואצל מי — עוד לא משנה כלום">
+                        <span><Button variant="contained" disabled={busy || !stateReady} data-testid="svc-bulk-state-preview"
+                            onClick={() => { setStateOpen(false); go('state', true); }}>מה יקרה</Button></span>
+                    </Tooltip>
                 </DialogActions>
             </Dialog>
-            <Button size="small" onClick={onClear}>ניקוי הסימון</Button>
+            <Tooltip describeChild title="מבטל את הסימון של כל הקריאות"><Button size="small" onClick={onClear}>ניקוי הסימון</Button></Tooltip>
             <Dialog open={!!res} onClose={() => setRes(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>{BULK_TITLE[action]} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>
                 <DialogContent data-testid="svc-bulk-result">
                     {action === 'state' && res?.dry_run && <Alert severity="warning" sx={{ mb: 1 }}>
-                        כל קריאה עוברת ל«{BULK_STATES[sf.state]}» כאילו שינו אותה מהכרטיס שלה, והסטטוס נכתב ל-Priority (כש«כתיבה ל-Priority» פעילה).
+                        כל קריאה עוברת ל«{BULK_STATES[sf.state]}» כאילו שינו אותה מהכרטיס שלה, ו«סוג קריאה» נכתב ל-Priority (כש«כתיבה ל-Priority» פעילה).
+                    </Alert>}
+                    {res?.dry_run && res.ok === 0 && <Alert severity="info" sx={{ mb: 1 }} data-testid="svc-bulk-none">
+                        אף קריאה לא תשתנה — הסיבה כתובה ליד כל קריאה (למשל «אין לה מטפל»: ל«ממתינה» עוברת רק קריאה שמישהו מטפל בה).
                     </Alert>}
                     {res?.rows.map(r => (
                         <Box key={r.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>
                             <bdi dir="ltr" style={{ minWidth: 110 }}>{r.docno}</bdi>
-                            <Chip size="small" color={r.ok ? 'success' : 'default'} label={r.ok ? (res.dry_run ? 'יבוצע' : 'בוצע') : 'דילוג'} />
+                            <Tooltip describeChild title={r.ok ? (res.dry_run ? 'הקריאה תשתנה כשלוחצים «ביצוע»' : 'הקריאה שונתה') : 'הקריאה לא משתנה — הסיבה כתובה לידה'}>
+                                <Chip size="small" color={r.ok ? 'success' : 'default'} label={r.ok ? (res.dry_run ? 'יבוצע' : 'בוצע') : 'דילוג'} />
+                            </Tooltip>
                             <Typography variant="body2">{r.text}</Typography>
                         </Box>
                     ))}
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setRes(null)}>{res?.dry_run ? 'ביטול' : 'סגירה'}</Button>
-                    {res?.dry_run && <Button variant="contained" disabled={busy || res.ok === 0} data-testid="svc-bulk-run" onClick={() => go(action, false)}>ביצוע ({res.ok})</Button>}
+                    {res?.dry_run && <Tooltip describeChild title="מבצע את הפעולה בקריאות שמסומנות «יבוצע» — כל קריאה בנפרד, עם אותן בדיקות כמו מהכרטיס שלה">
+                        <span><Button variant="contained" disabled={busy || res.ok === 0} data-testid="svc-bulk-run" onClick={() => go(action, false)}>ביצוע ({res.ok})</Button></span>
+                    </Tooltip>}
                 </DialogActions>
             </Dialog>
         </Paper>

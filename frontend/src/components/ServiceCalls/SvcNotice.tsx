@@ -4,7 +4,7 @@
  * A closed ticket may carry the satisfaction-survey link. The sent notices and the survey's answer are listed under it.
  */
 import React, { useState } from 'react';
-import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Paper, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { MailOutline as MailIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -41,12 +41,12 @@ export const NoticePanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard
         <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 1.5, md: 2 }, mb: 2 }} data-testid="svc-notify">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
                 <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>עדכון ללקוח</Typography>
-                {n.can_send && <Button size="small" variant="outlined" startIcon={<MailIcon />} onClick={open} data-testid="svc-notice-open">עדכון ללקוח…</Button>}
+                {n.can_send && <Tooltip describeChild title="עדכון ללקוח… — מייל ידני לאיש הקשר (המייל שלו ב«עובדים»); בקריאה סגורה אפשר לצרף סקר שביעות רצון. נשלח רק אחרי «שליחה»"><Button size="small" variant="outlined" startIcon={<MailIcon />} onClick={open} data-testid="svc-notice-open">עדכון ללקוח…</Button></Tooltip>}
             </Box>
             {n.survey && (
                 <Box sx={{ py: 0.5 }} data-testid="svc-survey">
                     {n.survey.answered_at
-                        ? <><Chip size="small" color={n.survey.rating! >= 4 ? 'success' : n.survey.rating! <= 2 ? 'error' : 'warning'} label={`סקר: ${n.survey.rating}/5`} />
+                        ? <><Tooltip describeChild title="התשובה של הלקוח לסקר שביעות הרצון (1–5)"><Chip size="small" color={n.survey.rating! >= 4 ? 'success' : n.survey.rating! <= 2 ? 'error' : 'warning'} label={`סקר: ${n.survey.rating}/5`} /></Tooltip>
                             <Typography variant="caption" color="text.secondary"> {dt(n.survey.answered_at)}</Typography>
                             {n.survey.comment && <Typography variant="body2" sx={{ mt: 0.5 }}>«{n.survey.comment}»</Typography>}</>
                         : <Typography variant="body2" color="text.secondary">{n.survey.expired ? 'הסקר לא נענה ותוקפו פג' : `נשלח סקר — מחכה לתשובה (עד ${dt(n.survey.expires_at)})`}</Typography>}
@@ -54,7 +54,7 @@ export const NoticePanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard
             )}
             {n.notices.map(x => (
                 <Box key={x.id} sx={{ py: 0.5, borderTop: 1, borderColor: 'divider' }}>
-                    <Typography variant="body2">{x.subject}{x.survey ? ' · עם סקר' : ''}</Typography>
+                    <Typography variant="body2" title="עדכון שנשלח ללקוח במייל">{x.subject}{x.survey ? ' · עם סקר' : ''}</Typography>
                     <Typography variant="caption" color={x.state === 'sent' ? 'text.secondary' : 'error'}>
                         {x.state === 'sent' ? 'נשלח' : `נכשל: ${x.error || ''}`} · {x.to} · {dt(x.at)}
                     </Typography>
@@ -75,7 +75,7 @@ export const NoticePanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setPv(null)}>ביטול</Button>
-                    <Button variant="contained" disabled={busy || !pv?.to || !subject.trim() || !body.trim()} onClick={send} data-testid="svc-notice-send">שליחה</Button>
+                    <Tooltip describeChild title="שליחת המייל לאיש הקשר מהדואר היוצא של המערכת (אחרי אישור); לא נכתב ל-Priority"><span><Button variant="contained" disabled={busy || !pv?.to || !subject.trim() || !body.trim()} onClick={send} data-testid="svc-notice-send">שליחה</Button></span></Tooltip>
                 </DialogActions>
             </Dialog>
         </Paper>

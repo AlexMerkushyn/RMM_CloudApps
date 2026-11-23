@@ -282,14 +282,16 @@ async def tickets(
                          SvcTicket.custname.ilike(like), SvcTicket.contact_name.ilike(like), SvcTicket.contact_phone.ilike(like),
                          Company.name.ilike(like)))
     owner = User.__table__.alias("owner")
-    tech = select(SvcTechnician.priority_login, User.username).join(User, User.id == SvcTechnician.user_id).subquery()
-    base = (select(SvcTicket, Company.name, owner.c.username, tech.c.username)
+    owner_name = func.coalesce(func.nullif(owner.c.full_name, ""), owner.c.username)       # the full name (owner 2026-11-23)
+    tech = select(SvcTechnician.priority_login, func.coalesce(func.nullif(User.full_name, ""), User.username).label("name")) \
+        .join(User, User.id == SvcTechnician.user_id).subquery()
+    base = (select(SvcTicket, Company.name, owner_name, tech.c.name)
             .outerjoin(Company, Company.id == SvcTicket.company_id)
             .outerjoin(owner, owner.c.id == SvcTicket.owner_id)
             .outerjoin(tech, tech.c.priority_login == SvcTicket.prio_technician)
             .where(and_(*conds)))
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
-    rows = (await db.execute(base.order_by(*_queue_order(sort, direction, owner.c.username))
+    rows = (await db.execute(base.order_by(*_queue_order(sort, direction, owner_name))
                              .offset(page * page_size).limit(page_size))).all()
     # the tabs count what «הקריאות שלי» shows when it is on (owner 2026-11-22: the counts of everyone's tickets misled)
     by_state = dict((await db.execute(select(SvcTicket.state, func.count())
@@ -318,19 +320,20 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
     sync.mark_hot(t.docno)            # its body is read on the next run (the API never calls Priority)
     company = await db.get(Company, t.company_id) if t.company_id else None
     owner = await db.get(User, t.owner_id) if t.owner_id else None
-    tech = (await db.execute(select(User.username).join(SvcTechnician, SvcTechnician.user_id == User.id)
-                             .where(SvcTechnician.priority_login == t.prio_technician))).scalar() if t.prio_technician else None
+    tech_user = (await db.execute(select(User).join(SvcTechnician, SvcTechnician.user_id == User.id)
+                                  .where(SvcTechnician.priority_login == t.prio_technician))).scalars().first() if t.prio_technician else None
+    tech = actions.display_name(tech_user) if tech_user else None
     srow = await sync.get_or_create(db)
     rules = cfg.normalize_rules(srow.rules)
     outbox = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id).order_by(SvcOutbox.id.desc()).limit(50))).scalars().all()
     msgs = (await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id).order_by(SvcMessage.at.desc(), SvcMessage.id.desc()).limit(500))).scalars().all()
     out_state = {o.id: o for o in outbox}
     snap = await db.get(SvcBodySnapshot, t.id)
-    entries = (await db.execute(select(SvcTimeEntry, User.username).join(User, User.id == SvcTimeEntry.user_id)
+    entries = (await db.execute(select(SvcTimeEntry, func.coalesce(func.nullif(User.full_name, ""), User.username)).join(User, User.id == SvcTimeEntry.user_id)
                                 .where(SvcTimeEntry.ticket_id == t.id).order_by(SvcTimeEntry.started_at.desc()))).all()
     events = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.at.desc(), SvcEvent.id.desc()).limit(500))).scalars().all()
     return {
-        **_row(t, company.name if company else None, owner.username if owner else None, tech, rules),
+        **_row(t, company.name if company else None, actions.display_name(owner) if owner else None, tech, rules),
         "contact_phone": t.contact_phone, "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
         "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
         "vip_source": t.vip_source,
@@ -440,6 +443,37 @@ async def _outbox_row(db: AsyncSession, docno: str, oid: int) -> SvcOutbox:
     return o
 
 
+REFRESH_EVERY_S = 60          # «רענון מ-Priority» of one ticket: at most once a minute (2 paid calls each)
+
+
+@router.post("/tickets/{docno}/refresh")
+async def refresh_from_priority(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """«רענון מ-Priority» (owner 2026-11-23): only queues `service_calls_refresh_ticket` (the API never calls Priority) — the card
+    polls and shows the result. At most once a minute per ticket (Redis; without Redis — refused), never past the daily limit."""
+    t = await _get(db, docno)
+    row = await sync.get_or_create(db)
+    if not row.monitor_from:
+        raise HTTPException(status_code=409, detail="הקריאות לא במעקב — לא נקבע «מעקב מתאריך»")
+    if row.daily_call_limit and sync.calls_today() >= row.daily_call_limit:
+        raise HTTPException(status_code=429, detail="הגעתם למגבלת הקריאות ל-Priority להיום")
+    try:
+        import redis as _redis
+        from app.core.config import settings as app_settings
+        r = _redis.from_url(app_settings.REDIS_URL, socket_timeout=2)
+        if not r.set(f"svc:refresh:{t.docno}", "1", nx=True, ex=REFRESH_EVERY_S):
+            raise HTTPException(status_code=429, detail="הקריאה רועננה מ-Priority לפני פחות מדקה")
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 — no Redis: no throttle, so no paid call
+        raise HTTPException(status_code=503, detail="אי אפשר לרענן עכשיו — נסו שוב בעוד רגע")
+    try:
+        from app.tasks.service_calls_tasks import service_calls_refresh_ticket
+        service_calls_refresh_ticket.delay(t.docno)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="אי אפשר לרענן עכשיו — נסו שוב בעוד רגע")
+    return {"queued": True, "at": datetime.now(timezone.utc).isoformat()}
+
+
 @router.post("/tickets/{docno}/outbox/{oid}/retry")
 async def outbox_retry(docno: str, oid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     o = await _outbox_row(db, docno, oid)
@@ -462,7 +496,7 @@ async def outbox_cancel(docno: str, oid: int, db: AsyncSession = Depends(get_db)
     o = await _outbox_row(db, docno, oid)
     if o.state not in ("pending", "failed", "conflict"):
         raise HTTPException(status_code=409, detail="העדכון כבר נשלח")
-    o.state, o.error = "cancelled", f"בוטל ע״י {me.username}"
+    o.state, o.error = "cancelled", f"בוטל ע״י {actions.display_name(me)}"
     await db.commit()
     return await ticket(docno, db, me)
 
@@ -1680,7 +1714,7 @@ async def company_view(company_id: UUID, active: Optional[bool] = None, page: in
         conds.append(open_q if active else or_(SvcTicket.prio_active.is_(False), SvcTicket.state.in_(actions.CLOSED)))
     owner = User.__table__.alias("owner")
     total = await cnt(*conds)
-    rows = (await db.execute(select(SvcTicket, owner.c.username).outerjoin(owner, owner.c.id == SvcTicket.owner_id).where(*conds)
+    rows = (await db.execute(select(SvcTicket, func.coalesce(func.nullif(owner.c.full_name, ""), owner.c.username)).outerjoin(owner, owner.c.id == SvcTicket.owner_id).where(*conds)
                              .order_by(SvcTicket.started_at.desc().nullslast()).offset(page * page_size).limit(page_size))).all()
     return {
         "company": {"id": str(company.id), "name": company.name},
@@ -1737,7 +1771,7 @@ async def _drill(db: AsyncSession, me: User, f, metric: str, key: Optional[str])
         raise HTTPException(status_code=422, detail=str(e))
     contacts = user_can(me, "service_calls.work", "read") or user_can(me, "portfolio.employees", "read")
     names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_({t.company_id for t in rows if t.company_id})))).scalars()} if rows else {}
-    users = {u.id: u.username for u in (await db.execute(select(User).where(User.id.in_({t.owner_id for t in rows if t.owner_id})))).scalars()} if rows else {}
+    users = {u.id: (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_({t.owner_id for t in rows if t.owner_id})))).scalars()} if rows else {}
     return [_report_row(t, names.get(t.company_id), users.get(t.owner_id), contacts) for t in rows]
 
 

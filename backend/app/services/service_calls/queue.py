@@ -95,8 +95,8 @@ async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_us
         if state == "waiting":
             if wait_reason not in cfg.WAIT_REASONS:
                 raise ActionError(422, "בוחרים סיבת המתנה")
-            if not follow_up_at or follow_up_at <= datetime.now(timezone.utc):
-                raise ActionError(422, "קובעים עד מתי ממתינים (מועד עתידי)")
+            if follow_up_at and follow_up_at <= datetime.now(timezone.utc):      # optional (owner 2026-11-23); a past one is refused
+                raise ActionError(422, "מועד החזרה לטיפול כבר עבר")
     names = list(dict.fromkeys(d.strip().upper()[:16] for d in docnos if d and d.strip()))
     if not names:
         raise ActionError(422, "לא סומנו קריאות")
@@ -111,7 +111,7 @@ async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_us
         raise ActionError(422, "כותבים את התווית")
     is_mgr = await manager.is_manager(db, me) if action == "due" else False
     tickets = {t.docno: t for t in (await db.execute(select(SvcTicket).where(SvcTicket.docno.in_(names)))).scalars().all()}
-    owners = {u.id: u.username for u in (await db.execute(select(User).where(User.id.in_({t.owner_id for t in tickets.values() if t.owner_id})))).scalars()} if tickets else {}
+    owners = {u.id: (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_({t.owner_id for t in tickets.values() if t.owner_id})))).scalars()} if tickets else {}
     rows, queued = [], False
     ids = {d: t.id for d, t in tickets.items()}
     for d in names:
@@ -124,9 +124,9 @@ async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_us
             continue
         if action == "assign":
             if t.owner_id == to_user.id:
-                rows.append({"docno": d, "ok": False, "text": f"כבר אצל {to_user.username}"})
+                rows.append({"docno": d, "ok": False, "text": f"כבר אצל {to_user.full_name or to_user.username}"})
                 continue
-            plan = f"תשובץ ל-{to_user.username}" + (f" (עכשיו אצל {owners.get(t.owner_id)})" if t.owner_id else "")
+            plan = f"תשובץ ל-{to_user.full_name or to_user.username}" + (f" (עכשיו אצל {owners.get(t.owner_id)})" if t.owner_id else "")
         elif action in ("tag_add", "tag_remove"):
             has = labels.clean_tag(tag) in (t.tags or [])
             if (action == "tag_add") == has:
@@ -145,7 +145,8 @@ async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_us
                 continue
             who = owners.get(t.owner_id) if t.owner_id and t.owner_id != me.id else None
             plan = (f"תיסגר — {cfg.CLOSE_CODES[close_code]}" if state == "closed"
-                    else f"תעבור ל«ממתינה» — {cfg.WAIT_REASONS[wait_reason]} עד {follow_up_at.astimezone(cfg.TZ).strftime('%d/%m %H:%M')}")
+                    else f"תעבור ל«ממתינה» — {cfg.WAIT_REASONS[wait_reason]}"
+                         + (f" עד {follow_up_at.astimezone(cfg.TZ).strftime('%d/%m %H:%M')}" if follow_up_at else ""))
             plan += f" (מ«{cfg.STATES.get(t.state, t.state)}»" + (f", אצל {who})" if who else ")")
         else:
             if t.owner_id != me.id:
