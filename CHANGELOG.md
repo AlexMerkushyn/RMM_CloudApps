@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.45.0] - 2026-11-23
+
+- **Deploy:** one migration `g3j5l7n9p1r3` (`svc_prio_files` — the list of a ticket's Priority attachments); `update.sh` runs it. Nothing else to do by hand.
 - **Имя контакта не менялось в Priority, а портал писал «נשלח ל-Priority»** (баг владельца 2026-11-23, проверка на тестовой компании 11599: «אלכס בודק» → «אלכס בודק 2»).
   - **Причина.** В подформе контактов клиента `CUSTOMERS('…')/CUSTPERSONNEL_SUBFORM` поле NAME входит в ключ (NAME, FIRM). PATCH нового NAME Priority принимает с ответом «200 OK» и оставляет старое имя. Портал ответ не читал и записывал имя как отправленное, менял у себя ключ и историю. Так было и при правке «שם מלא», и при импорте сотрудников из Excel, и в импорте контактов Mail2Priority («ייבוא אנשי קשר»).
   - **Исправление.** Новое имя уходит отдельным PATCH в `PHONEBOOK(FIRMA, NAMEA)`. Это та же таблица контактов, но со своим ключом (по `$metadata`), и NAME там обычное поле (`PriorityAPIClient.rename_contact`, `Port.rename`). Остальные поля уходят, как раньше, одним PATCH подформы. Ответ Priority теперь сверяется: если какое-то поле Priority не сохранила, оно не считается отправленным — изменение остаётся ждать с пометкой «Priority החזירה … — הערך לא נשמר שם», а в истории пишется «לא נשמר: …». Ключ контакта в портале берётся из того, что Priority сохранила на самом деле.
