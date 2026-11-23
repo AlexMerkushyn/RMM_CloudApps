@@ -85,6 +85,9 @@ class FakePriority:
     def update_company_contact(self, custname, key, fields):
         self.calls.append(("PATCH", custname, dict(key), dict(fields)))
 
+    def rename_contact(self, key, name):
+        self.calls.append(("RENAME", dict(key), name))
+
     def invalidate_contacts_cache(self):
         pass
 

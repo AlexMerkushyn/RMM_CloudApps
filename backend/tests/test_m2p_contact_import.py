@@ -125,6 +125,13 @@ class FakeClient:
     def update_company_contact(self, custname, key, fields):
         self.calls.append(("update", custname, key, dict(fields)))
         self._maybe_fail(fields)
+        return {**key, **fields, "NAME": key["NAME"]}          # like Priority: NAME is the subform's key and stays
+
+    keeps_name = False
+
+    def rename_contact(self, key, name):
+        self.calls.append(("rename", dict(key), name))
+        return {**key, "NAME": key["NAME"] if self.keeps_name else name}
 
 
 def _full_row():
@@ -160,9 +167,28 @@ def test_execute_update_uses_key():
     plan_rows(rows, "11599", [{"NAME": "אלכס ישן", "FIRM": "F", "EMAIL": "a@b.co.il"}], {})
     client = FakeClient()
     execute_row(client, "11599", rows[0])
-    assert client.calls == [("update", "11599", {"NAME": "אלכס ישן", "FIRM": "F"},
-                             {"NAME": "אלכס", "EMAIL": "a@b.co.il", "PHONENUM": "050-2222222"})]
+    # the other columns go to the subform; NAME is its key (Priority answers «200» and keeps the old name, owner's bug
+    # 2026-11-23) — a new name goes through PHONEBOOK
+    assert client.calls == [("update", "11599", {"NAME": "אלכס ישן", "FIRM": "F"}, {"EMAIL": "a@b.co.il", "PHONENUM": "050-2222222"}),
+                            ("rename", {"NAME": "אלכס ישן", "FIRM": "F"}, "אלכס")]
     assert rows[0].status == "ok" and rows[0].message == "עודכן"
+
+
+def test_execute_update_reports_a_name_priority_did_not_keep():
+    rows = _rows(["אלכס חדש", "a@b.co.il", "050-2222222"])
+    plan_rows(rows, "11599", [{"NAME": "אלכס ישן", "FIRM": "F", "EMAIL": "a@b.co.il"}], {})
+    client = FakeClient()
+    client.keeps_name = True
+    execute_row(client, "11599", rows[0])
+    assert rows[0].status == "partial" and "השם לא שונה ב-Priority" in rows[0].message and "אלכס ישן" in rows[0].message
+
+
+def test_execute_update_same_name_is_not_renamed():
+    rows = _rows(["אלכס  ישן", "a@b.co.il", "050-2222222"])
+    plan_rows(rows, "11599", [{"NAME": "אלכס ישן", "FIRM": "F", "EMAIL": "a@b.co.il"}], {})
+    client = FakeClient()
+    execute_row(client, "11599", rows[0])
+    assert [c[0] for c in client.calls] == ["update"] and rows[0].status == "ok"
 
 
 def test_contact_key_literal():

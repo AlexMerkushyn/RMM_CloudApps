@@ -186,10 +186,10 @@ def refused_columns(err, fields: dict) -> list:
     return named or [c for c in fields if c in CODE_COLUMNS]
 
 
-async def write(call, fields: dict, row: dict, rename: bool = False):
-    """call(fields) under the refusal rules: a value Priority refuses (an unknown code) is left out and the rest written;
-    with `rename` a refused new name is left out too (the contact keeps its name). Returns (Priority's answer, {column:
-    Priority's text} left out). Raises PriorityError when nothing could be written."""
+async def write(call, fields: dict, row: dict):
+    """call(fields) under the refusal rules: a value Priority refuses (an unknown code) is left out and the rest written.
+    Returns (Priority's answer, {column: Priority's text} left out). Raises PriorityError when nothing could be written.
+    (A new NAME of a linked contact never comes here — `_Run.send_contact` renames it through PHONEBOOK.)"""
     left: dict = {}
     while True:
         try:
@@ -197,15 +197,12 @@ async def write(call, fields: dict, row: dict, rename: bool = False):
             return answer, left
         except PriorityError as err:
             bad = refused_columns(err, fields)
-            if not bad and rename and "NAME" in fields and len(fields) > 1:
-                bad = ["NAME"]
             if not bad or len(bad) >= len(fields):
                 raise
             for c in bad:
                 v = fields.pop(c)
                 left[c] = str(err)[:200]
-                row["warnings"].append(f"«{COLUMNS[c][0]}» לא נשלח: Priority לא מקבלת את הערך «{v}» — {str(err)[:120]}"
-                                       if c != "NAME" else "השם לא עודכן ב-Priority (Priority סירבה לשינוי השם)")
+                row["warnings"].append(f"«{COLUMNS[c][0]}» לא נשלח: Priority לא מקבלת את הערך «{v}» — {str(err)[:120]}")
 
 
 def new_from_contact(db, company: Company, settings: dict, opts: dict, c: dict, custname: str) -> Employee:
@@ -454,6 +451,13 @@ class _Run:
                 conflicts[col] = ("new", portal_raw(e, f), {"priority": to_portal(col, q_raw), "why":
                                   f"בפורטל «{ef.plain_text(portal_raw(e, f))}», ב-Priority «{ef.plain_text(to_portal(col, q_raw)) or 'ריק'}» — "
                                   "הערכים שונים. בחרו איזה להשאיר; ערך הפורטל יישלח ל-Priority בלחיצה על «שליחה ל-Priority»."})
+            elif col == "NAME" and pr is None and s is not None and p == s and pushable and await self.name_not_kept(e, p):
+                # a name the portal «sent» before 2026-11-23 that Priority never kept (it was PATCHed into the subform's key):
+                # never take Priority's back silently — a person chooses, and the portal's goes again (through PHONEBOOK)
+                conflicts[col] = ("new", portal_raw(e, f), {"priority": contact_value(col, c), "why":
+                                  f"השם «{ef.plain_text(portal_raw(e, f))}» נשלח בעבר ל-Priority, אבל Priority לא שמרה אותו "
+                                  f"(ב-Priority: «{contact_value(col, c) or 'ריק'}»). בחרו איזה להשאיר; שם הפורטל יישלח שוב "
+                                  "בלחיצה על «שליחה ל-Priority»."})
             elif pr is not None and col not in dropped and not pr.get("conflict") and s is not None and q != s:
                 conflicts[col] = ("mark", None, {"priority": to_portal(col, q_raw), "why":
                                   f"ב-Priority הערך שונה ל-«{ef.plain_text(to_portal(col, q_raw)) or 'ריק'}» בזמן שהשינוי בפורטל "
@@ -541,16 +545,16 @@ class _Run:
             e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw_pull), self.now, False
         if send:
             try:
-                _answer, left = await write(lambda f: self.port.update(self.custname, addr, f), send, row, rename=True)
+                answer, left, lost, kept_name = await self.send_contact(addr, send, row)
             except PriorityError as err:
                 row["action"], row["error"] = "error", str(err)[:300]
                 self.counts["errors"] += 1
                 _error(e, str(err))
                 self.history(e, "error", note=f"Priority סירבה: {str(err)[:300]}", source="system")
             else:
-                self.history(e, "push", {k: (c.get(k) if k != PASSWORD else "", v) for k, v in send.items() if k not in left},
-                             "נשלח ל-Priority" + (f" · לא נשלח: {', '.join(COLUMNS[k][0] for k in left if k in COLUMNS)}" if left else ""),
-                             source="manual")
+                skipped = [COLUMNS[k][0] for k in (*left, *lost) if k in COLUMNS]
+                self.history(e, "push", {k: (c.get(k) if k != PASSWORD else "", v) for k, v in send.items()},
+                             "נשלח ל-Priority" + (f" · לא נשמר: {', '.join(skipped)}" if skipped else ""), source="manual")
                 for col, v in send.items():
                     if col in COLUMNS:
                         if col in self.fmap:
@@ -558,17 +562,18 @@ class _Run:
                         new_snap[col] = canon(col, v)
                 prop.drop(e, {col for col in send if col in COLUMNS})
                 for col, text in left.items():
-                    if col == "NAME":
-                        prop.drop(e, {"NAME"})
-                    else:
-                        prop.mark(e, col, "refused", text)
+                    prop.mark(e, col, "refused", text)      # waits, marked, with Priority's answer (a name too, since 2026-11-23)
+                for col, kept in lost.items():
+                    new_snap[col] = canon(col, kept)
+                    prop.mark(e, col, "refused", f"Priority החזירה «{ef.plain_text(contact_value(col, answer)) or 'ריק'}» — "
+                                                 "הערך לא נשמר שם")
                 if STATUS in send:
                     new_snap[STATUS] = send[STATUS]
                 if PASSWORD in send:
                     e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(send[PASSWORD]), self.now, False
-                if "NAME" in send:
-                    key = {"NAME": str(send["NAME"]).strip(), "FIRM": key["FIRM"]}
-                    addr = {"NAME": str(send["NAME"]), "FIRM": addr["FIRM"]}
+                if kept_name is not None:                     # the key follows the name exactly as Priority kept it
+                    key = {"NAME": kept_name.strip(), "FIRM": key["FIRM"]}
+                    addr = {"NAME": kept_name, "FIRM": addr["FIRM"]}
                 self.counts["pushed"] += 1
                 if str(e.id) in self.approve:
                     e.m365_pending = None
@@ -582,6 +587,55 @@ class _Run:
         if pull and "NAME" not in pull and self.settings["display_name_fields"] != ["full_name"]:   # Priority's NAME stays
             vals = {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
             e.full_name = ef.display_name(self.settings, vals) or e.full_name
+
+    async def send_contact(self, addr: dict, send: dict, row: dict):
+        """Writes a linked contact and checks what Priority kept (owner's bug 2026-11-23: a new name was reported sent and
+        Priority still had the old one). The columns go in one PATCH of the subform; NAME is that subform's key and is
+        answered «200» without a change there, so a new name goes alone through PHONEBOOK (`Port.rename`). Priority answers
+        both with the record as kept: a column it answers with another value is «lost» — taken out of `send`, reported.
+        Returns (answer, left = refused {col: text}, lost = {col: Priority's value}, the name Priority has now or None).
+        Raises PriorityError when nothing was written."""
+        name = send.pop("NAME", None)
+        answer, left = {}, {}
+        if send:
+            got, left = await write(lambda f: self.port.update(self.custname, addr, f), send, row)
+            answer = {k: v for k, v in (got or {}).items() if k != "NAME"}       # the subform answers the old name
+        kept_name = None
+        if name is not None:
+            try:
+                renamed = await run_in_threadpool(self.port.rename, self.custname, addr, name) or {}
+            except PriorityError as err:
+                if not send:
+                    raise
+                left["NAME"] = str(err)[:200]
+                row["warnings"].append(f"השם לא עודכן ב-Priority — {str(err)[:120]}")
+            else:
+                send["NAME"] = name
+                if renamed.get("NAME") is not None:
+                    answer["NAME"] = renamed["NAME"]
+                kept_name = str(answer.get("NAME", name))
+        lost = {col: answer[col] for col in list(send)
+                if col in COLUMNS and col in answer and canon(col, answer[col]) != canon(col, send[col])}
+        for col in lost:
+            v = send.pop(col)
+            row["warnings"].append(f"«{COLUMNS[col][0]}» לא נשמר ב-Priority: נשלח «{ef.plain_text(v)}», "
+                                   f"Priority השאירה «{ef.plain_text(contact_value(col, answer)) or 'ריק'}»")
+        return answer, left, lost, kept_name
+
+    async def name_not_kept(self, e: Employee, name: str) -> bool:
+        """Before 2026-11-23 a new name was PATCHed into the subform's key: Priority answered «200», kept the old name, and
+        the portal recorded it as sent. True when the employee's last NAME entry in the history is such a push of `name`
+        (canon) — then Priority's other name is a contradiction for a person, not a change to take silently."""
+        from app.models.employee import EmployeeHistory
+        rows = (await self.db.execute(
+            select(EmployeeHistory.action, EmployeeHistory.changes)
+            .where(EmployeeHistory.employee_id == e.id, EmployeeHistory.action.in_(("push", "pull")),
+                   EmployeeHistory.changes.contains([{"field": "NAME"}]))
+            .order_by(EmployeeHistory.id.desc()).limit(1))).first()
+        if not rows or rows[0] != "push":
+            return False
+        new = next((x.get("new") for x in rows[1] or [] if x.get("field") == "NAME"), None)
+        return new is not None and canon("NAME", new) == name
 
     # -- a person without a contact, sent by a person --
 

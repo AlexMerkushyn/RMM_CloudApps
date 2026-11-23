@@ -478,13 +478,27 @@ class PriorityAPIClient:
         )
         logger.info("Contact created for client %s", custname)
 
-    def update_company_contact(self, custname: str, key: dict, fields: dict) -> None:
-        """Updates fields of an existing client contact (key: NAME and FIRM from company_contacts)."""
+    def update_company_contact(self, custname: str, key: dict, fields: dict) -> dict | None:
+        """Updates fields of an existing client contact (key: NAME and FIRM from company_contacts). Returns Priority's
+        answer — the record as Priority kept it (a key column such as NAME is answered 200 but not changed here)."""
         if self.is_mock:
             logger.info("[MOCK] PATCH client contact %s fields: %s", custname, sorted(fields))
-            return
-        self._request("PATCH", self._contact_key(custname, key), body=fields)
+            return None
+        answer = self._request("PATCH", self._contact_key(custname, key), body=fields)
         logger.info("Client contact %s updated", custname)
+        return answer
+
+    def rename_contact(self, key: dict, name: str) -> dict | None:
+        """A contact's new NAME. In CUSTPERSONNEL_SUBFORM NAME is part of the key (NAME, FIRM): a PATCH of it is answered
+        «200 OK» and the old name stays (test company 11599, 2026-11-23). PHONEBOOK is the same contacts keyed by its own
+        copies FIRMA / NAMEA ($metadata), where NAME is an ordinary column. Returns Priority's answer (the kept record)."""
+        if self.is_mock:
+            logger.info("[MOCK] PATCH PHONEBOOK NAME of a contact")
+            return None
+        q = self._quote_literal
+        answer = self._request("PATCH", f"PHONEBOOK(FIRMA={q(key['FIRM'])},NAMEA={q(key['NAME'])})", body={"NAME": name})
+        logger.info("Contact renamed in PHONEBOOK")
+        return answer
 
     def invalidate_contacts_cache(self) -> None:
         """Reset the PHONEBOOK cache so new contacts take part in sender lookup immediately."""
