@@ -102,7 +102,7 @@ const CdataPage: React.FC = () => {
             {!perms.view && <Alert severity="info">אין לך הרשאת צפייה ברישיונות — רק להגדרות (למעלה).</Alert>}
             {perms.view && <>
                 <Tabs value={current} onChange={(_e, v) => go(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
-                    {tabs.map(t => <Tab key={t.key} value={t.key} label={<Tooltip title={t.help} arrow enterDelay={400}><span>{t.label}
+                    {tabs.map(t => <Tab key={t.key} value={t.key} label={<Tooltip title={t.help} arrow><span>{t.label}
                         {t.key === 'changes' && outside > 0 && <Chip size="small" color="error" label={outside} sx={{ height: 18, ml: 0.5 }} data-testid="cd-tab-changes-count" />}</span></Tooltip>}
                         component={Link} to={t.key ? `/cdata/${t.key}` : '/cdata'} data-testid={`cd-tab-${t.key || 'overview'}`} />)}
                 </Tabs>

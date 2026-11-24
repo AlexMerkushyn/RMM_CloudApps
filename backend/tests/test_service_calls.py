@@ -1176,6 +1176,86 @@ def test_routes_one_at_a_time_back_edit_and_quote_pdf(env, monkeypatch, tmp_path
     c.portal.call(unblock)
 
 
+def test_lab_delivery_and_every_stage(env, monkeypatch):
+    """Owner 2026-11-24: «החזרה ללקוח» from the lab → «יציאות לשטח» (a visit «החזרת מכשיר»), the technician closes the ticket when it is
+    delivered (his summary) and the device «הוחזר ללקוח» — also when the ticket is closed from its card; every stage to every stage:
+    who writes on the board the ticket is on moves it, a planned visit back to the waiting ones, a lab job to any step, a quote back."""
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    monkeypatch.setattr(router, "_queue_files", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("321", "322", "323"):
+        fake.put(f"SVT26000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="fieldrw": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+    texts = lambda d: [e["text"] for e in get(d)["events"]]
+
+    # the device in the lab of someone else's ticket; the lab writer moves it to any step, also back
+    c.post("/api/service-calls/tickets/SVT26000321/take", headers=h["other"], json={"version": get("SVT26000321")["version"]})
+    card = c.post("/api/service-calls/tickets/SVT26000321/lab", headers=h["other"], json={"version": get("SVT26000321")["version"], "kind": "מחשב נייד",
+                  "model": "Dell 5420", "serial": "SVT-321", "received_items": "מטען"}).json()
+    jid = card["lab"]["id"]
+    for step in ("repair", "diagnosis", "ready", "received", "ready"):
+        assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": step}).json()["step"] == step
+    # who writes on the lab board sends it on (the ticket is not theirs); others — no
+    assert get("SVT26000321")["can_route"] is True and get("SVT26000321", "fieldro")["can_route"] is False
+    assert c.post("/api/service-calls/tickets/SVT26000321/quote", headers=h["worker"], json={"version": get("SVT26000321")["version"], "description": "x"}).status_code == 403
+    # «החזרה ללקוח…»: a visit that takes the device back, the job «יצא מהמעבדה»
+    card = c.post("/api/service-calls/tickets/SVT26000321/onsite", headers=h["fieldrw"], json={"version": get("SVT26000321")["version"],
+                  "address": "הרצל 1, חולון", "what": "להחזיר ללקוח את המכשיר מהמעבדה"}).json()
+    v = card["visit"]
+    assert card["state"] == "onsite" and card["owner"] == f"{PREFIX}_other" and v["delivery"] is True and v["status"] == "pool"
+    assert "SVT-321" in v["bring"] and "מטען" in v["bring"] and card["lab"]["step"] == "out" and card["lab"]["return_how"] == "בביקור"
+    pool = c.get("/api/service-calls/field", headers=h["fieldrw"]).json()["pool"]
+    assert [x["delivery"] for x in pool if x["ticket"]["docno"] == "SVT26000321"] == [True]
+    assert [x["ticket"]["version"] for x in pool if x["ticket"]["docno"] == "SVT26000321"] == [card["version"]]
+    # planned, then back to the waiting ones («יציאות לשטח» in writing), planned again
+    day = c.get("/api/service-calls/field", headers=h["fieldrw"]).json()["day"]
+    plan = lambda: c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": day, "user_id": env.users["worker"], "visit_ids": [v["id"]]})
+    assert plan().json() == {"planned": 1}
+    assert c.post(f"/api/service-calls/visits/{v['id']}/unplan", headers=h["fieldro"]).status_code == 403
+    u = c.post(f"/api/service-calls/visits/{v['id']}/unplan", headers=h["fieldrw"]).json()
+    assert (u["status"], u["technician"], u["trip_date"]) == ("pool", None, None) and "התכנון בוטל — הביקור חזר לממתינות" in texts("SVT26000321")
+    assert c.post(f"/api/service-calls/visits/{v['id']}/unplan", headers=h["fieldrw"]).status_code == 409
+    assert plan().json() == {"planned": 1}
+    mine = c.get("/api/service-calls/field/my", headers=h["worker"]).json()["visits"]
+    assert [x["delivery"] for x in mine if x["id"] == v["id"]] == [True]
+    # delivered: the technician closes the ticket with his summary; the device «הוחזר ללקוח»
+    r = c.post(f"/api/service-calls/visits/{v['id']}/outcome", headers=h["worker"], json={"outcome": "solved", "note": "המכשיר נמסר ללקוח. הוסבר על הגיבוי"}).json()
+    assert r["outcome_note"] == "המכשיר נמסר ללקוח. הוסבר על הגיבוי"
+    card = get("SVT26000321")
+    assert card["state"] == "closed" and card["close_code"] == "solved" and card["lab"]["step"] == "returned" and card["lab"]["returned_at"]
+    assert "המכשיר נמסר ללקוח" in texts("SVT26000321")
+
+    # closed from the card at the customer: the planned visit counts as done, the device as delivered
+    c.post("/api/service-calls/tickets/SVT26000322/take", headers=h["worker"], json={"version": get("SVT26000322")["version"]})
+    c.post("/api/service-calls/tickets/SVT26000322/lab", headers=h["worker"], json={"version": get("SVT26000322")["version"], "serial": "SVT-322"})
+    card = c.post("/api/service-calls/tickets/SVT26000322/onsite", headers=h["worker"], json={"version": get("SVT26000322")["version"], "address": "a", "what": "b"}).json()
+    c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": day, "user_id": env.users["worker"], "visit_ids": [card["visit"]["id"]]})
+    card = c.post("/api/service-calls/tickets/SVT26000322/state", headers=h["worker"], json={"version": get("SVT26000322")["version"], "state": "closed", "close_code": "solved"}).json()
+    assert card["state"] == "closed" and card["visit"]["status"] == "done" and card["visit"]["outcome"] == "solved" and card["lab"]["step"] == "returned"
+
+    # every stage to every stage from the boards: quote → lab → quote → onsite → the queue, by who writes on those boards
+    c.post("/api/service-calls/tickets/SVT26000323/take", headers=h["worker"], json={"version": get("SVT26000323")["version"]})
+    card = c.post("/api/service-calls/tickets/SVT26000323/quote", headers=h["worker"], json={"version": get("SVT26000323")["version"], "description": "מסך"}).json()
+    qid = card["quote"]["id"]
+    # a quote back to «להכנה»
+    c.post(f"/api/service-calls/quotes/{qid}", headers=h["fieldrw"], json={"step": "sent", "prio_number": "PQ26000999"})
+    q = c.post(f"/api/service-calls/quotes/{qid}", headers=h["fieldrw"], json={"step": "prepare"}).json()
+    assert q["step"] == "prepare" and q["prio_number"] == "PQ26000999"
+    assert c.post("/api/service-calls/tickets/SVT26000323/lab", headers=h["fieldro"], json={"version": get("SVT26000323")["version"]}).status_code == 403
+    card = c.post("/api/service-calls/tickets/SVT26000323/lab", headers=h["fieldrw"], json={"version": get("SVT26000323")["version"], "kind": "מסך"}).json()
+    assert card["state"] == "lab" and card["owner"] == f"{PREFIX}_worker"
+    card = c.post("/api/service-calls/tickets/SVT26000323/quote", headers=h["fieldrw"], json={"version": card["version"], "description": "מסך חדש"}).json()
+    assert card["state"] == "quote" and card["lab"]["step"] == "received"          # the device waits in the lab for the answer
+    card = c.post("/api/service-calls/tickets/SVT26000323/onsite", headers=h["fieldrw"], json={"version": card["version"], "address": "a", "what": "b"}).json()
+    assert card["state"] == "onsite" and card["visit"]["delivery"] is False and card["quote"]["step"] == "cancelled"
+    r = c.post("/api/service-calls/routes/back", headers=h["fieldrw"], json={"kind": "onsite", "ids": [card["visit"]["id"]]}).json()
+    assert r["done"] == ["SVT26000323"] and get("SVT26000323")["state"] == "assigned"
+
+
 def test_duty_assign_and_dashboard(env, monkeypatch):
     from app.models.service_calls import SvcDuty
     from app.routers import service_calls as router

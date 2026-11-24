@@ -20,6 +20,14 @@ Owner 2026-11-23:
 * what was typed is editable (`edit_visit` / `edit_quote` / `edit_lab`) while the record is open;
 * an approved quote sends the ticket to the lab by itself (a lab job «לפי הצעת מחיר», `quote_id`), and its PDF is read from
   Priority (`prio_files.fetch_quote_pdfs`) when none was attached; the boards show the way a ticket went (`path_of`).
+
+Owner 2026-11-24:
+* «החזרה ללקוח» from the lab goes to «יציאות לשטח»: the visit takes the device back (`svc_visits.lab_job_id`, the job «יצא מהמעבדה»),
+  waits for planning, and the technician closes the ticket when it is delivered («נמסר ללקוח», a summary he edits) — the job then
+  «הוחזר ללקוח» (`deliver_device`); closing the ticket from its card does the same;
+* from every stage to every stage: the boards move a ticket to the other routes or back to the queue, and who writes on the board
+  the ticket is on may do it (`can_route`); a planned visit goes back to the waiting ones (`unplan`); a lab job moves to any step,
+  a quote back to «להכנה».
 """
 from __future__ import annotations
 
@@ -37,6 +45,8 @@ from app.services.service_calls import settings as cfg
 from app.services.service_calls.actions import ActionError, _bump, _enqueue, display_name, login_of
 
 EVENT_TEXT = {
+    "visit_unplanned": "התכנון בוטל — הביקור חזר לממתינות",
+    "lab_delivered": "המכשיר נמסר ללקוח",
     "onsite": "נדרשת הגעה ללקוח",
     "visit_planned": "תוכננה יציאה",
     "visit_arrived": "הטכנאי הגיע ללקוח",
@@ -56,6 +66,8 @@ EVENT_TEXT = {
     "lab_edited": "פרטי המעבדה עודכנו",
 }
 ROUTE_STEP = {"onsite": "יציאות לשטח", "quote": "הצעות מחיר", "lab": "מעבדה"}
+BOARD_PERM = {"onsite": "service_calls.field", "quote": "service_calls.quotes", "lab": "service_calls.lab"}
+DELIVERY = "בביקור"                    # svc_lab_jobs.return_how of a device a technician takes back
 
 
 def _now() -> datetime:
@@ -85,11 +97,14 @@ def _minutes(v) -> Optional[int]:
 
 
 async def can_route(db: AsyncSession, t: SvcTicket, user: User) -> bool:
-    """Who sends a ticket on a route: its owner, anybody while nobody has it (owner 2026-11-23), the manager."""
+    """Who sends a ticket on a route: its owner, anybody while nobody has it (owner 2026-11-23), the manager — and who writes on the
+    board the ticket is on now (owner 2026-11-24: from every stage to every stage)."""
     from app.dependencies import user_can
     if not user_can(user, "service_calls.work", "write"):
         return False
     if t.owner_id in (None, user.id):
+        return True
+    if t.state in BOARD_PERM and user_can(user, BOARD_PERM[t.state], "write"):
         return True
     from app.services.service_calls import manager
     return await manager.is_manager(db, user)
@@ -176,11 +191,68 @@ async def to_onsite(db: AsyncSession, t: SvcTicket, user: User, version: int, ru
     if not _s(f.get("what"), 2000):
         raise need("מה לעשות במקום")
     minutes = _minutes(f.get("duration_min"))
+    # from the lab — the device goes back to the customer with this visit (owner 2026-11-24: «החזרה ללקוח» → «יציאות לשטח»)
+    job = await open_lab_job(db, t.id) if t.state == "lab" else None
+    bring = _s(f.get("bring"), 2000)
+    if job is not None and not bring:
+        bring = await device_text(db, job)
     await _enter(db, t, user, version, "onsite", rules)
-    v = SvcVisit(ticket_id=t.id, status="pool", address=address, what=_s(f.get("what"), 2000), bring=_s(f.get("bring"), 2000),
-                 duration_min=minutes, window=_s(f.get("window"), 200), due_date=f.get("due_date"), created_by=user.id)
+    v = SvcVisit(ticket_id=t.id, status="pool", address=address, what=_s(f.get("what"), 2000), bring=bring,
+                 duration_min=minutes, window=_s(f.get("window"), 200), due_date=f.get("due_date"), created_by=user.id,
+                 lab_job_id=job.id if job is not None else None)
+    if job is not None:
+        job.return_how = DELIVERY
     db.add(v)
-    _event(db, t, user, "onsite", {"address": address})
+    _event(db, t, user, "onsite", {"address": address, **({"device": "המכשיר חוזר ללקוח"} if job is not None else {})})
+    await db.commit()
+    return v
+
+
+async def device_text(db: AsyncSession, job: SvcLabJob) -> Optional[str]:
+    """What the technician takes back: the device and what came with it."""
+    a = await db.get(SvcAsset, job.asset_id) if job.asset_id else None
+    dev = " ".join(x for x in ((a.kind, a.model, a.serial) if a else ()) if x)
+    parts = [f"המכשיר: {dev}" if dev else "המכשיר מהמעבדה", f"עם: {job.received_items}" if job.received_items else ""]
+    return _s(" · ".join(p for p in parts if p), 2000)
+
+
+async def deliver_device(db: AsyncSession, t: SvcTicket, v: SvcVisit, user: Optional[User]) -> None:
+    """The device of a «החזרה ללקוח» visit reached the customer: its lab job «הוחזר ללקוח» (owner 2026-11-24)."""
+    if not v.lab_job_id:
+        return
+    j = await db.get(SvcLabJob, v.lab_job_id)
+    if j is None or j.step == "returned":
+        return
+    j.step, j.step_since, j.returned_at, j.return_how = "returned", _now(), _now(), DELIVERY
+    j.returned_to = j.returned_to or _s(t.contact_name, 120) or _s(t.cust_des, 120)
+    _event(db, t, user, "lab_delivered", {})
+
+
+async def finish_visits(db: AsyncSession, t: SvcTicket, user: User) -> None:
+    """The ticket is closed from its card while on «הגעה ללקוח»: a planned visit counts as done («נפתר במקום»), and a device on
+    its way back counts as delivered (owner 2026-11-24). A visit still waiting — `end_routes` cancels it, its device is delivered."""
+    for v in (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == t.id, SvcVisit.status.in_(cfg.VISIT_OPEN)))).scalars().all():
+        if v.status == "planned":
+            v.status, v.outcome = "done", "solved"
+            v.outcome_note = v.outcome_note or "נסגרה מכרטיס הקריאה"
+        await deliver_device(db, t, v, user)
+
+
+async def unplan(db: AsyncSession, vid: int, user: User) -> SvcVisit:
+    """A planned visit back to the waiting ones (owner 2026-11-24: every stage back to any stage). The ticket stays with its owner."""
+    v = await db.get(SvcVisit, vid)
+    if not v:
+        raise ActionError(404, "הביקור לא נמצא")
+    if v.status != "planned":
+        raise ActionError(409, "הביקור לא מתוכנן")
+    t = await db.get(SvcTicket, v.ticket_id)
+    from app.services.service_calls import timer
+    if v.technician_id and v.arrived_at and not v.left_at:
+        tech = await db.get(User, v.technician_id)
+        if tech:
+            await timer.stop(db, tech, commit=False, only_ticket=t.id, kind="onsite")
+    v.status, v.trip_date, v.technician_id, v.order_no, v.arrived_at, v.left_at = "pool", None, None, None, None, None
+    _event(db, t, user, "visit_unplanned", {})
     await db.commit()
     return v
 
@@ -266,6 +338,7 @@ async def outcome(db: AsyncSession, vid: int, user: User, what: str, note: str, 
         db.add(SvcVisit(ticket_id=t.id, status="pool", address=v.address, what=v.what, bring=v.bring, duration_min=v.duration_min,
                         window=v.window, due_date=v.due_date, created_by=user.id))
     elif what == "solved":
+        await deliver_device(db, t, v, user)
         await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state="closed", state_since=_now(), close_code="solved",
                                                                                closed_at=_now(), last_tech_at=_now(), version=SvcTicket.version + 1))
         await db.refresh(t)
@@ -364,7 +437,8 @@ async def to_quote(db: AsyncSession, t: SvcTicket, user: User, version: int, rul
     return q
 
 
-QUOTE_NEXT = {"prepare": {"sent"}, "sent": {"approved", "declined", "expired"}, "expired": {"sent"}}
+# owner 2026-11-24: also back — a sent / expired quote to «להכנה» again
+QUOTE_NEXT = {"prepare": {"sent"}, "sent": {"approved", "declined", "expired", "prepare"}, "expired": {"sent", "prepare"}}
 QUOTE_FIELDS = {"description": "מה מציעים", "amount": "סכום", "due_date": "לשלוח עד", "prio_number": "מספר ההצעה ב-Priority",
                 "valid_until": "בתוקף עד"}
 

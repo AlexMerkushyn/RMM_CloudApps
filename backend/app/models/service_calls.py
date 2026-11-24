@@ -221,6 +221,8 @@ class SvcVisit(Base):
     left_at = Column(DateTime(timezone=True), nullable=True)
     outcome = Column(String(16), nullable=True)               # settings.VISIT_OUTCOMES
     outcome_note = Column(Text, nullable=True)
+    # «החזרה ללקוח» from the lab (owner 2026-11-24): the visit takes the device of this lab job back to the customer
+    lab_job_id = Column(BigInteger, ForeignKey("svc_lab_jobs.id", ondelete="SET NULL"), nullable=True)
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

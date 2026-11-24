@@ -330,6 +330,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('«יציאות לשטח»: the ticket opens beside the board', page.url().includes('/service-calls/boards') && page.url().includes('t=SVE2E00002'));
             await page.keyboard.press('Escape');
             await page.getByTestId('svc-peek').waitFor({ state: 'detached', timeout: 10000 });
+            // owner 2026-11-24: from every stage to every stage — «העברה ל…» offers the other routes and the queue (looked at, not chosen)
+            await item.getByTestId('svc-move-onsite').click();
+            await page.getByTestId('svc-move-to-queue').waitFor();
+            check('«יציאות לשטח»: «העברה ל…» — הצעת מחיר / מעבדה / תור', await page.getByTestId('svc-move-to-quote').count() === 1 && await page.getByTestId('svc-move-to-lab').count() === 1 && await page.getByTestId('svc-move-to-onsite').count() === 0);
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-move-to-queue').waitFor({ state: 'detached', timeout: 10000 });
             await item.getByRole('checkbox').check();
             await page.getByTestId('svc-plan').click();
             await page.getByText(/תוכננו 1 ביקורים/).waitFor();
@@ -345,7 +351,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await my.getByRole('button', { name: 'הגעתי' }).first().click();
             await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
             await my.getByRole('button', { name: 'סיכום הביקור…' }).first().click();
-            await my.getByRole('button', { name: 'שמירה' }).click();
+            // owner 2026-11-24: «נפתר במקום» closes the ticket — the button says so
+            await my.getByRole('button', { name: 'סגירת הקריאה' }).click();
             await my.getByText('נפתר במקום').waitFor();
             check('visit outcome «נפתר במקום»; the timer stopped',
                 await page.getByTestId('svc-my-timer').waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false));

@@ -1785,7 +1785,7 @@ export const api = {
     svcRoutesBack: (kind: 'onsite' | 'quote' | 'lab', ids: number[]) => client.post<{ done: string[]; skipped: { docno: string; why: string }[] }>('/service-calls/routes/back', { kind, ids }).then(r => r.data),
     svcPlan: (data: { day: string; user_id: string; visit_ids: number[] }) => client.post<{ planned: number }>('/service-calls/field/plan', data).then(r => r.data),
     svcMyField: (day?: string) => client.get<{ day: string; visits: SvcVisit[]; outcomes: Record<string, string> }>('/service-calls/field/my', { params: { day } }).then(r => r.data),
-    svcVisit: (id: number, act: 'arrive' | 'leave') => client.post<SvcVisit>(`/service-calls/visits/${id}/${act}`).then(r => r.data),
+    svcVisit: (id: number, act: 'arrive' | 'leave' | 'unplan') => client.post<SvcVisit>(`/service-calls/visits/${id}/${act}`).then(r => r.data),
     svcVisitOutcome: (id: number, outcome: string, note?: string) => client.post<SvcVisit>(`/service-calls/visits/${id}/outcome`, { outcome, note }).then(r => r.data),
     svcLabBoard: () => client.get<{ steps: Record<string, string>; can_write: boolean; jobs: SvcLab[] }>('/service-calls/lab').then(r => r.data),
     svcLabStep: (id: number, data: { step: string; part?: string; part_eta?: string; return_how?: string; returned_to?: string }) => client.post<SvcLab>(`/service-calls/lab/${id}/step`, data).then(r => r.data),

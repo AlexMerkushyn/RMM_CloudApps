@@ -62,6 +62,10 @@ const themeOptions: ThemeOptions = {
         `0 40px 92px ${colors.shadow.high}`,
     ],
     components: {
+        // owner 2026-11-24: hover hints appear only when the pointer rests (MUI's default is 100 ms, then 0 for the next one)
+        MuiTooltip: {
+            defaultProps: { enterDelay: 1000, enterNextDelay: 1000 },
+        },
         MuiAppBar: {
             styleOverrides: {
                 root: {

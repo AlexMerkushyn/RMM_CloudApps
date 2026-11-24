@@ -91,8 +91,10 @@ export interface SvcTicketCard extends SvcTicketRow {
 export interface SvcTimeRow { id: number; user: string; mine: boolean; started_at: string; ended_at: string | null; minutes: number; kind: string; kind_label: string; description: string | null; source: string; edit_reason: string | null; running: boolean }
 export interface SvcTicketBrief { docno: string; company: string | null; details: string | null; contact_name: string | null; contact_phone: string | null; vip: boolean; state: string; started_at: string | null;
     /** owner 2026-11-23: the way the ticket went through the routes, in order («quote» / «lab» / «onsite») */
-    path?: string[]; state_label?: string; active?: boolean; owner_id?: string | null }
-export interface SvcVisit { id: number; status: string; can_edit?: boolean; address: string | null; what: string | null; bring: string | null; duration_min: number | null; window: string | null; due_date: string | null; trip_date: string | null; technician: string | null; technician_id: string | null; order_no: number | null; arrived_at: string | null; left_at: string | null; outcome: string | null; outcome_label: string | null; outcome_note: string | null; ticket?: SvcTicketBrief }
+    path?: string[]; state_label?: string; active?: boolean; owner_id?: string | null; version?: number }
+export interface SvcVisit { id: number; status: string; can_edit?: boolean; address: string | null; what: string | null; bring: string | null; duration_min: number | null; window: string | null; due_date: string | null; trip_date: string | null; technician: string | null; technician_id: string | null; order_no: number | null; arrived_at: string | null; left_at: string | null; outcome: string | null; outcome_label: string | null; outcome_note: string | null;
+    /** owner 2026-11-24: «החזרה ללקוח» — the visit takes the device of a lab job back */
+    delivery?: boolean; ticket?: SvcTicketBrief }
 export interface SvcOptions { ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string } }
 export interface SvcNotify {
     enabled: boolean; can_send: boolean;

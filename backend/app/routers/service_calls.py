@@ -689,7 +689,8 @@ def _visit_row(v: SvcVisit, names: dict, can_edit: bool = False) -> dict:
     return {"id": v.id, "status": v.status, "can_edit": can_edit and v.status in cfg.VISIT_OPEN, "address": v.address, "what": v.what, "bring": v.bring, "duration_min": v.duration_min,
             "window": v.window, "due_date": _d(v.due_date), "trip_date": _d(v.trip_date), "technician": names.get(v.technician_id),
             "technician_id": str(v.technician_id) if v.technician_id else None, "order_no": v.order_no, "arrived_at": _iso(v.arrived_at),
-            "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note}
+            "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note,
+            "delivery": bool(v.lab_job_id)}
 
 
 async def _names(db: AsyncSession) -> dict:
@@ -872,7 +873,7 @@ async def to_lab(docno: str, body: LabIn, db: AsyncSession = Depends(get_db), me
 def _ticket_brief(t: SvcTicket, company: Optional[str]) -> dict:
     return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "contact_name": t.contact_name,
             "contact_phone": t.contact_phone, "vip": t.vip, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
-            "active": bool(t.prio_active), "started_at": _iso(t.started_at)}
+            "active": bool(t.prio_active), "started_at": _iso(t.started_at), "version": t.version}
 
 
 async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
@@ -1021,6 +1022,17 @@ async def _visit_act(db: AsyncSession, fn, *args):
     if (await sync.get_or_create(db)).writes_enabled:
         _queue_push()
     return _visit_row(v, await _names(db))
+
+
+@router.post("/visits/{vid}/unplan")
+async def visit_unplan(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """A planned visit back to the waiting ones (owner 2026-11-24) — «יציאות לשטח» in writing."""
+    await _need_field(db, me, "write")
+    try:
+        v = await routes.unplan(db, vid, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _visit_row(v, await _names(db), True)
 
 
 @router.post("/visits/{vid}/arrive")

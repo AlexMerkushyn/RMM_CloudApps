@@ -8,6 +8,8 @@
  * - several are chosen and go back to the queue («החזרה לתור»), on every board; what was typed is editable;
  * - a ticket is on one board at a time (the server shows a record only while its ticket is in that state);
  * - the way a ticket went («הצעת מחיר ← מעבדה ← יציאה») is one small line; the lab shows the quote it prepares by, with its PDF.
+ * Owner 2026-11-24: every record «העברה ל…» any other stage (`MoveMenu`); a planned visit «ביטול תכנון»; «החזרה ללקוח…» from the lab
+ * is a visit «החזרת מכשיר», and in «היציאה שלי» the technician closes the ticket with a summary he edits («נמסר ללקוח»).
  */
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -21,7 +23,7 @@ import type { SvcLab, SvcQuote, SvcTicketBrief, SvcVisit } from '../types/servic
 import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
-import { LabQuoteBox, LabSteps, PathLine, QuotePdf, QuoteSteps, RouteEditDialog, type RouteKind } from '../components/ServiceCalls/SvcRoutes';
+import { LabQuoteBox, LabSteps, MoveMenu, PathLine, QuotePdf, QuoteSteps, RouteEditDialog, type RouteKind } from '../components/ServiceCalls/SvcRoutes';
 import { FileList } from '../components/ServiceCalls/SvcFiles';
 import { PeekDrawer } from '../components/ServiceCalls/SvcTicketPeek';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
@@ -61,6 +63,13 @@ const BackSelected: React.FC<{ kind: RouteKind; ids: number[]; onDone: () => voi
         </Tooltip>
     );
 };
+
+const DeliveryChip: React.FC<{ v: SvcVisit }> = ({ v }) => (v.delivery ? (
+    <Tooltip describeChild title="החזרת מכשיר — לוקחים ללקוח את המכשיר מהמעבדה; הטכנאי סוגר את הקריאה כשמסר">
+        <Chip size="small" color="warning" variant="outlined" label="החזרת מכשיר" data-testid="svc-delivery" />
+    </Tooltip>
+) : null);
+const DELIVERED = 'המכשיר נמסר ללקוח.';
 
 const EditButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
     <Tooltip describeChild title="עריכה — תיקון מה שנכתב (גם הכתובת); נרשם ב«ציר זמן» של הקריאה">
@@ -124,8 +133,10 @@ const FieldBoard: React.FC<{ tick: number }> = ({ tick }) => {
                             {v.duration_min ? `${v.duration_min} דק׳ · ` : ''}{v.window ? `${v.window} · ` : ''}{v.due_date ? `עד ${d(v.due_date)} · ` : ''}{v.bring ? `לקחת: ${v.bring} · ` : ''}{v.outcome_note || ''}
                         </Typography>
                     </Box>
+                    <DeliveryChip v={v} />
                     {pick.includes(v.id) && <Tooltip describeChild title="המקום של הביקור בסדר היציאה"><Chip size="small" color="primary" label={pick.indexOf(v.id) + 1} /></Tooltip>}
                     {v.can_edit && <EditButton onClick={() => setEdit(v)} />}
+                    {data.can_write && <MoveMenu from="onsite" id={v.id} ticket={v.ticket} onDone={load} />}
                 </Paper>
             ))}
             <Typography variant="subtitle1" fontWeight={700} sx={{ mt: 2 }} title="הביקורים שכבר תוכננו לתאריך שנבחר: מי יוצא, הסדר והכתובת">מתוכננות ל-{d(data.day)}</Typography>
@@ -136,7 +147,15 @@ const FieldBoard: React.FC<{ tick: number }> = ({ tick }) => {
                         <Typography variant="body2">{v.technician} · {v.order_no}. {v.address} {v.outcome_label ? `— ${v.outcome_label}` : ''}</Typography>
                         <TicketLine v={v} />
                     </Box>
+                    <DeliveryChip v={v} />
                     {v.can_edit && <EditButton onClick={() => setEdit(v)} />}
+                    {data.can_write && v.status === 'planned' && <Tooltip describeChild title="ביטול תכנון — הביקור חוזר ל«ממתינות להגעה» ואפשר לתכנן אותו מחדש">
+                        <Button size="small" color="inherit" data-testid="svc-unplan" onClick={async () => {
+                            try { await api.svcVisit(v.id, 'unplan'); enqueueSnackbar('הביקור חזר לממתינות', { variant: 'success' }); load(); }
+                            catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
+                        }}>ביטול תכנון</Button>
+                    </Tooltip>}
+                    {data.can_write && v.status === 'planned' && <MoveMenu from="onsite" id={v.id} ticket={v.ticket} onDone={load} />}
                 </Box>
             ))}
             <RouteEditDialog kind="onsite" rec={edit} onClose={() => setEdit(null)} onSaved={load} />
@@ -160,6 +179,7 @@ const MyDay: React.FC<{ tick: number }> = ({ tick }) => {
                 <Paper key={v.id} variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 3 }}>
                     <Box sx={{ display: 'flex', alignItems: 'center' }}>
                         <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>{v.order_no}. {v.ticket?.company}</Typography>
+                        <DeliveryChip v={v} />
                         {v.can_edit && <EditButton onClick={() => setEdit(v)} />}
                     </Box>
                     <TicketLine v={v} />
@@ -172,20 +192,24 @@ const MyDay: React.FC<{ tick: number }> = ({ tick }) => {
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1 }}>
                             {!v.arrived_at && <Tooltip describeChild title="הגעתי — מתחיל טיימר «באתר» על הקריאה"><Button size="small" variant="contained" onClick={() => act(() => api.svcVisit(v.id, 'arrive'))}>הגעתי</Button></Tooltip>}
                             {v.arrived_at && !v.left_at && <Tooltip describeChild title="יצאתי — עוצר את הטיימר «באתר»"><Button size="small" variant="outlined" onClick={() => act(() => api.svcVisit(v.id, 'leave'))}>יצאתי</Button></Tooltip>}
-                            <Tooltip describeChild title="סיכום הביקור… — «נפתר במקום» (הקריאה נסגרת), הגעה נוספת, מעבדה, הצעת מחיר או «לא בוצע»"><Button size="small" onClick={() => setForm({ id: v.id, outcome: 'solved', note: '' })}>סיכום הביקור…</Button></Tooltip>
+                            {v.delivery && <Tooltip describeChild title="נמסר ללקוח — סגירת הקריאה: הסיכום כבר כתוב, אפשר לשנות ולהוסיף; המכשיר נרשם «הוחזר ללקוח»">
+                                <Button size="small" variant="contained" color="success" data-testid="svc-delivered" onClick={() => setForm({ id: v.id, outcome: 'solved', note: DELIVERED })}>נמסר — סגירת הקריאה…</Button>
+                            </Tooltip>}
+                            <Tooltip describeChild title="סיכום הביקור… — «נפתר במקום» (הקריאה נסגרת), הגעה נוספת, מעבדה, הצעת מחיר או «לא בוצע»"><Button size="small" onClick={() => setForm({ id: v.id, outcome: v.delivery ? 'not_done' : 'solved', note: '' })}>סיכום הביקור…</Button></Tooltip>
                         </Box>
                     )}
                     {form?.id === v.id && (
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1, alignItems: 'center' }}>
                             <TextField select size="small" label="סיכום" value={form.outcome} onChange={e => setForm({ ...form, outcome: e.target.value })} sx={{ minWidth: 170 }}>
-                                {Object.entries(data.outcomes).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                                {Object.entries(data.outcomes).map(([k, l]) => <MenuItem key={k} value={k}>{v.delivery && k === 'solved' ? 'נמסר ללקוח — הקריאה נסגרת' : l}</MenuItem>)}
                             </TextField>
-                            <TextField size="small" label="הערה" required={form.outcome === 'not_done' || form.outcome === 'again'} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} sx={{ flex: 1, minWidth: 160 }}
-                                helperText={form.outcome === 'not_done' || form.outcome === 'again' ? 'שדה חובה — למה' : undefined} />
+                            <TextField size="small" label={form.outcome === 'solved' ? 'סיכום (אפשר לשנות ולהוסיף)' : 'הערה'} multiline={form.outcome === 'solved'} required={form.outcome === 'not_done' || form.outcome === 'again'} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} sx={{ flex: 1, minWidth: 220 }}
+                                inputProps={{ 'data-testid': 'svc-outcome-note' }} helperText={form.outcome === 'not_done' || form.outcome === 'again' ? 'שדה חובה — למה' : undefined} />
                             <Tooltip describeChild title="שמירת סיכום הביקור — לפי הסיכום הקריאה נסגרת, חוזרת ל«יציאות לשטח» או עוברת למעבדה / להצעת מחיר"><Button size="small" variant="contained" onClick={() => {
                                 if ((form.outcome === 'not_done' || form.outcome === 'again') && !form.note.trim()) { enqueueSnackbar('חסר שדה חובה: «הערה» — למה', { variant: 'warning' }); return; }
                                 act(async () => { await api.svcVisitOutcome(form.id, form.outcome, form.note); setForm(null); });
-                            }}>שמירה</Button></Tooltip>
+                            }}>{form.outcome === 'solved' ? 'סגירת הקריאה' : 'שמירה'}</Button></Tooltip>
+                            <Button size="small" onClick={() => setForm(null)}>ביטול</Button>
                         </Box>
                     )}
                 </Paper>
@@ -233,8 +257,9 @@ const LabBoard: React.FC<{ tick: number }> = ({ tick }) => {
                                     <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
                                         <ReceiptButton jobId={j.id} />
                                         {data.can_write && <EditButton onClick={() => setEdit(j)} />}
+                                        {data.can_write && <MoveMenu from="lab" id={j.id} ticket={j.ticket} onDone={load} />}
                                     </Box>
-                                    {data.can_write && <LabSteps j={j} steps={data.steps} onDone={load} />}
+                                    {data.can_write && <LabSteps j={j} steps={data.steps} ticket={j.ticket} onDone={load} />}
                                 </Paper>
                             ))}
                         </Paper>
@@ -284,7 +309,7 @@ const QuotesBoard: React.FC<{ tick: number }> = ({ tick }) => {
                                         </Typography>
                                         <FileList files={q.files || []} onChanged={load} />
                                         {q.step !== 'prepare' && <QuotePdf q={q} canWork={data.can_write} onDone={load} />}
-                                        {data.can_write && <EditButton onClick={() => setEdit(q)} />}
+                                        {data.can_write && <Box sx={{ display: 'flex', gap: 0.5 }}><EditButton onClick={() => setEdit(q)} /><MoveMenu from="quote" id={q.id} ticket={q.ticket} onDone={load} /></Box>}
                                         {data.can_write && <QuoteSteps q={q} steps={data.steps} onDone={load} />}
                                     </Paper>
                                 );
