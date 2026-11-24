@@ -104,6 +104,8 @@ async def assign(db: AsyncSession, t: SvcTicket, actor: User, version: int, to: 
 
 
 ASSIGNED_POPUP_HOURS = 12
+# owner 2026-11-24: choosing who goes out on «יציאות לשטח» is an assignment too (routes.plan_trip)
+ASSIGN_EVENTS = ("assigned", "trip_assigned")
 
 
 async def assigned_to(db: AsyncSession, user: User, now: Optional[datetime] = None, hours: int = ASSIGNED_POPUP_HOURS) -> list[dict]:
@@ -112,7 +114,7 @@ async def assigned_to(db: AsyncSession, user: User, now: Optional[datetime] = No
     now = now or datetime.now(timezone.utc)
     rows = (await db.execute(
         select(SvcEvent, SvcTicket).join(SvcTicket, SvcTicket.id == SvcEvent.ticket_id)
-        .where(SvcEvent.kind == "assigned", SvcEvent.at >= now - timedelta(hours=hours),
+        .where(SvcEvent.kind.in_(ASSIGN_EVENTS), SvcEvent.at >= now - timedelta(hours=hours),
                or_(SvcEvent.user_id.is_(None), SvcEvent.user_id != user.id),
                or_(SvcEvent.data["to_id"].astext == str(user.id), SvcEvent.data["after"].astext == user.username),
                SvcTicket.owner_id == user.id)

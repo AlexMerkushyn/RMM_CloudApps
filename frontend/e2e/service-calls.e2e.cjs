@@ -113,16 +113,33 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.locator('.MuiDataGrid-row').first().click();
         await page.getByTestId('svc-peek').getByRole('tab', { name: /^התכתבות/ }).waitFor();
         const peek = await page.getByTestId('svc-peek').innerText();
-        check('the summary: number, Priority status, customer', peek.includes(docno) && peek.includes('Priority:') && peek.includes('לקוח'), peek.slice(0, 120).replace(/\n/g, ' '));
+        // owner 2026-11-24 («Service Calls v3»): the header is number · VIP · state + three icons; the Priority status moved to «פרטי הקריאה»
+        check('the side panel: number, «פרטי הקריאה», the icon buttons', peek.includes(docno) && peek.includes('פרטי הקריאה') && !peek.includes('Priority:')
+            && await page.getByTestId('svc-peek').getByLabel('דף מלא').count() === 1, peek.slice(0, 120).replace(/\n/g, ' '));
         check('the summary is in the address (?t=)', page.url().includes(`t=${docno}`));
         // owner 2026-11-22: the side panel works like the design's card (tabs, actions, folded details) and «דף מלא» opens the page
-        check('the side panel: the four tabs', await page.getByTestId('svc-peek').getByRole('tab').count() === 4);
+        check('the side panel: the five tabs (with «קשור»)', await page.getByTestId('svc-peek').getByRole('tab').count() === 5 && await page.getByTestId('svc-peek').getByRole('tab', { name: /^קשור/ }).count() === 1);
+        // owner 2026-11-24: one writing box at the bottom of the panel, under the scrolling body
+        const composer = page.getByTestId('svc-peek').getByTestId('svc-composer');
+        if (await composer.count()) {
+            const pb = await page.getByTestId('svc-peek').boundingBox(), cb = await composer.boundingBox();
+            check('the side panel: the writing box sits at the bottom («תשובה ללקוח» / «הערה פנימית»)', !!pb && !!cb && cb.y + cb.height > pb.y + pb.height - 6
+                && (await composer.innerText()).includes('הערה פנימית'), cb && pb ? `${Math.round(cb.y + cb.height)} / ${Math.round(pb.y + pb.height)}` : 'no box');
+        }
         await page.getByTestId('svc-peek').getByRole('tab', { name: 'ציר זמן' }).click();
         await page.getByTestId('svc-peek').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
         // owner 2026-11-23: «רענון מ-Priority» in the panel — looked at, never pressed (it reads Priority, paid)
         check('the side panel: «רענון מ-Priority» is there (not pressed)', await page.getByTestId('svc-peek').getByTestId('svc-prio-refresh').count() === 1);
         await page.getByTestId('svc-peek-details').click();
-        check('the side panel: «פרטי הקריאה» unfolds', (await page.getByTestId('svc-peek').innerText()).includes('מספר לקוח'));
+        check('the side panel: «פרטי הקריאה» unfolds (with the Priority status)', (await page.getByTestId('svc-peek').innerText()).includes('מספר לקוח') && (await page.getByTestId('svc-peek').innerText()).includes('סטטוס ב-Priority'));
+        // «עוד» is a menu now (no row under the buttons); it is looked at and closed
+        if (await page.getByTestId('svc-peek').getByTestId('svc-more-actions').count()) {
+            await page.getByTestId('svc-peek').getByTestId('svc-more-actions').click();
+            await page.getByRole('menu').waitFor();
+            check('«עוד» opens a menu', await page.getByRole('menuitem').count() > 0 && await page.getByTestId('svc-more-row').count() === 0);
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => !document.querySelector('.MuiModal-root:not(.MuiModal-hidden)'), null, { timeout: 5000 });   // the menu's closing animation
+        }
         const box = await page.getByTestId('svc-peek').boundingBox();
         const vw = page.viewportSize().width;
         // owner 2026-11-22 (the «Service Calls v2» design): on a wide screen the panel is a column on the right and the queue narrows beside it
@@ -142,8 +159,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'ציר זמן' }).click();
         await page.getByTestId('svc-card').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
         const card = await page.getByTestId('svc-card').innerText();
-        check('the ticket page: number, Priority status and timeline', card.includes(docno) && card.includes('Priority:') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
-        check('the card: «ציוד» (devices, stage 4b)', await page.getByTestId('svc-devices').count() === 1);
+        check('the ticket page: number, Priority status and timeline', card.includes(docno) && card.includes('סטטוס ב-Priority') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
+        await page.getByRole('tab', { name: /^קשור/ }).click();          // owner 2026-11-24: devices and calls are the tab «קשור»
+        await page.getByTestId('svc-related').waitFor();
+        check('the card: «ציוד» (devices, stage 4b) on «קשור»', await page.getByTestId('svc-devices').count() === 1);
         check('the card: labels / «מועד יעד» bar (stage 5a-5)', await page.getByTestId('svc-labels').count() === 1);
         await page.getByRole('tab', { name: /^פנימי/ }).click();
         await page.getByTestId('svc-internal').getByText('קבצים פנימיים').waitFor();
@@ -155,7 +174,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('«פנימי» looks like the conversation (title, count, box under it)', /הערות פנימיות/.test(internalText) && !!countBox
             && (await noteBox.count() === 0 || (await noteBox.boundingBox()).y > countBox.y), internalText.slice(0, 80).replace(/\n/g, ' '));
         await page.getByRole('tab', { name: 'ציר זמן' }).click();
-        if (await page.getByTestId('svc-more-actions').count()) await page.getByTestId('svc-more-actions').click();   // «מאמר למאגר» is under «⋯ עוד»
+        if (await page.getByTestId('svc-more-actions').count()) await page.getByTestId('svc-more-actions').click();   // «שמירה למאגר הידע» is in the «עוד» menu
+        if (await page.getByTestId('svc-more-actions').count() && !(await page.getByTestId('svc-kms').count())) await page.keyboard.press('Escape');
         if (await page.getByTestId('svc-kms').count()) {          // «מאמר למאגר» (stage 4c): the draft opens; never saved here
             await page.getByTestId('svc-kms').click();
             await page.getByTestId('svc-kms-text').waitFor({ timeout: 20000 });
@@ -251,13 +271,13 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByRole('tab', { name: 'זמנים' }).click();
             await page.getByTestId('svc-time').getByText('רץ עכשיו').waitFor();
             await page.getByRole('tab', { name: /^התכתבות/ }).click();
-            await page.getByTestId('svc-move-waiting').click();
-            await page.getByRole('button', { name: 'שמירה' }).click();
+            await page.getByTestId('svc-move-waiting').click();          // owner 2026-11-24: a dialog instead of the form under the buttons
+            await page.getByTestId('svc-wait-dialog').getByRole('button', { name: 'שמירה' }).click();
             await page.getByTestId('svc-actions').getByText(/ממתינה: ממתין ללקוח/).waitFor();
             check('waiting with a reason and a time', true);
             await page.getByTestId('svc-my-timer').waitFor({ state: 'detached', timeout: 10000 }).then(() => check('waiting stopped the timer', true), () => check('waiting stopped the timer', false));
             // a reply to the customer (waits: writing to Priority is off) and an internal note
-            page.once('dialog', d => d.accept());
+            // no browser confirm any more (owner 2026-11-24) — the hint under the box says what happens
             await page.getByTestId('svc-reply-text').fill('שלום, בודקים את התקלה');
             await page.getByTestId('svc-reply-send').click();
             await page.getByTestId('svc-msg-reply').first().waitFor();
@@ -298,7 +318,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
                 (await page.getByTestId('svc-due-chip').innerText()).includes('מועד יעד') && !(await page.getByTestId('svc-outbox').innerText()).includes('בדיקת-e2e'));
             await page.getByRole('tab', { name: /^התכתבות/ }).click();
             await page.getByTestId('svc-move-closed').click();
-            await page.getByRole('button', { name: 'סגירת הקריאה' }).click();
+            await page.getByTestId('svc-close-dialog').getByRole('button', { name: 'סגירת הקריאה' }).click();
             await page.getByTestId('svc-actions').getByText(/נסגרה: נפתר/).waitFor();
             await page.getByRole('tab', { name: 'ציר זמן' }).click();
             await page.getByTestId('svc-card').getByText('נלקחה לטיפול').first().waitFor();
@@ -309,7 +329,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             // stage 2a: «נדרשת הגעה…» → the pool → plan my trip today → «היציאה שלי» → «הגעתי» → «נפתר במקום»
             await page.goto(`${BASE}/service-calls/ticket/SVE2E00002`);
             await page.getByTestId('svc-take').click();
-            await page.getByTestId('svc-more-actions').click();          // the special routes are under «⋯ עוד»
+            await page.getByTestId('svc-more-actions').click();          // the special routes are items of the «עוד» menu (owner 2026-11-24)
             await page.getByTestId('svc-to-onsite').click();
             await page.getByTestId('svc-f-address').fill('הרצל 1, חולון');
             // owner 2026-11-23: the required field is marked, and an empty one is named in Hebrew before anything is sent
@@ -330,6 +350,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('«יציאות לשטח»: the ticket opens beside the board', page.url().includes('/service-calls/boards') && page.url().includes('t=SVE2E00002'));
             await page.keyboard.press('Escape');
             await page.getByTestId('svc-peek').waitFor({ state: 'detached', timeout: 10000 });
+            // owner 2026-11-24: from every stage to every stage — «העברה ל…» offers the other routes and the queue (looked at, not chosen)
+            await item.getByTestId('svc-move-onsite').click();
+            await page.getByTestId('svc-move-to-queue').waitFor();
+            check('«יציאות לשטח»: «העברה ל…» — הצעת מחיר / מעבדה / תור', await page.getByTestId('svc-move-to-quote').count() === 1 && await page.getByTestId('svc-move-to-lab').count() === 1 && await page.getByTestId('svc-move-to-onsite').count() === 0);
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-move-to-queue').waitFor({ state: 'detached', timeout: 10000 });
             await item.getByRole('checkbox').check();
             await page.getByTestId('svc-plan').click();
             await page.getByText(/תוכננו 1 ביקורים/).waitFor();
@@ -344,16 +370,26 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('«היציאה שלי»: the visit with navigation', (await my.innerText()).includes('ניווט'));
             await my.getByRole('button', { name: 'הגעתי' }).first().click();
             await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
-            await my.getByRole('button', { name: 'סיכום הביקור…' }).first().click();
-            await my.getByRole('button', { name: 'שמירה' }).click();
-            await my.getByText('נפתר במקום').waitFor();
+            // owner 2026-11-24: the technician chosen to go out uploads the signed delivery note («תעודת משלוח חתומה») — a fake e2e ticket
+            const visit = my.getByTestId('svc-my-visit').filter({ hasText: 'SVE2E00002' });
+            await visit.getByTestId('svc-delivery-upload-input').setInputFiles({ name: 'delivery-e2e.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%e2e\n') });
+            await visit.getByText('delivery-e2e.pdf').first().waitFor({ timeout: 10000 });
+            check('«היציאה שלי»: the signed delivery note is kept with the visit', true);
+            await visit.getByRole('button', { name: 'סיכום הביקור…' }).click();
+            // owner 2026-11-24: «נפתר במקום» closes the ticket — the button says so; the summary is a dialog («Service Calls v3» look)
+            await page.getByTestId('svc-outcome-dialog').waitFor();
+            check('the visit summary dialog says it closes the ticket', (await page.getByTestId('svc-outcome-dialog-ok').innerText()).includes('סגירת הקריאה'));
+            await page.getByTestId('svc-outcome-dialog-ok').click();
+            await visit.getByText('נפתר במקום').first().waitFor();
             check('visit outcome «נפתר במקום»; the timer stopped',
                 await page.getByTestId('svc-my-timer').waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false));
             await page.getByRole('tab', { name: 'מעבדה', exact: true }).click();
             await page.getByTestId('svc-lab').waitFor();
+            const labText = await page.getByTestId('svc-lab').innerText();
             await page.getByRole('tab', { name: 'הצעות מחיר', exact: true }).click();
             await page.getByTestId('svc-quotes').waitFor();
-            check('boards «מעבדה» and «הצעות מחיר» open', true);
+            const quotesText = await page.getByTestId('svc-quotes').innerText();
+            check('boards «מעבדה» and «הצעות מחיר»: a column per step', ['התקבל', 'באבחון', 'מוכן להחזרה'].every(x => labText.includes(x)) && ['להכנה', 'נשלחה', 'פג תוקף'].every(x => quotesText.includes(x)));
             await shot('boards');
             writes.length = 0;
         }
@@ -371,6 +407,15 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('svc-incidents').waitFor({ timeout: 20000 });
         check('dashboard: «תקלות כלליות» (stage 4d; nothing is created here)', await page.getByTestId('svc-incidents').count() === 1);
         check('dashboard: «יומן כללים»', await page.getByTestId('svc-journal').count() === 1);
+        // owner 2026-11-24 («Service Calls v3»): the tiles open a filtered queue; «דורש החלטה» opens the ticket beside the board
+        check('dashboard: the tiles say they open a filtered queue', (await page.getByTestId('svc-tiles').innerText()).includes('לתור, מסונן'));
+        if (await page.getByTestId('svc-decide-row').count()) {
+            await page.getByTestId('svc-decide-row').first().click();
+            await page.getByTestId('svc-peek').waitFor({ timeout: 15000 });
+            check('dashboard: «דורש החלטה» opens the ticket beside the page', page.url().includes('/service-calls/dashboard') && page.url().includes('t='));
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-peek').waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
+        }
         // off the shift the chip is the «התחלת יום» button itself (owner 2026-11-23) — never pressed here; on the shift its menu is looked at
         if (await page.getByTestId('svc-presence').getAttribute('data-on-shift') === '0') {
             check('presence: off the shift the chip reads «התחלת יום» (one button, no menu)', (await page.getByTestId('svc-presence').innerText()).includes('התחלת יום'));
@@ -404,6 +449,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             return n === 0 ? (await page.locator('.MuiDataGrid-row').count()) === 0 : ((await page.locator('.MuiTablePagination-displayedRows').innerText().catch(() => '')) || '').includes(`מתוך ${n}`);
         };
         check('«חריגה מ-SLA» filter', await footerSla(slaTotal), `breached ${slaTotal}`);
+        // a link may carry the queue's filters (the dashboard's tiles): applied, then the address keeps only the open ticket
+        await page.goto(`${BASE}/service-calls?replied=1`);
+        await page.getByTestId('svc-page').waitFor();
+        await page.waitForFunction(() => !location.search.includes('replied'), null, { timeout: 10000 }).catch(() => undefined);
+        check('a link with a filter: «הלקוח השיב» is on, the address is clean',
+            ((await page.getByTestId('svc-replied').getAttribute('class')) || '').includes('MuiChip-filled') && !page.url().includes('replied'));
         // «הסכמי שירות»: the page and the form (opened, never saved — an agreement is never deleted)
         await page.getByTestId('svc-agreements-link').click();
         await page.getByTestId('svc-agreements').waitFor({ timeout: 20000 });

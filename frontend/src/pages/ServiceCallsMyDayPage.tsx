@@ -4,11 +4,13 @@
  * Redesign 2026-11-22 (the owner's «Service Calls v2» handoff): the hand-overs waiting for me on top with «קבלה» / «דחייה» right
  * there (the same POST /transfers/{id}/accept|decline the ticket page uses — the server checks who may), four numbers, the day as a
  * bar 08:00–18:00 (work, a running timer, gaps), then my tickets beside my tasks and visits.
- * Owner 2026-11-23: a ticket opens in the side panel on this page (`PeekDrawer`, `?t=`), not on a page of its own.
+ * Owner 2026-11-23: a ticket opens in the side panel on this page (`?t=`), not on a page of its own.
+ * Owner 2026-11-24 («Service Calls v3» §7, §11): the panel is docked beside the page from 1200px (`PeekLayout`); «דחייה…» asks the reason in
+ * a dialog; the numbers open what they count; an empty block is one dashed line; the time block is just «הזמן שלי היום».
  */
 import React, { useCallback, useContext, useEffect, useState } from 'react';
-import { Link as RouterLink, useSearchParams } from 'react-router-dom';
-import { Box, Button, CircularProgress, Link, Paper, Tooltip, Typography } from '@mui/material';
+import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
+import { Box, Button, ButtonBase, CircularProgress, Link, Paper, TextField, Tooltip, Typography } from '@mui/material';
 import { Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
@@ -16,8 +18,10 @@ import type { SvcMyDay } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { PresenceChip } from '../components/ServiceCalls/SvcPresence';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
+import { DocLink } from '../components/ServiceCalls/SvcDocLink';
 import { StateChip } from '../components/ServiceCalls/SvcStateChip';
-import { PeekDrawer } from '../components/ServiceCalls/SvcTicketPeek';
+import { PeekLayout } from '../components/ServiceCalls/SvcTicketPeek';
+import { SvcActionDialog } from '../components/ServiceCalls/SvcActionDialog';
 import { SVC, cardSx } from '../components/ServiceCalls/svcStyle';
 
 const tm = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
@@ -26,28 +30,35 @@ const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0
 const PeekCtx = React.createContext<(docno: string) => void>(() => undefined);
 const T: React.FC<{ d: string }> = ({ d }) => {
     const open = useContext(PeekCtx);
-    return <Link component="button" type="button" onClick={() => open(d)} title="פתיחת הקריאה בחלון הצד — בלי לצאת מהדף" sx={{ fontFamily: SVC.mono, fontSize: 12.5, verticalAlign: 'baseline' }}><bdi dir="ltr">{d}</bdi></Link>;
+    return <DocLink docno={d} onOpen={open} />;
 };
 
-const Block: React.FC<{ title: string; children: React.ReactNode; testid?: string; action?: React.ReactNode; hint?: string }> = ({ title, children, testid, action, hint }) => (
-    <Paper variant="outlined" sx={{ ...cardSx, p: 2 }} data-testid={testid}>
+/** a block of the page; `empty` — nothing to show: the block is one dashed line with that sentence (owner 2026-11-24) */
+const Block: React.FC<{ title: string; children?: React.ReactNode; testid?: string; action?: React.ReactNode; empty?: React.ReactNode }> = ({ title, children, testid, action, empty }) => (empty
+    ? <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 1.25, border: '1px dashed #CFD8DC', borderRadius: 3, color: 'text.secondary', fontSize: 13.5 }} data-testid={testid}>
+        <Typography component="span" sx={{ fontSize: 14, fontWeight: 600, color: 'text.primary' }}>{title}</Typography>
+        <span>· {empty}</span>
+    </Box>
+    : <Paper variant="outlined" sx={{ ...cardSx, p: 2 }} data-testid={testid}>
         <Box sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
-            <Typography title={hint} sx={{ fontSize: 16, fontWeight: 600, flex: 1 }}>{title}</Typography>
+            <Typography sx={{ fontSize: 16, fontWeight: 600, flex: 1 }}>{title}</Typography>
             {action}
         </Box>
         {children}
-    </Paper>
-);
+    </Paper>);
 
-const Stat: React.FC<{ label: string; value: React.ReactNode; sub?: string; subColor?: string; hint?: string }> = ({ label, value, sub, subColor, hint }) => (
-    <Tooltip describeChild title={hint || ''}>
-        <Paper variant="outlined" sx={{ ...cardSx, p: 2 }}>
-            <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{label}</Typography>
-            <Typography sx={{ fontSize: 26, fontWeight: 700, lineHeight: 1.3 }}>{value}</Typography>
-            {sub && <Typography sx={{ fontSize: 12.5, color: subColor || SVC.hint }}>{sub}</Typography>}
-        </Paper>
-    </Tooltip>
-);
+/** a number of the day; `to` — a click opens what it counts */
+const Stat: React.FC<{ label: string; value: React.ReactNode; sub?: string; subColor?: string; to?: string }> = ({ label, value, sub, subColor, to }) => {
+    const navigate = useNavigate();
+    const inner = <>
+        <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{label}</Typography>
+        <Typography sx={{ fontSize: 26, fontWeight: 700, lineHeight: 1.3 }}>{value}</Typography>
+        {sub && <Typography sx={{ fontSize: 12.5, color: subColor || SVC.hint }}>{sub}</Typography>}
+    </>;
+    return to
+        ? <Paper variant="outlined" component={ButtonBase} onClick={() => navigate(to)} sx={{ ...cardSx, p: 2, display: 'block', textAlign: 'start', width: '100%', '&:hover': { bgcolor: SVC.elevated } }}>{inner}</Paper>
+        : <Paper variant="outlined" sx={{ ...cardSx, p: 2 }}>{inner}</Paper>;
+};
 
 const mins = (v: string) => { const d = new Date(v); return d.getHours() * 60 + d.getMinutes(); };
 
@@ -89,15 +100,15 @@ const ServiceCallsMyDayPage: React.FC = () => {
     const peek = params.get('t');
     const load = useCallback(() => api.svcMyDay().then(setD).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' })), [enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
-    const transfer = async (id: number, act: 'accept' | 'decline') => {
-        let answer: string | undefined;
-        if (act === 'decline') {
-            const a = window.prompt('למה לא מקבלים? (חובה — יישלח למי שהעביר)', '');
-            if (!a || !a.trim()) return;
-            answer = a;
-        }
+    const [decline, setDecline] = useState<{ id: number; docno: string; from: string | null } | null>(null);
+    const [answer, setAnswer] = useState('');
+    const transfer = async (id: number, act: 'accept' | 'decline', why?: string) => {
         setBusy(true);
-        try { await api.svcTransferAct(id, act, answer); enqueueSnackbar(act === 'accept' ? 'הקריאה אצלך' : 'ההעברה נדחתה', { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); await load(); }
+        try {
+            await api.svcTransferAct(id, act, why);
+            enqueueSnackbar(act === 'accept' ? 'הקריאה אצלך' : 'ההעברה נדחתה', { variant: 'success' }); window.dispatchEvent(new Event('svc-timer'));
+            setDecline(null); setAnswer(''); await load();
+        }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); }
         finally { setBusy(false); }
     };
@@ -105,45 +116,45 @@ const ServiceCallsMyDayPage: React.FC = () => {
         <PeekCtx.Provider value={docno => setParams({ t: docno })}>
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-myday">
             <SvcModuleNav actions={<PresenceChip onPage />} />
+            <PeekLayout docno={peek} onClose={() => setParams({})} onChanged={load}>
             {d && d.transfers.length > 0 && (
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2, bgcolor: '#FFF8E1', borderColor: '#FFD54F' }} data-testid="svc-myday-transfers">
                     {d.transfers.map((x, i) => (
                         <Box key={x.id} sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', py: 0.75, borderTop: i ? 1 : 0, borderColor: '#FFE082' }}>
                             <Box sx={{ flex: 1, minWidth: 240 }}>
-                                <Typography sx={{ fontSize: 14, fontWeight: 600 }} title="עמית העביר אליך את הקריאה; היא אצלו עד שתלחץ/י «קבלה»">הועברה אליך — ממתינה לקבלה</Typography>
+                                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{x.from || 'עמית'} העביר/ה אליך — ממתינה לקבלה</Typography>
                                 <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>
                                     <T d={x.docno} /> · {x.company || ''}{x.details ? ` · ${x.details}` : ''} · מ{x.from || '?'}: «{x.reason}»
                                 </Typography>
                             </Box>
-                            <Tooltip describeChild title="קבלה — הקריאה עוברת אליך; ב-Priority הטכנאי משתנה לשם שלך"><span><Button size="small" variant="contained" disabled={busy} onClick={() => transfer(x.id, 'accept')} data-testid="svc-myday-accept">קבלה</Button></span></Tooltip>
-                            <Tooltip describeChild title="דחייה — כותבים למה (חובה); מי שהעביר מקבל את התשובה בפעמון, והקריאה נשארת אצלו"><span><Button size="small" color="inherit" disabled={busy} onClick={() => transfer(x.id, 'decline')}>דחייה</Button></span></Tooltip>
+                            <Button size="small" variant="contained" disabled={busy} onClick={() => transfer(x.id, 'accept')} data-testid="svc-myday-accept">קבלה</Button>
+                            <Button size="small" color="inherit" disabled={busy} onClick={() => { setAnswer(''); setDecline({ id: x.id, docno: x.docno, from: x.from }); }} data-testid="svc-myday-decline">דחייה…</Button>
                         </Box>
                     ))}
                 </Paper>
             )}
             {!d ? <Box textAlign="center" py={4}><CircularProgress /></Box> : <>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', mb: 2 }} data-testid="svc-myday-stats">
-                    <Stat label="זמן רשום היום" hint="כמה זמן נרשם לך היום על קריאות (שעות:דקות); «פערים» — חצי שעה ויותר בלי זמן רשום" value={hm(d.total_min)} sub={d.gaps.length ? `${d.gaps.length} פערים` : 'בלי פערים'} subColor={d.gaps.length ? SVC.warn : undefined} />
-                    <Stat label="קריאות פתוחות אצלי" hint="הקריאות הפתוחות שאת/ה המטפל/ת בהן, וכמה מהן הלקוח השיב בהן" value={d.tickets.length} sub={d.tickets.some(x => x.replied) ? `${d.tickets.filter(x => x.replied).length} — הלקוח השיב` : undefined} subColor={SVC.bad} />
-                    <Stat label="משימות פתוחות" hint="המשימות בקריאות שעוד לא בוצעו, וכמה מהן עבר הזמן שלהן" value={d.tasks.length} sub={d.tasks.some(k => k.late) ? `${d.tasks.filter(k => k.late).length} באיחור` : undefined} subColor={SVC.bad} />
-                    <Stat label="יציאות היום" hint="הביקורים שתוכננו לך היום, וכמה מהם כבר סוכמו" value={d.visits.length} sub={d.visits.length ? `${d.visits.filter(v => v.outcome_label).length} עם סיכום` : undefined} />
+                    <Stat label="זמן רשום היום" value={hm(d.total_min)} sub={d.gaps.length ? `${d.gaps.length} פערים` : 'בלי פערים'} subColor={d.gaps.length ? SVC.warn : undefined} />
+                    <Stat label="קריאות פתוחות אצלי" to="/service-calls?mine=1" value={d.tickets.length} sub={d.tickets.some(x => x.replied) ? `${d.tickets.filter(x => x.replied).length} — הלקוח השיב` : undefined} subColor={SVC.bad} />
+                    <Stat label="משימות פתוחות" value={d.tasks.length} sub={d.tasks.some(k => k.late) ? `${d.tasks.filter(k => k.late).length} באיחור` : undefined} subColor={SVC.bad} />
+                    <Stat label="יציאות היום" to="/service-calls/boards?tab=my" value={d.visits.length} sub={d.visits.length ? `${d.visits.filter(v => v.outcome_label).length} עם סיכום` : undefined} />
                 </Box>
                 <Box sx={{ mb: 2 }}>
-                    <Block title={`היום שלי · ${hm(d.total_min)}`} testid="svc-myday-time" hint="היום כפס שעות (מימין — מוקדם); מעבר עם העכבר על קטע מראה את השעות והקריאה">
-                        {d.time.length === 0 ? <Typography variant="body2" color="text.secondary">עוד לא נרשם זמן היום.</Typography> : <DayBar d={d} />}
+                    <Block title="הזמן שלי היום" testid="svc-myday-time" empty={d.time.length === 0 ? 'עוד לא נרשם זמן היום' : undefined}>
+                        <DayBar d={d} />
                     </Block>
                 </Box>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: 'repeat(auto-fit, minmax(420px, 1fr))' }, alignItems: 'start' }}>
-                    <Block title="הקריאות שלי" testid="svc-myday-tickets" hint="הקריאות הפתוחות שאצלך — לחיצה פותחת את הקריאה בחלון הצד">
-                        {d.tickets.length === 0 && <Typography variant="body2" color="text.secondary">אין קריאות פתוחות אצלך.</Typography>}
+                    <Block title="הקריאות שלי" testid="svc-myday-tickets" empty={d.tickets.length === 0 ? <>אין קריאות פתוחות אצלך · <Link component={RouterLink} to="/service-calls">לתור</Link></> : undefined}>
                         {d.tickets.map((x, i) => (
-                            <Box key={x.docno} role="button" tabIndex={0} onClick={() => setParams({ t: x.docno })} onKeyDown={e => { if (e.key === 'Enter') setParams({ t: x.docno }); }} data-testid="svc-myday-ticket" sx={{ cursor: 'pointer', display: 'flex', gap: 1, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine, textDecoration: 'none', color: 'inherit', '&:hover': { bgcolor: SVC.elevated } }}>
+                            <Box key={x.docno} role="button" tabIndex={0} onClick={() => setParams({ t: x.docno })} onKeyDown={e => { if (e.key === 'Enter') setParams({ t: x.docno }); }} data-testid="svc-myday-ticket" sx={{ cursor: 'pointer', bgcolor: peek === x.docno ? SVC.sky : 'transparent', display: 'flex', gap: 1, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine, textDecoration: 'none', color: 'inherit', '&:hover': { bgcolor: SVC.elevated } }}>
                                 <Box sx={{ width: 16, flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.5 }}>
                                     {x.vip && <Tooltip title="קריאת VIP"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} /></Tooltip>}
                                     {x.replied && <Tooltip title="הלקוח השיב — הגיעה הודעה חדשה אחרי הפעולה האחרונה של טכנאי"><Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main' }} /></Tooltip>}
                                 </Box>
                                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                                    <Typography noWrap title={x.details ? `הנושא: ${x.details}` : undefined} sx={{ fontSize: 14, fontWeight: 500 }}>{x.details || '—'}</Typography>
+                                    <Typography noWrap sx={{ fontSize: 14, fontWeight: 500 }}>{x.details || '—'}</Typography>
                                     <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary' }}><Box component="span" sx={{ fontFamily: SVC.mono }}><bdi dir="ltr">{x.docno}</bdi></Box> · {x.company || ''}</Typography>
                                 </Box>
                                 <StateChip state={x.state} label={x.state_label} />
@@ -151,8 +162,7 @@ const ServiceCallsMyDayPage: React.FC = () => {
                         ))}
                     </Block>
                     <Box sx={{ display: 'grid', gap: 2 }}>
-                        <Block title="המשימות שלי" testid="svc-myday-tasks" hint="משימות פתוחות בקריאות שהוטלו עליך; באדום — שהזמן שלהן עבר">
-                            {d.tasks.length === 0 && <Typography variant="body2" color="text.secondary">אין משימות פתוחות.</Typography>}
+                        <Block title="המשימות שלי" testid="svc-myday-tasks" empty={d.tasks.length === 0 ? 'אין משימות פתוחות' : undefined}>
                             {d.tasks.map((k, i) => (
                                 <Box key={k.id} sx={{ py: 0.75, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
                                     <Typography sx={{ fontSize: 14, color: k.late ? 'error.dark' : 'text.primary' }}>{k.title}{k.required ? ' · חובה' : ''}</Typography>
@@ -162,12 +172,12 @@ const ServiceCallsMyDayPage: React.FC = () => {
                                 </Box>
                             ))}
                         </Block>
-                        <Block title="היציאות שלי היום" testid="svc-myday-visits" hint="הביקורים אצל לקוחות שתוכננו לך היום, לפי הסדר"
-                            action={d.visits.length > 0 ? <Tooltip describeChild title="פתיחת «היציאה שלי» — הביקורים עם ניווט, «הגעתי», «יצאתי» ו«סיכום הביקור…»"><Button component={RouterLink} to="/service-calls/boards?tab=my" size="small">ל«היציאה שלי»</Button></Tooltip> : undefined}>
-                            {d.visits.length === 0 && <Typography variant="body2" color="text.secondary">אין.</Typography>}
+                        <Block title="היציאות שלי היום" testid="svc-myday-visits"
+                            empty={d.visits.length === 0 ? <>אין יציאות מתוכננות היום · <Link component={RouterLink} to="/service-calls/boards?tab=my">ל«היציאה שלי»</Link></> : undefined}
+                            action={<Button component={RouterLink} to="/service-calls/boards?tab=my" size="small">ל«היציאה שלי»</Button>}>
                             {d.visits.map((v, i) => (
                                 <Box key={v.id} sx={{ display: 'flex', gap: 1.25, alignItems: 'center', py: 0.75, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
-                                    <Box title="מספר הביקור בסדר היציאה" sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: 'secondary.main', color: '#fff', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{v.order_no ?? '·'}</Box>
+                                    <Box sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: 'secondary.main', color: '#fff', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{v.order_no ?? '·'}</Box>
                                     <Box sx={{ flex: 1, minWidth: 0 }}>
                                         <Typography noWrap sx={{ fontSize: 14 }}>{v.address || '—'}</Typography>
                                         <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}><T d={v.docno} />{v.outcome_label ? ` · ${v.outcome_label}` : ''}</Typography>
@@ -178,7 +188,12 @@ const ServiceCallsMyDayPage: React.FC = () => {
                     </Box>
                 </Box>
             </>}
-            <PeekDrawer docno={peek} onClose={() => setParams({})} onChanged={load} />
+            </PeekLayout>
+            <SvcActionDialog open={!!decline} title="דחיית ההעברה" docno={decline?.docno} confirm="דחייה" busy={busy} testid="svc-decline-dialog"
+                description={`הקריאה נשארת אצל ${decline?.from || 'מי שהעביר'}, והוא מקבל את התשובה בפעמון.`}
+                disabled={!answer.trim()} onClose={() => setDecline(null)} onConfirm={() => decline && transfer(decline.id, 'decline', answer)}>
+                <TextField size="small" label="למה לא מקבלים" required value={answer} onChange={e => setAnswer(e.target.value)} autoFocus />
+            </SvcActionDialog>
         </Box>
         </PeekCtx.Provider>
     );

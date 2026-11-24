@@ -48,9 +48,7 @@ export const SvcModuleNav: React.FC<{ sync?: { synced_at: string | null; sync_ok
                 <Box sx={{ flex: 1 }} />
                 {canWork && <TeamPresenceButton />}
                 {actions}
-                {canTv && <Tooltip describeChild title="מסך טלוויזיה — תמונת מצב של התור למסך במשרד, נפתח בלשונית חדשה (בלי פרטי אנשי קשר)">
-                    <Button component={RouterLink} to="/service-calls/tv" target="_blank" size="small" color="inherit" startIcon={<TvIcon />}>מסך טלוויזיה</Button>
-                </Tooltip>}
+                {canTv && <Button component={RouterLink} to="/service-calls/tv" target="_blank" size="small" color="inherit" startIcon={<TvIcon />}>מסך טלוויזיה</Button>}
                 {canSettings && <Tooltip describeChild title="הגדרות המודול — ב«ניהול» ← «מודולים ואינטגרציות» ← «קריאות שירות»"><IconButton component={RouterLink} to="/admin/modules/service_calls" size="small" aria-label="הגדרות" data-testid="module-settings-link"><SettingsIcon fontSize="small" /></IconButton></Tooltip>}
             </Box>
             <Tabs value={current} variant="scrollable" allowScrollButtonsMobile sx={{
@@ -59,7 +57,7 @@ export const SvcModuleNav: React.FC<{ sync?: { synced_at: string | null; sync_ok
                 '& .MuiTab-root.Mui-selected': { color: 'primary.dark', fontWeight: 600 },
                 '& .MuiTabs-indicator': { height: 2, bgcolor: 'primary.main' },
             }}>
-                {tabs.map(x => <Tab key={x.to} value={x.to} label={<Tooltip describeChild title={x.hint}><span>{x.label}</span></Tooltip>} component={RouterLink} to={x.to} data-testid={x.testid} />)}
+                {tabs.map(x => <Tab key={x.to} value={x.to} label={x.label} component={RouterLink} to={x.to} data-testid={x.testid} />)}
             </Tabs>
         </Box>
     );

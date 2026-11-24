@@ -52,14 +52,21 @@ const SlaDot: React.FC<{ color: string; text: string; title?: string; icon?: Rea
     </Tooltip>
 );
 
-export const SlaChip: React.FC<{ sla: SvcSlaBrief | null }> = ({ sla }) => {
+/** «-0:35» / «3:30» — the time past / left to the target (the queue's compact column, owner 2026-11-24) */
+/** the time left to a target, from now (read when the row is drawn — the queue redraws every 30 s) */
+const leftOf = (iso: string) => new Date(iso).getTime() - Date.now();
+const hmLeft = (ms: number) => { const m = Math.round(Math.abs(ms) / 60000); return `${ms < 0 ? '-' : ''}${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+
+export const SlaChip: React.FC<{ sla: SvcSlaBrief | null; compact?: boolean }> = ({ sla, compact }) => {
     if (!sla || (sla.pct == null && !sla.breached)) return null;
     const until = sla.due_at ? ` · עד ${dt(sla.due_at)}` : '';
-    if (sla.open_breach) return <SlaDot color="#D32F2F" text="חריגה" title="חריגה מ-SLA — הקריאה עברה את יעד הזמן שלה (תגובה ראשונה או פתרון)" />;
-    if (sla.paused) return <SlaDot color="#546E7A" text={`${sla.pct ?? 0}% · עצר`} title={`השעון של ה-SLA עצר — הקריאה ממתינה (או בהצעת מחיר) מסיבה שההסכם לא סופר; ${sla.pct ?? 0}% מהזמן ליעד כבר עבר`} icon={<PauseIcon sx={{ fontSize: 14 }} />} />;
-    if (sla.pct == null) return sla.breached ? <SlaDot color="#D32F2F" text="עמד באיחור" title="היעד של ה-SLA הושג, אבל אחרי המועד" /> : null;
-    return <SlaDot color={sla.pct >= 80 ? '#B26A00' : '#00733A'} text={sla.pct >= 80 ? `בסיכון · ${sla.pct}%` : `${sla.pct}%`}
-        title={sla.pct >= 80 ? `בסיכון — עבר ${sla.pct}% מהזמן ליעד ה-SLA הקרוב${until}` : `בזמן — עבר ${sla.pct}% מהזמן ליעד ה-SLA הקרוב${until}`} />;
+    const left = sla.due_at ? leftOf(sla.due_at) : null;
+    if (sla.open_breach) return <SlaDot color="#D32F2F" text={compact && left != null ? hmLeft(Math.min(left, 0)) : 'חריגה'} title="חריגה מ-SLA — הקריאה עברה את יעד הזמן שלה (תגובה ראשונה או פתרון)" />;
+    if (sla.paused) return <SlaDot color="#546E7A" text={compact ? 'עצר' : `${sla.pct ?? 0}% · עצר`} title={`השעון של ה-SLA עצר — הקריאה ממתינה (או בהצעת מחיר) מסיבה שההסכם לא סופר; ${sla.pct ?? 0}% מהזמן ליעד כבר עבר`} icon={compact ? undefined : <PauseIcon sx={{ fontSize: 14 }} />} />;
+    if (sla.pct == null) return sla.breached ? <SlaDot color="#D32F2F" text={compact ? 'איחור' : 'עמד באיחור'} title="היעד של ה-SLA הושג, אבל אחרי המועד" /> : null;
+    const risk = sla.pct >= 80;
+    return <SlaDot color={risk ? '#B26A00' : '#00733A'} text={compact ? (left != null ? hmLeft(left) : `${sla.pct}%`) : risk ? `בסיכון · ${sla.pct}%` : `${sla.pct}%`}
+        title={risk ? `בסיכון — עבר ${sla.pct}% מהזמן ליעד ה-SLA הקרוב${until}` : `בזמן — עבר ${sla.pct}% מהזמן ליעד ה-SLA הקרוב${until}`} />;
 };
 
 const TargetRow: React.FC<{ label: string; st: SvcSlaTarget }> = ({ label, st }) => {

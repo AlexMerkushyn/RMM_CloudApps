@@ -44,7 +44,7 @@ export const ProductTip: React.FC<{ name?: string | null; part?: string | null; 
     const [data, setData] = useState<CdPlans | null>(null);
     if (!name && !part) return <>{children ?? '—'}</>;
     const open = () => { if (!data) load(name || '', part || '').then(setData); };
-    return <Tooltip arrow enterDelay={300} onOpen={open} title={<Body data={data} name={name || part || ''} />}
+    return <Tooltip arrow onOpen={open} title={<Body data={data} name={name || part || ''} />}
         slotProps={{ tooltip: { sx: { maxWidth: 460 } } }}>
         <Box component="span" dir="auto" sx={{ borderBottom: '1px dotted', borderColor: 'text.disabled', cursor: 'help' }} data-testid="cd-product">{children ?? name}</Box>
     </Tooltip>;

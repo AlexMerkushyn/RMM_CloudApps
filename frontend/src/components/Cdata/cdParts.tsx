@@ -16,20 +16,20 @@ import {
 
 /** a hover explanation that also works on a disabled control */
 export const Tip: React.FC<{ title: React.ReactNode; children: React.ReactElement; placement?: 'top' | 'bottom' | 'left' | 'right' }> = ({ title, children, placement }) => (
-    <Tooltip title={title} arrow placement={placement} enterDelay={250}><span style={{ display: 'inline-flex' }}>{children}</span></Tooltip>
+    <Tooltip title={title} arrow placement={placement}><span style={{ display: 'inline-flex' }}>{children}</span></Tooltip>
 );
 
 export const TipButton: React.FC<ButtonProps & { help: React.ReactNode }> = ({ help, ...props }) => <Tip title={help}><Button {...props} /></Tip>;
 
 export const Help: React.FC<{ text: React.ReactNode; size?: number }> = ({ text, size = 16 }) => (
-    <Tooltip title={text} arrow enterDelay={150}>
+    <Tooltip title={text} arrow>
         <IconButton size="small" sx={{ p: 0.25, color: 'text.secondary' }} aria-label="הסבר" tabIndex={-1}><InfoIcon sx={{ fontSize: size }} /></IconButton>
     </Tooltip>
 );
 
 export const Stat: React.FC<{ label: string; value: React.ReactNode; help: string; tone?: string; sub?: React.ReactNode; onClick?: () => void; testid?: string }> = (
     { label, value, help, tone, sub, onClick, testid }) => (
-    <Tooltip title={help} arrow enterDelay={250}>
+    <Tooltip title={help} arrow>
         <Card variant="outlined" sx={{ borderRadius: 3, cursor: onClick ? 'pointer' : 'default', '&:hover': onClick ? { borderColor: 'primary.main' } : undefined }}
             onClick={onClick} data-testid={testid}>
             <CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>

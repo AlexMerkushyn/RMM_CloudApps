@@ -6,10 +6,10 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
-import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Typography, Tooltip } from '@mui/material';
+import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Paper, Typography, Tooltip } from '@mui/material';
 import type { TpMyDevice } from '../../types/telephony';
 import { DevicePickDialog } from '../Telephony/TpDevicePick';
-import { CallMade as OutIcon, CallReceived as InIcon, Star as StarIcon } from '@mui/icons-material';
+import { CallMade as OutIcon, CallReceived as InIcon, Phone as PhoneIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -110,7 +110,7 @@ export const CallTicketsDialog: React.FC<{ callId: string | null; canWrite: bool
  * the same picker as the call journal). The PBX rings the chosen device and dials the ticket's own number (never a typed one — the
  * server checks). Without the right / an internal number it is the plain «tel:» link of the device in hand.
  */
-export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void }> = ({ t, onDone }) => {
+export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void; round?: boolean }> = ({ t, onDone, round }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [opts, setOpts] = useState<{ which: string; label: string; number: string }[] | null>(null);
     const [devices, setDevices] = useState<TpMyDevice[] | null>(null);
@@ -123,7 +123,11 @@ export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void }> = ({
     }, [t.docno]);
     const tel = t.contact_phone ? `tel:${t.contact_phone.replace(/[^\d+]/g, '')}` : null;
     if (!opts) return null;
-    if (opts.length === 0) return tel ? <a href={tel} data-testid="svc-tel" title="התקשרות — פותח את אפליקציית הטלפון של המכשיר שבידך">התקשרות</a> : null;
+    // owner 2026-11-24 («Service Calls v3»): in the ticket's header a small round green button (an icon — it keeps its hover text)
+    const roundSx = { width: 26, height: 26, bgcolor: '#00C853', color: '#fff', '&:hover': { bgcolor: '#00A844' }, '&.Mui-disabled': { bgcolor: '#A5D6A7', color: '#fff' } };
+    if (opts.length === 0) return tel ? (round
+        ? <Tooltip title="התקשרות מהמכשיר שבידך"><IconButton component="a" href={tel} aria-label="התקשרות" data-testid="svc-tel" sx={roundSx}><PhoneIcon sx={{ fontSize: 15 }} /></IconButton></Tooltip>
+        : <a href={tel} data-testid="svc-tel" title="התקשרות — פותח את אפליקציית הטלפון של המכשיר שבידך">התקשרות</a>) : null;
     const number = opts.find(n => n.which === which)?.number || opts[0].number;
     const dial = async (device: TpMyDevice | null) => {
         setBusy(true);
@@ -144,9 +148,11 @@ export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void }> = ({
     };
     return (
         <>
-            <Tooltip describeChild title="התקשרות — המרכזייה מצלצלת במכשיר שתבחר/י, וכשעונים היא מחייגת למספר של הקריאה">
-                <span><Button size="small" disabled={busy} onClick={start} data-testid="svc-dial" sx={{ minWidth: 0, py: 0, px: 0.75, verticalAlign: 'baseline' }}>התקשרות</Button></span>
-            </Tooltip>
+            {round
+                ? <Tooltip title="התקשרות דרך המרכזייה"><span><IconButton aria-label="התקשרות" disabled={busy} onClick={start} data-testid="svc-dial" sx={roundSx}><PhoneIcon sx={{ fontSize: 15 }} /></IconButton></span></Tooltip>
+                : <Tooltip describeChild title="התקשרות — המרכזייה מצלצלת במכשיר שתבחר/י, וכשעונים היא מחייגת למספר של הקריאה">
+                    <span><Button size="small" disabled={busy} onClick={start} data-testid="svc-dial" sx={{ minWidth: 0, py: 0, px: 0.75, verticalAlign: 'baseline' }}>התקשרות</Button></span>
+                </Tooltip>}
             <DevicePickDialog open={!!devices} number={number} devices={devices || []} busy={busy} onPick={dial} onClose={() => setDevices(null)}
                 footer={tel && <Typography variant="body2" color="text.secondary">או מהמכשיר שבידכם: <a href={tel} data-testid="svc-tel" onClick={() => setDevices(null)}>חיוג ישיר</a></Typography>}>
                 {opts.length > 1 && <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 1.5 }} data-testid="svc-dial-numbers">

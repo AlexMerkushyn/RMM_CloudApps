@@ -11,7 +11,7 @@ export const Help: React.FC<{ k: string; children: React.ReactElement; extra?: s
     const h = HELP[k];
     if (!h) return children;
     return (
-        <Tooltip arrow enterDelay={250} title={<Box sx={{ p: 0.25, maxWidth: 320 }}>
+        <Tooltip arrow title={<Box sx={{ p: 0.25, maxWidth: 320 }}>
             <Typography variant="subtitle2" fontWeight={700}>{h.t}</Typography>
             <Typography variant="body2" sx={{ lineHeight: 1.6 }}>{h.d}</Typography>
             {extra && <Typography variant="caption" component="div" sx={{ mt: 0.5, opacity: 0.85 }}>{extra}</Typography>}

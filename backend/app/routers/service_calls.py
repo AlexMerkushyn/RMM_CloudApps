@@ -685,11 +685,13 @@ def _d(v) -> Optional[str]:
     return v.isoformat() if v else None
 
 
-def _visit_row(v: SvcVisit, names: dict, can_edit: bool = False) -> dict:
-    return {"id": v.id, "status": v.status, "can_edit": can_edit and v.status in cfg.VISIT_OPEN, "address": v.address, "what": v.what, "bring": v.bring, "duration_min": v.duration_min,
+def _visit_row(v: SvcVisit, names: dict, can_edit: bool = False, files: Optional[list] = None, can_upload: bool = False) -> dict:
+    return {"id": v.id, "status": v.status, "can_edit": can_edit and v.status in cfg.VISIT_OPEN, "files": files or [], "can_upload": can_upload,
+            "address": v.address, "what": v.what, "bring": v.bring, "duration_min": v.duration_min,
             "window": v.window, "due_date": _d(v.due_date), "trip_date": _d(v.trip_date), "technician": names.get(v.technician_id),
             "technician_id": str(v.technician_id) if v.technician_id else None, "order_no": v.order_no, "arrived_at": _iso(v.arrived_at),
-            "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note}
+            "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note,
+            "delivery": bool(v.lab_job_id)}
 
 
 async def _names(db: AsyncSession) -> dict:
@@ -751,9 +753,37 @@ async def _visit_can_edit(db: AsyncSession, v: SvcVisit, t: SvcTicket, me: User)
     return user_can(me, "service_calls.work", "write") and me.id in (v.technician_id, t.owner_id)
 
 
+def _upload_ok(v: SvcVisit, owner_id, me: User, field_write: bool) -> bool:
+    """«תעודת משלוח חתומה» (owner 2026-11-24): once a technician was chosen for the visit — he (the ticket is his), the ticket's owner,
+    or «יציאות לשטח» in writing."""
+    if v.technician_id is None or v.status not in ("planned", "done") or not user_can(me, "service_calls.work", "write"):
+        return False
+    return field_write or me.id in (v.technician_id, owner_id)
+
+
+async def _visit_rows(db: AsyncSession, me: User, visits: list, tickets: dict, can_edit) -> list[dict]:
+    """Visits of a board with their files (one query) and whether this user uploads the delivery note."""
+    names = await _names(db)
+    files = await svc_files.of_visits(db, names, [v.id for v in visits])
+    fw = await field_can(db, me, "write")
+    mgr = await manager.is_manager(db, me) if files else False
+    out = []
+    for v in visits:
+        tk = tickets.get(v.ticket_id) or {}
+        owner = UUID(tk["owner_id"]) if tk.get("owner_id") else None
+        vf = [{**r, "can_remove": mgr or r["by_id"] == str(me.id)} for r in files.get(v.id, [])]
+        out.append({**_visit_row(v, names, can_edit(v), vf, _upload_ok(v, owner, me, fw)), "ticket": tickets.get(v.ticket_id)})
+    return out
+
+
+async def _visit_full(db: AsyncSession, v: SvcVisit, me: User, can_edit: bool) -> dict:
+    t = await db.get(SvcTicket, v.ticket_id)
+    return _visit_row(v, await _names(db), can_edit, await _files_of(db, me, visit_id=v.id), _upload_ok(v, t.owner_id if t else None, me, await field_can(db, me, "write")))
+
+
 async def _visit_of(db: AsyncSession, t: SvcTicket, me: User) -> Optional[dict]:
     v = (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == t.id, SvcVisit.status != "cancelled").order_by(SvcVisit.id.desc()).limit(1))).scalars().first()
-    return _visit_row(v, await _names(db), await _visit_can_edit(db, v, t, me)) if v else None
+    return await _visit_full(db, v, me, await _visit_can_edit(db, v, t, me)) if v else None
 
 
 QUOTE_PDF = {"pending": "קורא את ה-PDF מ-Priority…", "ready": "ה-PDF נקרא מ-Priority", "none": "ב-Priority אין PDF מצורף להצעה הזאת",
@@ -872,7 +902,7 @@ async def to_lab(docno: str, body: LabIn, db: AsyncSession = Depends(get_db), me
 def _ticket_brief(t: SvcTicket, company: Optional[str]) -> dict:
     return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "contact_name": t.contact_name,
             "contact_phone": t.contact_phone, "vip": t.vip, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
-            "active": bool(t.prio_active), "started_at": _iso(t.started_at)}
+            "active": bool(t.prio_active), "started_at": _iso(t.started_at), "version": t.version}
 
 
 async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
@@ -907,8 +937,8 @@ async def field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), 
         tk = tickets.get(v.ticket_id) or {}
         return (not tk.get("vip"), v.due_date or date.max, v.created_at)
     return {"day": day.isoformat(), "can_plan_others": can_write, "can_write": can_write,
-            "pool": [{**_visit_row(v, names, can_write), "ticket": tickets.get(v.ticket_id)} for v in sorted(pool, key=pool_key)],
-            "planned": [{**_visit_row(v, names, can_write), "ticket": tickets.get(v.ticket_id)} for v in planned]}
+            "pool": await _visit_rows(db, me, sorted(pool, key=pool_key), tickets, lambda v: can_write),
+            "planned": await _visit_rows(db, me, planned, tickets, lambda v: can_write)}
 
 
 class PlanIn(BaseModel):
@@ -940,9 +970,8 @@ async def my_field(day: Optional[date] = None, db: AsyncSession = Depends(get_db
     rows = (await db.execute(select(SvcVisit).where(SvcVisit.technician_id == me.id, SvcVisit.trip_date == day,
                                                     SvcVisit.status.in_(("planned", "done"))).order_by(SvcVisit.order_no))).scalars().all()
     tickets = await _with_tickets(db, rows, lambda v: v.ticket_id)
-    names = await _names(db)
-    return {"day": day.isoformat(), "visits": [{**_visit_row(v, names, user_can(me, "service_calls.work", "write")), "ticket": tickets.get(v.ticket_id)} for v in rows],
-            "outcomes": cfg.VISIT_OUTCOMES}
+    w = user_can(me, "service_calls.work", "write")
+    return {"day": day.isoformat(), "visits": await _visit_rows(db, me, list(rows), tickets, lambda v: w), "outcomes": cfg.VISIT_OUTCOMES}
 
 
 class VisitEditIn(BaseModel):
@@ -966,7 +995,7 @@ async def visit_edit(vid: int, body: VisitEditIn, db: AsyncSession = Depends(get
         v = await routes.edit_visit(db, vid, me, body.model_dump())
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
-    return _visit_row(v, await _names(db), True)
+    return await _visit_full(db, v, me, True)
 
 
 class BackIn(BaseModel):
@@ -1020,7 +1049,19 @@ async def _visit_act(db: AsyncSession, fn, *args):
         raise HTTPException(status_code=e.status, detail=e.message)
     if (await sync.get_or_create(db)).writes_enabled:
         _queue_push()
-    return _visit_row(v, await _names(db))
+    me = next(a for a in args if isinstance(a, User))           # (vid, me, …) — the acting user
+    return await _visit_full(db, v, me, False)
+
+
+@router.post("/visits/{vid}/unplan")
+async def visit_unplan(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """A planned visit back to the waiting ones (owner 2026-11-24) — «יציאות לשטח» in writing."""
+    await _need_field(db, me, "write")
+    try:
+        v = await routes.unplan(db, vid, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await _visit_full(db, v, me, True)
 
 
 @router.post("/visits/{vid}/arrive")
@@ -2547,7 +2588,7 @@ async def _file_audit(request: Request, user: User, action: str, f) -> None:
     await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="service_calls", status=200,
                           ip_address=client_ip(request),
                           details={"file_id": f.id, "kind": f.kind, "name": f.filename, "size": f.size, "ticket_id": f.ticket_id,
-                                   "quote_id": f.quote_id, "agreement_id": f.agreement_id})
+                                   "quote_id": f.quote_id, "agreement_id": f.agreement_id, "visit_id": f.visit_id})
 
 
 @router.post("/tickets/{docno}/files")
@@ -2582,6 +2623,28 @@ async def quote_file_upload(quote_id: int, request: Request, kind: str = Form(..
     await _file_audit(request, me, "SERVICE_CALLS_FILE", f)
     t = await db.get(SvcTicket, q.ticket_id)
     return await ticket(t.docno, db, me)
+
+
+@router.post("/visits/{vid}/files")
+async def visit_file_upload(vid: int, request: Request, file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                            me: User = Depends(work_write)):
+    """«תעודת משלוח חתומה» (owner 2026-11-24): the signed delivery note of a visit — its technician (the ticket is his once he was chosen
+    to go out), the ticket's owner, or «יציאות לשטח» in writing. Stays in the portal (never to Priority or the customer)."""
+    v = await db.get(SvcVisit, vid)
+    if v is None:
+        raise HTTPException(status_code=404, detail="הביקור לא נמצא")
+    t = await db.get(SvcTicket, v.ticket_id)
+    if v.technician_id is None or v.status not in ("planned", "done"):
+        raise HTTPException(status_code=409, detail="תעודת משלוח — אחרי שנבחר הטכנאי שיוצא")
+    if not _upload_ok(v, t.owner_id, me, await field_can(db, me, "write")):
+        raise HTTPException(status_code=403, detail="תעודת משלוח — הטכנאי של היציאה, המטפל בקריאה או בהרשאה «יציאות לשטח»")
+    name, data = await _upload_bytes(file)
+    try:
+        f = await svc_files.save(db, me, "delivery", name, data, ticket_id=t.id, visit_id=v.id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _file_audit(request, me, "SERVICE_CALLS_FILE", f)
+    return await _visit_full(db, v, me, await _visit_can_edit(db, v, t, me))
 
 
 @router.post("/agreements/{agreement_id}/files")

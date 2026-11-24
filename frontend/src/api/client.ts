@@ -1739,6 +1739,7 @@ export const api = {
     svcDue: (docno: string, due_at: string | null) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/due`, { due_at }).then(r => r.data),
     svcFileUpload: (docno: string, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/files`, fd).then(r => r.data); },
     svcQuoteFileUpload: (quoteId: number, kind: 'quote' | 'quote_ok', file: File) => { const fd = new FormData(); fd.append('file', file); fd.append('kind', kind); return client.post<SvcTicketCard>(`/service-calls/quotes/${quoteId}/files`, fd).then(r => r.data); },
+    svcVisitFileUpload: (visitId: number, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcVisit>(`/service-calls/visits/${visitId}/files`, fd).then(r => r.data); },
     svcAgreementFileUpload: (agreementId: number, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcAgreements>(`/service-calls/agreements/${agreementId}/files`, fd).then(r => r.data); },
     svcFileRemove: (id: number) => client.delete(`/service-calls/files/${id}`).then(r => r.data),
     svcFileDownload: async (id: number, name: string) => {
@@ -1785,7 +1786,7 @@ export const api = {
     svcRoutesBack: (kind: 'onsite' | 'quote' | 'lab', ids: number[]) => client.post<{ done: string[]; skipped: { docno: string; why: string }[] }>('/service-calls/routes/back', { kind, ids }).then(r => r.data),
     svcPlan: (data: { day: string; user_id: string; visit_ids: number[] }) => client.post<{ planned: number }>('/service-calls/field/plan', data).then(r => r.data),
     svcMyField: (day?: string) => client.get<{ day: string; visits: SvcVisit[]; outcomes: Record<string, string> }>('/service-calls/field/my', { params: { day } }).then(r => r.data),
-    svcVisit: (id: number, act: 'arrive' | 'leave') => client.post<SvcVisit>(`/service-calls/visits/${id}/${act}`).then(r => r.data),
+    svcVisit: (id: number, act: 'arrive' | 'leave' | 'unplan') => client.post<SvcVisit>(`/service-calls/visits/${id}/${act}`).then(r => r.data),
     svcVisitOutcome: (id: number, outcome: string, note?: string) => client.post<SvcVisit>(`/service-calls/visits/${id}/outcome`, { outcome, note }).then(r => r.data),
     svcLabBoard: () => client.get<{ steps: Record<string, string>; can_write: boolean; jobs: SvcLab[] }>('/service-calls/lab').then(r => r.data),
     svcLabStep: (id: number, data: { step: string; part?: string; part_eta?: string; return_how?: string; returned_to?: string }) => client.post<SvcLab>(`/service-calls/lab/${id}/step`, data).then(r => r.data),

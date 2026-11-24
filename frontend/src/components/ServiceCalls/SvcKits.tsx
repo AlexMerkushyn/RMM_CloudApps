@@ -3,7 +3,7 @@
  * «צ'ק-ליסט»: a checklist of the settings or a «נהלי עבודה» procedure of the ticket's company → the chosen items become tasks.
  * «פעולה מוכנה…»: fills a reply / a wait / a task / a checklist — everything is shown and editable; only «ביצוע» runs it.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
     Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, ListSubheader, Menu, MenuItem, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
@@ -76,20 +76,21 @@ export const ChecklistButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicket
     );
 };
 
-/** «פעולה מוכנה…» on my ticket: the form filled from the chosen action, edited, then «ביצוע» */
-export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
+/** «פעולה מוכנה…» on my ticket: the form filled from the chosen action, edited, then «ביצוע». The action is chosen in «עוד» of the
+ *  ticket (owner 2026-11-24, «Service Calls v3») and this dialog opens with it. */
+export const ActionDialog: React.FC<{ t: SvcTicketCard; action: SvcPreparedAction | null; onClose: () => void; onCard: (c: SvcTicketCard) => void }> = ({ t, action, onClose, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();
-    const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-    const [a, setA] = useState<SvcPreparedAction | null>(null);
+    const a = action;
+    const setA = (x: null) => { if (x === null) onClose(); };
     const [f, setF] = useState({ reply: '', wait_reason: '', follow_up_at: '', task_title: '', task_due_at: '' });
     const [items, setItems] = useState<(SvcChecklistItem & { on: boolean })[]>([]);
     const [busy, setBusy] = useState(false);
-    if (!t.mine || !t.actions.length) return null;
-    const open = (x: SvcPreparedAction) => {
-        setAnchor(null); setA(x);
+    useEffect(() => {
+        if (!action) return;
+        const x = action;
         setF({ reply: x.reply, wait_reason: x.wait_reason || '', follow_up_at: localInput(x.follow_up_at), task_title: x.task_title, task_due_at: localInput(x.task_due_at) });
         setItems((x.checklist?.items || []).map(i => ({ ...i, on: true })));
-    };
+    }, [action]);
     const run = async () => {
         if (!a) return;
         setBusy(true);
@@ -108,10 +109,6 @@ export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
     };
     return (
         <>
-            <Tooltip describeChild title="פעולה מוכנה… — ממלאת מראש תשובה ללקוח, המתנה, משימה או צ'ק-ליסט; הכול נערך, ושום דבר לא נשלח לפני «ביצוע»"><Button size="small" color="inherit" onClick={e => setAnchor(e.currentTarget)} data-testid="svc-action">פעולה מוכנה…</Button></Tooltip>
-            <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
-                {t.actions.map(x => <MenuItem key={x.id} onClick={() => open(x)}>{x.title}</MenuItem>)}
-            </Menu>
             <Dialog open={!!a} onClose={() => setA(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>{a?.title}</DialogTitle>
                 <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: '8px !important' }} data-testid="svc-action-form">
@@ -136,7 +133,7 @@ export const ActionButton: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setA(null)}>ביטול</Button>
-                    <Tooltip describeChild title="ביצוע — שולח את התשובה ל-Priority, מעביר ל«ממתינה» ומוסיף את המשימות, לפי מה שמולא בטופס"><span><Button variant="contained" disabled={busy} onClick={run} data-testid="svc-action-run">ביצוע</Button></span></Tooltip>
+                    <Button variant="contained" disabled={busy} onClick={run} data-testid="svc-action-run">ביצוע</Button>
                 </DialogActions>
             </Dialog>
         </>

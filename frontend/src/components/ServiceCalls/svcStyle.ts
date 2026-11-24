@@ -34,3 +34,17 @@ export const SVC = {
 };
 /** The outlined card every block of the module sits in. */
 export const cardSx = { borderRadius: 3, borderColor: SVC.border, boxShadow: SVC.shadow } as const;
+
+/** The tokens of the «Service Calls v3» handoff (owner 2026-11-24, design_handoff_service_calls/README.md). */
+export const V3 = {
+    transferIn: { bg: '#FFF8E1', border: '#FFD54F' },           // a hand-over waiting for me
+    transferOut: { bg: '#E1F5FE', border: '#B3E5FC' },          // my hand-over waiting for the other side
+    route: { bg: '#F7F9FC', border: '#D5DEEA', tile: '#1E3A5F' },
+    urlChip: { bg: '#E8EDF4', fg: '#1E3A5F' },                  // a filter that came from a link
+    newRows: { bg: '#E8F7FD', border: '#B3E5FC', fg: '#0277BD' },
+    note: { border: '#FFD54F', bg: '#FFFDF5', tab: '#FFB300', text: '#8A5A00' },
+    sendOff: '#B3DDF0',
+    incident: { bg: '#FFF5F5', border: '#FFCDD2', badge: '#D32F2F' },
+    tag: '#7B1FA2',
+    menu: { width: 240, radius: '10px', shadow: '0 8px 24px rgba(0,168,232,.16)' },
+} as const;

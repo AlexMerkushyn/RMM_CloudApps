@@ -6,10 +6,10 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-    Box, Button, ButtonBase, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, ListItemIcon, Menu, MenuItem, Paper, Popover, Table, TableBody,
-    TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+    Box, Button, ButtonBase, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, ListItemIcon, Menu, MenuItem, Popover,
+    TextField, Tooltip, Typography,
 } from '@mui/material';
-import { Check as CheckIcon, Circle as CircleIcon } from '@mui/icons-material';
+import { Check as CheckIcon, Circle as CircleIcon, MoreVert as MoreVertIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
@@ -134,47 +134,18 @@ const FixDialog: React.FC<{ who: SvcPresence | null; onClose: () => void; onDone
     );
 };
 
-/** «נוכחות» on «לוח המנהל»: who is on shift, where and how available; a manager fixes with a reason */
-export const PresencePanel: React.FC<{ rows: SvcPresence[]; isManager: boolean; onChange: () => void }> = ({ rows, isManager, onChange }) => {
-    const [fix, setFix] = useState<SvcPresence | null>(null);
-    useEffect(() => {
-        window.addEventListener('svc-presence-changed', onChange);
-        return () => window.removeEventListener('svc-presence-changed', onChange);
-    }, [onChange]);
+/** a manager's menu on a row of «הצוות» (owner 2026-11-24, «Service Calls v3»: the presence table is one with the team) — «תיקון נוכחות…» */
+export const PresenceFixMenu: React.FC<{ who: SvcPresence; onChange: () => void }> = ({ who, onChange }) => {
+    const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+    const [fix, setFix] = useState(false);
     return (
-        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2 }} data-testid="svc-presence-panel">
-            <Typography variant="h6" fontWeight={700} gutterBottom>נוכחות היום</Typography>
-            {rows.length === 0 ? <Typography variant="body2" color="text.secondary">אף אחד עוד לא התחיל יום.</Typography> : (
-                <Table size="small">
-                    <TableHead><TableRow>
-                        <TableCell title="מי התחיל היום יום עבודה">טכנאי</TableCell>
-                        <TableCell title="הזמינות שהטכנאי בחר ב«הנוכחות שלי»">מצב</TableCell>
-                        <TableCell title="איפה הטכנאי עובד היום">איפה</TableCell>
-                        <TableCell title="מאיזו שעה המצב הנוכחי">מאז</TableCell>
-                        <TableCell title="האם הפורטל של הטכנאי פתוח עכשיו — רק סימן טכני, לא נוכחות">פורטל</TableCell>
-                        {isManager && <TableCell />}
-                    </TableRow></TableHead>
-                    <TableBody>
-                        {rows.map(p => (
-                            <TableRow key={p.user_id}>
-                                <TableCell>{p.name}</TableCell>
-                                <TableCell>
-                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                                        <CircleIcon sx={{ fontSize: 10, color: DOT[p.status || ''] || '#bdbdbd' }} />{p.status_label}
-                                        {p.onsite_long && <Tooltip describeChild title="הטכנאי «אצל לקוח» יותר מהזמן שנקבע בהגדרות"><Chip size="small" color="warning" label="זמן רב אצל לקוח" /></Tooltip>}
-                                    </Box>
-                                </TableCell>
-                                <TableCell>{p.place_label || '—'}</TableCell>
-                                <TableCell>{clock(p.since)}</TableCell>
-                                <TableCell sx={{ fontSize: 12, color: p.connection === 'online' ? 'success.main' : 'text.secondary' }}>{CONN[p.connection]}</TableCell>
-                                {isManager && <TableCell><Tooltip describeChild title="תיקון הנוכחות של הטכנאי — מצב או מקום, עם סיבה שנרשמת"><Button size="small" onClick={() => setFix(p)}>תיקון</Button></Tooltip></TableCell>}
-                            </TableRow>
-                        ))}
-                    </TableBody>
-                </Table>
-            )}
-            {fix && <FixDialog who={fix} onClose={() => setFix(null)} onDone={() => { setFix(null); onChange(); }} />}
-        </Paper>
+        <>
+            <Tooltip title="פעולות מנהל"><IconButton size="small" aria-label={`פעולות מנהל — ${who.name}`} onClick={e => setAnchor(e.currentTarget)} data-testid="svc-team-menu"><MoreVertIcon fontSize="small" /></IconButton></Tooltip>
+            <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
+                <MenuItem onClick={() => { setAnchor(null); setFix(true); }}>תיקון נוכחות…</MenuItem>
+            </Menu>
+            {fix && <FixDialog who={who} onClose={() => setFix(false)} onDone={() => { setFix(false); onChange(); }} />}
+        </>
     );
 };
 
