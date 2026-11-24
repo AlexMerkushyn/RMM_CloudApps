@@ -94,7 +94,9 @@ export interface SvcTicketBrief { docno: string; company: string | null; details
     path?: string[]; state_label?: string; active?: boolean; owner_id?: string | null; version?: number }
 export interface SvcVisit { id: number; status: string; can_edit?: boolean; address: string | null; what: string | null; bring: string | null; duration_min: number | null; window: string | null; due_date: string | null; trip_date: string | null; technician: string | null; technician_id: string | null; order_no: number | null; arrived_at: string | null; left_at: string | null; outcome: string | null; outcome_label: string | null; outcome_note: string | null;
     /** owner 2026-11-24: «החזרה ללקוח» — the visit takes the device of a lab job back */
-    delivery?: boolean; ticket?: SvcTicketBrief }
+    delivery?: boolean; ticket?: SvcTicketBrief;
+    /** owner 2026-11-24: «תעודת משלוח חתומה» — the visit's files, and whether this user uploads one (its technician, the owner, «יציאות לשטח») */
+    files?: SvcFile[]; can_upload?: boolean }
 export interface SvcOptions { ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string } }
 export interface SvcNotify {
     enabled: boolean; can_send: boolean;
@@ -109,7 +111,7 @@ export interface SvcAssistResult {
 }
 /** an attachment of the ticket in Priority (owner 2026-11-22): the list comes with the body; the file is read when opened */
 export interface SvcPrioFile { id: number; num: number; name: string; size: number | null; at: string | null; state: 'pending' | 'ready' | 'failed' | 'unavailable' | null; state_label: string; error: string | null }
-export interface SvcFile { id: number; kind: 'internal' | 'quote' | 'quote_ok' | 'agreement'; kind_label: string; name: string; size: number; by: string | null; by_id: string | null; at: string | null; can_remove?: boolean }
+export interface SvcFile { id: number; kind: 'internal' | 'quote' | 'quote_ok' | 'agreement' | 'delivery'; kind_label: string; name: string; size: number; by: string | null; by_id: string | null; at: string | null; can_remove?: boolean }
 export interface SvcQuote { id: number; step: string; step_label: string; description: string | null; amount: number | null; preparer: string | null; due_date: string | null; prio_number: string | null; valid_until: string | null; sent_at: string | null; answered_at: string | null; answer_by: string | null; answer_how: string | null; decline_reason: string | null; next: string[]; ticket?: SvcTicketBrief; files?: SvcFile[];
     open?: boolean; pdf_state?: string | null; pdf_label?: string; pdf_error?: string | null; can_edit?: boolean; pdf_blocked?: boolean }
 /** the quote a lab job prepares by (owner 2026-11-23) */

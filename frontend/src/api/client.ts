@@ -1739,6 +1739,7 @@ export const api = {
     svcDue: (docno: string, due_at: string | null) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/due`, { due_at }).then(r => r.data),
     svcFileUpload: (docno: string, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/files`, fd).then(r => r.data); },
     svcQuoteFileUpload: (quoteId: number, kind: 'quote' | 'quote_ok', file: File) => { const fd = new FormData(); fd.append('file', file); fd.append('kind', kind); return client.post<SvcTicketCard>(`/service-calls/quotes/${quoteId}/files`, fd).then(r => r.data); },
+    svcVisitFileUpload: (visitId: number, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcVisit>(`/service-calls/visits/${visitId}/files`, fd).then(r => r.data); },
     svcAgreementFileUpload: (agreementId: number, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcAgreements>(`/service-calls/agreements/${agreementId}/files`, fd).then(r => r.data); },
     svcFileRemove: (id: number) => client.delete(`/service-calls/files/${id}`).then(r => r.data),
     svcFileDownload: async (id: number, name: string) => {

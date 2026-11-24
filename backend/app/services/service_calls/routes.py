@@ -49,6 +49,7 @@ EVENT_TEXT = {
     "lab_delivered": "המכשיר נמסר ללקוח",
     "onsite": "נדרשת הגעה ללקוח",
     "visit_planned": "תוכננה יציאה",
+    "trip_assigned": "שובצה לטכנאי היוצא",
     "visit_arrived": "הטכנאי הגיע ללקוח",
     "visit_left": "הטכנאי יצא מהלקוח",
     "visit_outcome": "סיכום הביקור",
@@ -258,11 +259,16 @@ async def unplan(db: AsyncSession, vid: int, user: User) -> SvcVisit:
 
 
 async def plan_trip(db: AsyncSession, planner: User, day: date, tech: User, visit_ids: list[int]) -> int:
-    """The chosen visits go to `tech` on `day` in this order; their tickets become theirs (Priority: their login)."""
+    """The chosen visits go to `tech` on `day` in this order; their tickets become theirs (Priority: their login).
+    Owner 2026-11-24: choosing who goes out IS «משויכת» to him — the same as the manager's «שיבוץ ל…» (`manager.assign`): a hand-over
+    waiting on the ticket is cancelled, the former owner's timer stops, the timeline says «שובצה לטכנאי היוצא» and the technician gets
+    the pop-up «שובצה אליך קריאה» (`manager.ASSIGN_EVENTS`; it counts as taken for the SLA). The ticket stays on «יציאות לשטח»."""
     if not visit_ids:
         raise ActionError(422, "לא נבחרו ביקורים")
     visits = {v.id: v for v in (await db.execute(select(SvcVisit).where(SvcVisit.id.in_(visit_ids)))).scalars().all()}
     login = await login_of(db, tech.id)
+    from app.services.service_calls import timer
+    from app.services.service_calls.transfers import cancel_open
     for n, vid in enumerate(visit_ids, start=1):
         v = visits.get(vid)
         if v is None or v.status not in ("pool", "planned"):
@@ -270,8 +276,14 @@ async def plan_trip(db: AsyncSession, planner: User, day: date, tech: User, visi
         v.status, v.trip_date, v.technician_id, v.order_no = "planned", day, tech.id, n
         t = await db.get(SvcTicket, v.ticket_id)
         if t.owner_id != tech.id:
-            await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(owner_id=tech.id, version=SvcTicket.version + 1))
+            before = await db.get(User, t.owner_id) if t.owner_id else None
+            await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(owner_id=tech.id, version=SvcTicket.version + 1, updated_at=_now()))
             await db.refresh(t)
+            await cancel_open(db, t.id, "הקריאה שובצה ליציאה")
+            if before is not None:
+                await timer.stop(db, before, commit=False, only_ticket=t.id, note="הקריאה שובצה ליציאה של טכנאי אחר")
+            _event(db, t, planner, "trip_assigned", {"before": before.username if before else None, "after": tech.username, "to_id": str(tech.id),
+                                                "note": f"יציאה ללקוח {day.strftime('%d/%m/%Y')}"})
         await _enqueue(db, t, planner, None, login)
         _event(db, t, planner, "visit_planned", {"date": day.isoformat(), "technician": tech.username, "order": n})
     await db.commit()

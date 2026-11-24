@@ -18,6 +18,7 @@ import type { SvcMyDay } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { PresenceChip } from '../components/ServiceCalls/SvcPresence';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
+import { DocLink } from '../components/ServiceCalls/SvcDocLink';
 import { StateChip } from '../components/ServiceCalls/SvcStateChip';
 import { PeekLayout } from '../components/ServiceCalls/SvcTicketPeek';
 import { SvcActionDialog } from '../components/ServiceCalls/SvcActionDialog';
@@ -29,7 +30,7 @@ const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0
 const PeekCtx = React.createContext<(docno: string) => void>(() => undefined);
 const T: React.FC<{ d: string }> = ({ d }) => {
     const open = useContext(PeekCtx);
-    return <Link component="button" type="button" onClick={() => open(d)} sx={{ fontFamily: SVC.mono, fontSize: 12.5, verticalAlign: 'baseline' }}><bdi dir="ltr">{d}</bdi></Link>;
+    return <DocLink docno={d} onOpen={open} />;
 };
 
 /** a block of the page; `empty` — nothing to show: the block is one dashed line with that sentence (owner 2026-11-24) */

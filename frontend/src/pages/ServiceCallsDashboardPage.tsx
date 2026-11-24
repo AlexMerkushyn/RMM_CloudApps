@@ -11,7 +11,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link as RouterLink, useLocation, useSearchParams } from 'react-router-dom';
-import { Box, Button, ButtonBase, Chip, CircularProgress, Collapse, Link, MenuItem, Paper, TextField, Tooltip, Typography } from '@mui/material';
+import { Box, Button, ButtonBase, Chip, CircularProgress, Collapse, MenuItem, Paper, TextField, Tooltip, Typography } from '@mui/material';
 import { ExpandLess as LessIcon, ExpandMore as ExpandIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
@@ -22,6 +22,7 @@ import { PresenceFixMenu } from '../components/ServiceCalls/SvcPresence';
 import { PeekLayout } from '../components/ServiceCalls/SvcTicketPeek';
 import { IncidentsPanel } from '../components/ServiceCalls/SvcIncidents';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
+import { DocLink } from '../components/ServiceCalls/SvcDocLink';
 import { SVC, cardSx } from '../components/ServiceCalls/svcStyle';
 
 // owner 2026-11-24 («Service Calls v3» §8): every tile opens what it counts — the queue with the same filter (the queue reads them from the
@@ -242,7 +243,7 @@ const ServiceCallsDashboardPage: React.FC = () => {
                                 <Typography variant="caption" color="text.secondary" sx={{ minWidth: 110 }}>{new Date(x.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</Typography>
                                 <Chip size="small" label={x.label} color={x.rule === 'vip_untaken' ? 'error' : 'warning'} variant="outlined" />
                                 {x.vip && <Tooltip title="קריאת VIP"><StarIcon fontSize="small" color="warning" /></Tooltip>}
-                                <Link component="button" type="button" onClick={() => openT(x.docno)} sx={{ fontFamily: SVC.mono, fontSize: 12.5 }}><bdi dir="ltr">{x.docno}</bdi></Link>
+                                <DocLink docno={x.docno} onOpen={openT} />
                                 <Typography variant="body2" sx={{ flex: 1 }}>{x.company || ''} · {x.details}</Typography>
                             </Box>
                         ))}

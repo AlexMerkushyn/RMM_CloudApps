@@ -3,7 +3,7 @@
  * and a QR link to the ticket — the server leaves out contacts and internal notes. «הדפסה» prints only the receipt (window.print).
  */
 import React, { useState } from 'react';
-import { Box, Button, Dialog, DialogActions, DialogContent, GlobalStyles, Typography, Tooltip } from '@mui/material';
+import { Box, Button, Dialog, DialogActions, DialogContent, GlobalStyles, IconButton, Typography, Tooltip } from '@mui/material';
 import { Print as PrintIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -19,14 +19,17 @@ const Line: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, val
     </Box>
 ) : null);
 
-export const ReceiptButton: React.FC<{ jobId: number }> = ({ jobId }) => {
+/** `icon` — a printer icon only (the boards' cards, «Service Calls v3»: an icon keeps its hover text) */
+export const ReceiptButton: React.FC<{ jobId: number; icon?: boolean }> = ({ jobId, icon }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [r, setR] = useState<Receipt | null>(null);
     const open = async () => { try { setR(await api.svcLabReceipt(jobId)); } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן להכין את הקבלה'), { variant: 'error' }); } };
     const dev = r?.device;
     return (
         <>
-            <Tooltip describeChild title="קבלה להדפסה — קבלה ללקוח על המכשיר שהתקבל, עם קוד QR לקריאה (לצוות); בלי פרטי קשר והערות פנימיות"><Button size="small" startIcon={<PrintIcon />} onClick={open} data-testid="svc-lab-receipt">קבלה להדפסה</Button></Tooltip>
+            {icon
+                ? <Tooltip title="קבלה להדפסה"><IconButton size="small" aria-label="קבלה להדפסה" onClick={e => { e.stopPropagation(); open(); }} data-testid="svc-lab-receipt" sx={{ width: 32, height: 32 }}><PrintIcon fontSize="small" /></IconButton></Tooltip>
+                : <Button size="small" startIcon={<PrintIcon />} onClick={open} data-testid="svc-lab-receipt">קבלה להדפסה</Button>}
             <Dialog open={!!r} onClose={() => setR(null)} maxWidth="sm" fullWidth>
                 <GlobalStyles styles={{ '@media print': { 'body *': { visibility: 'hidden' }, '.svc-receipt, .svc-receipt *': { visibility: 'visible' },
                     '.svc-receipt': { position: 'absolute', insetInlineStart: 0, top: 0, width: '100%' } } }} />
@@ -53,7 +56,7 @@ export const ReceiptButton: React.FC<{ jobId: number }> = ({ jobId }) => {
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setR(null)}>סגירה</Button>
-                    <Tooltip describeChild title="מדפיס רק את הקבלה (או שומר אותה כ-PDF)"><Button variant="contained" startIcon={<PrintIcon />} onClick={() => window.print()}>הדפסה</Button></Tooltip>
+                    <Button variant="contained" startIcon={<PrintIcon />} onClick={() => window.print()}>הדפסה</Button>
                 </DialogActions>
             </Dialog>
         </>

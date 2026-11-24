@@ -34,7 +34,7 @@ from app.services.service_calls import settings as cfg
 
 DONE = ("closed", "final", "cancelled")
 MAX_DAYS = 800                     # a walk over the calendar never goes further (a calendar without working hours)
-TAKE_EVENTS = ("taken", "assigned", "transferred")
+TAKE_EVENTS = ("taken", "assigned", "transferred", "trip_assigned")
 
 
 def _now() -> datetime:

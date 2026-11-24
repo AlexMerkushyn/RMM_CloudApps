@@ -3,7 +3,8 @@
  * (OutboxList) and the messages. The buttons are `SvcTicketActions.tsx`, the reply / note box `SvcComposer.tsx` (owner 2026-11-24).
  */
 import React, { useState } from 'react';
-import { Alert, Box, Button, Chip, Collapse, Link, Tooltip, Typography } from '@mui/material';
+import { TextLink } from './SvcDocLink';
+import { Alert, Box, Button, Chip, Collapse, Tooltip, Typography } from '@mui/material';
 import { ExpandLess as LessIcon, ExpandMore as ExpandIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -57,8 +58,8 @@ export const OutboxList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                     <span>{text}</span>
                     {open ? <LessIcon sx={{ fontSize: 18 }} /> : <ExpandIcon sx={{ fontSize: 18 }} />}
                 </Box>
-                {failed > 0 && t.can_work && <Link component="button" type="button" disabled={busy} onClick={retryAll} data-testid="svc-outbox-retry"
-                    sx={{ fontSize: 13, color: 'error.dark', fontWeight: 600 }}>שוב</Link>}
+                {failed > 0 && t.can_work && <TextLink disabled={busy} onClick={retryAll} testid="svc-outbox-retry"
+                    sx={{ fontSize: 13, color: 'error.dark', fontWeight: 600 }}>שוב</TextLink>}
             </Box>
             {!t.writes_enabled && pending > 0 && (
                 <Alert severity="info" sx={{ my: 0.5, py: 0 }}>הכתיבה ל-Priority כבויה (בהגדרות המודול) — העדכונים ממתינים ויישלחו כשהיא תופעל.</Alert>

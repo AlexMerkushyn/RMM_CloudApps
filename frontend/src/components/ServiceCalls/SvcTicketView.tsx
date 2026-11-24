@@ -113,7 +113,7 @@ const BlockDialog: React.FC<{ open: boolean; title: string; onClose: () => void;
  *  `peek` — the side panel: the route records, «עדכון ללקוח» and Claude open from «עוד» in a dialog (the page shows them as blocks). */
 export const TicketWork: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void; peek?: boolean }> = ({ t, onCard, reload, peek }) => {
     const [open, setOpen] = useState<'' | 'routes' | 'notice' | 'assist'>('');
-    const card = peek ? <RouteCard t={t} onDetails={() => setOpen('routes')} /> : null;
+    const card = peek ? <RouteCard t={t} onDetails={() => setOpen('routes')} reload={reload} /> : null;
     return (
         <>
             <IncidentBanner t={t} />

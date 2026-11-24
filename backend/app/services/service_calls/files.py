@@ -1,7 +1,8 @@
 """
 Files kept by the portal in «קריאות שירות» (stage 5b-1, CONCEPT.md §6.2 / §11 / §13). Nothing here is ever sent to Priority or the customer.
 * KINDS: «internal» — an internal file of a ticket (the «עבודה פנימית» tab, like an internal note); «quote» — the quote's PDF made in
-  Priority (step «נשלחה»); «quote_ok» — the customer's approval (step «אושרה»); «agreement» — the signed service agreement.
+  Priority (step «נשלחה»); «quote_ok» — the customer's approval (step «אושרה»); «agreement» — the signed service agreement;
+  «delivery» — the delivery note the customer signed on a visit (owner 2026-11-24: the visit's technician uploads it; `visit_id`).
 * Only the types in ALLOWED (by extension AND by the first bytes — never HTML / SVG / scripts / programs), ≤ MAX_BYTES.
 * Stored under STORE with a random name (0600); the original name is kept only for the download. Served only through the API
   (`attachment`, the type from ALLOWED, never the browser's) after the permission of the object it belongs to.
@@ -26,7 +27,8 @@ from app.services.service_calls.actions import ActionError
 
 STORE = Path("data/service_calls_files")      # outside data/uploads: nginx serves that folder as /static without a sign-in
 MAX_BYTES = 25 * 1024 * 1024
-KINDS = {"internal": "קובץ פנימי", "quote": "PDF ההצעה", "quote_ok": "אישור הלקוח", "agreement": "ההסכם החתום"}
+KINDS = {"internal": "קובץ פנימי", "quote": "PDF ההצעה", "quote_ok": "אישור הלקוח", "agreement": "ההסכם החתום",
+         "delivery": "תעודת משלוח חתומה"}
 
 _PDF, _PNG, _JPG, _GIF, _ZIP, _OLE = b"%PDF-", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", (b"GIF87a", b"GIF89a"), b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 # extension → (served type, accepted first bytes; None = plain text — no NUL byte and no markup)
@@ -50,7 +52,8 @@ ALLOWED: dict[str, tuple[str, Optional[tuple[bytes, ...]]]] = {
 }
 # the agreement and the quote files are documents — no archives / logs there
 FOR_KIND = {"internal": set(ALLOWED), "quote": {"pdf"}, "quote_ok": {"pdf", "png", "jpg", "jpeg", "gif", "webp", "eml", "msg", "docx"},
-            "agreement": {"pdf", "png", "jpg", "jpeg", "docx", "doc"}}
+            "agreement": {"pdf", "png", "jpg", "jpeg", "docx", "doc"},
+            "delivery": {"pdf", "png", "jpg", "jpeg", "gif", "webp"}}          # a scan or a phone photo
 _MARKUP = (b"<html", b"<script", b"<svg", b"<!doctype", b"<?xml", b"<iframe")
 
 
@@ -97,7 +100,7 @@ def _write(stored: str, data: bytes) -> None:
 
 
 async def save(db: AsyncSession, user: User, kind: str, name: str, data: bytes, *, ticket_id: Optional[int] = None,
-               quote_id: Optional[int] = None, agreement_id: Optional[int] = None) -> SvcFile:
+               quote_id: Optional[int] = None, agreement_id: Optional[int] = None, visit_id: Optional[int] = None) -> SvcFile:
     """Check, store and record one file (the caller already checked the permission on the object). A ticket file is a timeline event."""
     from app.utils.disk_guard import ensure_free_space
     name = clean_name(name)
@@ -106,7 +109,7 @@ async def save(db: AsyncSession, user: User, kind: str, name: str, data: bytes, 
     ensure_free_space(STORE, len(data))
     stored = f"{uuid.uuid4().hex}.{ext_of(name)}"
     await asyncio.to_thread(_write, stored, data)
-    f = SvcFile(kind=kind, ticket_id=ticket_id, quote_id=quote_id, agreement_id=agreement_id, filename=name, stored=stored,
+    f = SvcFile(kind=kind, ticket_id=ticket_id, quote_id=quote_id, agreement_id=agreement_id, visit_id=visit_id, filename=name, stored=stored,
                 size=len(data), mime=mime, sha256=hashlib.sha256(data).hexdigest(), uploaded_by=user.id)
     db.add(f)
     if ticket_id:
@@ -134,7 +137,7 @@ def row(f: SvcFile, names: dict) -> dict:
 
 
 async def of(db: AsyncSession, names: dict, *, ticket_id: Optional[int] = None, quote_id: Optional[int] = None,
-             agreement_id: Optional[int] = None, kinds: tuple[str, ...] = ()) -> list[dict]:
+             agreement_id: Optional[int] = None, visit_id: Optional[int] = None, kinds: tuple[str, ...] = ()) -> list[dict]:
     q = select(SvcFile).where(SvcFile.removed_at.is_(None))
     if ticket_id is not None:
         q = q.where(SvcFile.ticket_id == ticket_id)
@@ -142,6 +145,20 @@ async def of(db: AsyncSession, names: dict, *, ticket_id: Optional[int] = None, 
         q = q.where(SvcFile.quote_id == quote_id)
     if agreement_id is not None:
         q = q.where(SvcFile.agreement_id == agreement_id)
+    if visit_id is not None:
+        q = q.where(SvcFile.visit_id == visit_id)
     if kinds:
         q = q.where(SvcFile.kind.in_(kinds))
     return [row(f, names) for f in (await db.execute(q.order_by(SvcFile.id))).scalars().all()]
+
+
+async def of_visits(db: AsyncSession, names: dict, visit_ids) -> dict:
+    """The visible files of several visits in one query: visit id → rows (the boards list many visits)."""
+    ids = {i for i in visit_ids if i}
+    if not ids:
+        return {}
+    out: dict = {}
+    rows = (await db.execute(select(SvcFile).where(SvcFile.visit_id.in_(ids), SvcFile.removed_at.is_(None)).order_by(SvcFile.id))).scalars().all()
+    for f in rows:
+        out.setdefault(f.visit_id, []).append(row(f, names))
+    return out

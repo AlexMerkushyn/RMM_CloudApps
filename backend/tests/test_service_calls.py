@@ -2752,6 +2752,62 @@ def test_files_internal_quote_agreement(env, monkeypatch, tmp_path):
     assert c.delete(f"/api/service-calls/files/{af['id']}", headers=h["contract"]).json()["ok"]
 
 
+def test_trip_assigns_and_delivery_note(env, monkeypatch, tmp_path):
+    """Owner 2026-11-24: choosing who goes out on «יציאות לשטח» is «משויכת» to him — the former owner's timer stops, the timeline says
+    «שובצה לטכנאי היוצא», he gets the pop-up; then the visit's technician (or the ticket's owner, or «יציאות לשטח» in writing) uploads
+    the signed delivery note («תעודת משלוח חתומה» — a scan or a photo), kept with the visit."""
+    from app.routers import service_calls as router
+    from app.services.service_calls import files as svc_files
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    monkeypatch.setattr(svc_files, "STORE", tmp_path)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000261", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    url = "/api/service-calls/tickets/SVT26000261"
+    get = lambda who: c.get(url, headers=h[who]).json()
+    c.post(f"{url}/take", headers=h["worker"], json={"version": get("worker")["version"]})
+    card = c.post(f"{url}/onsite", headers=h["worker"], json={"version": get("worker")["version"], "what": "החלפת מדפסת", "address": "הרצל 1"}).json()
+    vid = card["visit"]["id"]
+    c.post(f"{url}/timer/start", headers=h["worker"], json={})               # the owner works on it while it waits for a trip
+    assert c.get("/api/service-calls/timer", headers=h["worker"]).json()["docno"] == "SVT26000261"
+    assert card["visit"]["can_upload"] is False and card["visit"]["files"] == []
+    pdf = b"%PDF-1.4\n%test\n"
+    up = lambda who, name="dn.pdf", data=pdf: c.post(f"/api/service-calls/visits/{vid}/files", headers=h[who], files={"file": (name, data)})
+    assert up("worker").status_code == 409                                     # nobody chosen to go out yet
+    today = routes.today_il().isoformat()
+    assert c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid]}).json() == {"planned": 1}
+    card = get("other")
+    assert card["owner"] == f"{PREFIX}_other" and card["mine"] and card["state"] == "onsite"
+    assert any(e["kind"] == "trip_assigned" and e["text"] == "שובצה לטכנאי היוצא" for e in card["events"])
+    assert c.get("/api/service-calls/timer", headers=h["worker"]).json() == {"running": False}   # the former owner's timer stopped
+    pop = c.get("/api/service-calls/assigned/mine", headers=h["other"]).json()["items"]
+    assert [i["docno"] for i in pop] == ["SVT26000261"] and pop[0]["note"].startswith("יציאה ללקוח")
+    assert "SVT26000261" in [r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True}).json()["rows"]]
+    # the delivery note
+    assert card["visit"]["can_upload"] is True and get("worker")["visit"]["can_upload"] is False
+    assert up("worker").status_code == 403                                     # no longer his, no «יציאות לשטח»
+    assert up("tech").status_code == 403                                       # read only
+    assert up("other", "dn.zip", b"PK\x03\x04").status_code == 422             # a scan or a photo only
+    v = up("other", "תעודה.jpg", b"\xff\xd8\xff\xe0xx").json()
+    assert [(f["kind"], f["kind_label"]) for f in v["files"]] == [("delivery", "תעודת משלוח חתומה")] and v["can_upload"]
+    assert up("fieldrw").status_code == 200
+    my = c.get("/api/service-calls/field/my", headers=h["other"]).json()
+    assert len(my["visits"][0]["files"]) == 2 and my["visits"][0]["can_upload"]
+    board = c.get("/api/service-calls/field", headers=h["fieldrw"]).json()
+    assert len([v for v in board["planned"] if v["id"] == vid][0]["files"]) == 2
+    card = get("other")
+    assert len(card["visit"]["files"]) == 2 and card["files"] == [] and any(e["kind"] == "file" for e in card["events"])
+    fid = card["visit"]["files"][0]["id"]
+    assert c.get(f"/api/service-calls/files/{fid}", headers=h["tech"]).status_code == 200
+    # planning the same technician again is not a new assignment
+    c.post(f"/api/service-calls/visits/{vid}/unplan", headers=h["fieldrw"])
+    c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid]})
+    assert len([e for e in get("other")["events"] if e["kind"] == "trip_assigned"]) == 1
+
+
 def test_ai_assist_option(env, monkeypatch):
     """5c-2: Claude for a ticket is an option (off → 409); the text sent is scrubbed (names, phones, e-mails, passwords, the number);
     a summary / a draft (writers only) / similar closed tickets come back as suggestions — nothing stored or sent; audited."""

@@ -633,10 +633,12 @@ class SvcFile(Base):
     __tablename__ = "svc_files"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
-    kind = Column(String(12), nullable=False, index=True)       # files.KINDS: internal / quote / quote_ok / agreement
+    kind = Column(String(12), nullable=False, index=True)       # files.KINDS: internal / quote / quote_ok / agreement / delivery
     ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=True, index=True)
     quote_id = Column(BigInteger, ForeignKey("svc_quotes.id", ondelete="CASCADE"), nullable=True, index=True)
     agreement_id = Column(Integer, ForeignKey("svc_agreements.id", ondelete="CASCADE"), nullable=True, index=True)
+    # owner 2026-11-24: «תעודת משלוח חתומה» (kind «delivery») belongs to the visit it was signed on
+    visit_id = Column(BigInteger, ForeignKey("svc_visits.id", ondelete="CASCADE"), nullable=True, index=True)
     filename = Column(String(255), nullable=False)
     stored = Column(String(64), nullable=False, unique=True)
     size = Column(BigInteger, nullable=False)
