@@ -2806,6 +2806,19 @@ def test_trip_assigns_and_delivery_note(env, monkeypatch, tmp_path):
     c.post(f"/api/service-calls/visits/{vid}/unplan", headers=h["fieldrw"])
     c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid]})
     assert len([e for e in get("other")["events"] if e["kind"] == "trip_assigned"]) == 1
+    # a visit added later the same day goes to the end of his lane (owner 2026-11-24: the order goes on, it does not start at 1 again)
+    async def second_visit():
+        from app.models.service_calls import SvcTicket as T, SvcVisit as V
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(T).where(T.docno == "SVT26000261"))).scalars().first()
+            v = V(ticket_id=t.id, status="pool", address="הרצל 2", what="עוד ביקור")
+            db.add(v)
+            await db.commit()
+            return v.id
+    vid2 = c.portal.call(second_visit)
+    c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
+    orders = {v["id"]: v["order_no"] for v in c.get("/api/service-calls/field/my", headers=h["other"]).json()["visits"]}
+    assert orders[vid] == 1 and orders[vid2] == 2
 
 
 def test_ai_assist_option(env, monkeypatch):

@@ -356,7 +356,21 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('«יציאות לשטח»: «העברה ל…» — הצעת מחיר / מעבדה / תור', await page.getByTestId('svc-move-to-quote').count() === 1 && await page.getByTestId('svc-move-to-lab').count() === 1 && await page.getByTestId('svc-move-to-onsite').count() === 0);
             await page.keyboard.press('Escape');
             await page.getByTestId('svc-move-to-queue').waitFor({ state: 'detached', timeout: 10000 });
+            // «Service Calls Boards» (owner 2026-11-24): the segmented control with counts; a row opens its record beside the board —
+            // the stepper and the fields; «פתיחת הקריאה» opens the ticket, Esc goes back to the record, Esc again closes it
+            check('boards: the four boards as a segmented control with counts', /יציאות לשטח\s*\d+/.test(await page.getByTestId('svc-board-seg').innerText()));
+            await item.locator('p').first().click();
+            await page.getByTestId('svc-route-panel').waitFor({ timeout: 10000 });
+            check('a pool row opens its record: the stepper, the fields', await page.getByTestId('svc-route-stepper').count() === 1 && (await page.getByTestId('svc-route-fields').innerText()).includes('הרצל 1'));
+            await page.getByTestId('svc-route-open-ticket').click();
+            await page.getByTestId('svc-peek').waitFor({ timeout: 15000 });
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-route-panel').waitFor({ timeout: 10000 });
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-route-panel').waitFor({ state: 'detached', timeout: 10000 });
+            check('«פתיחת הקריאה» → the ticket; Esc back to the record, Esc closes', true);
             await item.getByRole('checkbox').check();
+            check('the picked visit is a dashed draft in the chosen technician\'s lane', await page.getByTestId('svc-plan-draft').count() === 1);
             await page.getByTestId('svc-plan').click();
             await page.getByText(/תוכננו 1 ביקורים/).waitFor();
             await page.getByRole('tab', { name: 'היציאה שלי', exact: true }).click();
@@ -375,7 +389,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await visit.getByTestId('svc-delivery-upload-input').setInputFiles({ name: 'delivery-e2e.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%e2e\n') });
             await visit.getByText('delivery-e2e.pdf').first().waitFor({ timeout: 10000 });
             check('«היציאה שלי»: the signed delivery note is kept with the visit', true);
-            await visit.getByRole('button', { name: 'סיכום הביקור…' }).click();
+            await visit.getByRole('button', { name: 'סיכום הביקור', exact: true }).click();
             // owner 2026-11-24: «נפתר במקום» closes the ticket — the button says so; the summary is a dialog («Service Calls v3» look)
             await page.getByTestId('svc-outcome-dialog').waitFor();
             check('the visit summary dialog says it closes the ticket', (await page.getByTestId('svc-outcome-dialog-ok').innerText()).includes('סגירת הקריאה'));

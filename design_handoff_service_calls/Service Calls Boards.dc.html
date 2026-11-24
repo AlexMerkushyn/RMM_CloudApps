@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>body{margin:0;background:#FAFBFC;font-family:Rubik,system-ui,sans-serif;color:#1A2332}a{color:#00A8E8;text-decoration:none;font-weight:500}a:hover{color:#0277BD}*{box-sizing:border-box}textarea,input,select,button{font-family:inherit}</style>
+</helmet>
+<div dir="rtl" style="height:100vh;overflow:hidden;display:flex;flex-direction:column;font-family:Rubik,system-ui,sans-serif;font-size:14px;color:#1A2332;">
+
+  <header style="flex-shrink:0;background:linear-gradient(135deg, rgba(30,58,95,0.95) 0%, rgba(0,168,232,0.9) 100%);box-shadow:0 4px 20px rgba(0,168,232,0.25);color:#fff;display:flex;align-items:center;gap:16px;padding:0 20px;height:60px;position:relative;z-index:5;">
+    <img src="frontend/src/assets/logo.png" alt="CloudApps" style="height:32px;filter:brightness(0) invert(1);">
+    <nav style="display:flex;align-items:stretch;gap:4px;height:100%;flex:1;min-width:0;overflow:hidden;">
+      <sc-for list="{{ navItems }}" as="n" hint-placeholder-count="9">
+        <div style="display:flex;align-items:center;padding:0 10px;font-size:14px;white-space:nowrap;cursor:pointer;color:{{ n.color }};font-weight:{{ n.weight }};border-bottom:{{ n.border }};" style-hover="background:rgba(255,255,255,0.1);">{{ n.label }}</div>
+      </sc-for>
+    </nav>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div style="display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;background:rgba(255,255,255,0.14);font-size:12.5px;"><span style="width:8px;height:8px;border-radius:50%;background:#69F0AE;"></span>זמין · משרד</div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <div style="width:28px;height:28px;border-radius:50%;border:2px solid rgba(255,255,255,0.7);background:#1E3A5F;font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center;">A</div>
+        <span style="font-weight:500;">alex</span>
+      </div>
+    </div>
+  </header>
+
+  <div style="flex-shrink:0;background:#fff;border-bottom:1px solid #E3F2FD;padding:12px 24px 0;display:flex;flex-direction:column;gap:6px;">
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <h1 style="margin:0;font-size:22px;font-weight:700;">קריאות שירות</h1>
+      <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:#546E7A;"><span style="width:7px;height:7px;border-radius:50%;background:#00C853;"></span>עודכן מ-Priority לפני דקה</div>
+    </div>
+    <div style="display:flex;gap:4px;overflow-x:auto;">
+      <sc-for list="{{ moduleTabs }}" as="t" hint-placeholder-count="6">
+        <div style="padding:9px 14px;font-size:14px;cursor:pointer;white-space:nowrap;color:{{ t.color }};font-weight:{{ t.weight }};border-bottom:2px solid {{ t.line }};" style-hover="color:#0277BD;">{{ t.label }}</div>
+      </sc-for>
+    </div>
+  </div>
+
+  <div style="flex:1;min-height:0;display:flex;gap:16px;padding:16px 24px;">
+
+    <sc-if value="{{ panelOpen }}" hint-placeholder-val="{{ false }}">
+      <aside style="width:440px;flex-shrink:0;height:100%;background:#fff;border:1px solid #E3F2FD;border-radius:12px;box-shadow:0 2px 8px rgba(0,168,232,0.08);display:flex;flex-direction:column;overflow:hidden;">
+        <div style="flex-shrink:0;padding:12px 12px 12px 16px;border-bottom:1px solid #E3F2FD;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:600;display:flex;align-items:center;background:{{ p.kindBg }};color:{{ p.kindFg }};">{{ p.kindLabel }}</span>
+            <span style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#546E7A;direction:ltr;">{{ p.docno }}</span>
+            <sc-if value="{{ p.vip }}" hint-placeholder-val="{{ false }}"><span style="height:22px;padding:0 7px;border-radius:6px;background:#FFF4D6;color:#8A5A00;font-size:12px;font-weight:600;display:flex;align-items:center;">★ VIP</span></sc-if>
+            <div onClick="{{ closePanel }}" title="סגירה (Esc)" style="margin-right:auto;width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer;" style-hover="background:#E1F5FE;">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#546E7A" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+            </div>
+          </div>
+          <h2 style="margin:0;font-size:18px;font-weight:600;line-height:1.35;">{{ p.title }}</h2>
+          <div style="display:flex;gap:4px 12px;flex-wrap:wrap;font-size:13px;color:#546E7A;align-items:center;">
+            <a href="#">{{ p.company }}</a>
+            <sc-if value="{{ p.hasPath }}" hint-placeholder-val="{{ false }}">
+              <span style="display:flex;align-items:center;gap:4px;font-size:12px;color:#78909C;">הגיעה מ:<sc-for list="{{ p.path }}" as="x" hint-placeholder-count="1"><span style="height:20px;padding:0 7px;border-radius:10px;background:#EEF2F7;color:#1E3A5F;display:flex;align-items:center;">{{ x }}</span></sc-for></span>
+            </sc-if>
+          </div>
+        </div>
+
+        <div style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;">
+          <div style="padding:16px;display:flex;flex-direction:column;gap:14px;border-bottom:1px solid #E3F2FD;">
+            <div style="display:flex;align-items:flex-start;overflow:hidden;">
+              <sc-for list="{{ p.steps }}" as="s" hint-placeholder-count="5">
+                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;position:relative;">
+                  <div style="position:absolute;top:8px;left:50%;width:100%;height:2px;background:{{ s.lineColor }};"></div>
+                  <span style="position:relative;width:18px;height:18px;border-radius:50%;background:{{ s.dotBg }};border:2px solid {{ s.dotBorder }};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;">{{ s.mark }}</span>
+                  <span style="font-size:11.5px;text-align:center;color:{{ s.color }};font-weight:{{ s.weight }};line-height:1.25;">{{ s.label }}</span>
+                </div>
+              </sc-for>
+            </div>
+            <sc-if value="{{ p.hasAlert }}" hint-placeholder-val="{{ false }}">
+              <div style="padding:9px 12px;border-radius:8px;background:#FFF5F5;border:1px solid #FFCDD2;color:#C62828;font-size:13px;">{{ p.alert }}</div>
+            </sc-if>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <sc-for list="{{ p.actions }}" as="b" hint-placeholder-count="2">
+                <div onClick="{{ b.onClick }}" style="height:36px;padding:0 16px;border-radius:8px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:{{ b.weight }};background:{{ b.bg }};color:{{ b.fg }};border:{{ b.border }};">{{ b.label }}</div>
+              </sc-for>
+            </div>
+          </div>
+          <div style="padding:14px 16px;display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;border-bottom:1px solid #E3F2FD;">
+            <sc-for list="{{ p.fields }}" as="f" hint-placeholder-count="6">
+              <div style="display:flex;flex-direction:column;gap:1px;min-width:0;grid-column:{{ f.span }};"><span style="font-size:12px;color:#78909C;">{{ f.label }}</span><span style="font-size:13.5px;word-break:break-word;color:{{ f.color }};">{{ f.value }}</span></div>
+            </sc-for>
+          </div>
+          <sc-if value="{{ p.hasFiles }}" hint-placeholder-val="{{ false }}">
+            <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #E3F2FD;">
+              <span style="font-size:14px;font-weight:600;">מסמכים</span>
+              <sc-for list="{{ p.files }}" as="d" hint-placeholder-count="1">
+                <div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #EEF4F8;border-radius:8px;font-size:13px;cursor:pointer;" style-hover="background:#F5F9FC;"><span style="font-family:'JetBrains Mono',monospace;font-size:10.5px;color:#fff;background:{{ d.color }};border-radius:4px;padding:2px 5px;">{{ d.ext }}</span><span style="flex:1;">{{ d.name }}</span><span style="color:#78909C;font-size:12px;">{{ d.meta }}</span></div>
+              </sc-for>
+            </div>
+          </sc-if>
+        </div>
+
+        <div style="flex-shrink:0;border-top:1px solid #E3F2FD;padding:10px 16px;display:flex;align-items:center;gap:6px;">
+          <div style="height:32px;padding:0 12px;border-radius:8px;display:flex;align-items:center;gap:6px;color:#0277BD;font-size:13px;font-weight:500;cursor:pointer;" style-hover="background:#E1F5FE;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#0277BD" stroke-width="2"><path d="M14 4h6v6M20 4l-8 8M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"></path></svg>פתיחת הקריאה</div>
+          <div onClick="{{ onEdit }}" style="height:32px;padding:0 12px;border-radius:8px;display:flex;align-items:center;color:#546E7A;font-size:13px;cursor:pointer;" style-hover="background:#F5F9FC;">עריכה</div>
+          <sc-if value="{{ p.canBack }}" hint-placeholder-val="{{ true }}"><div onClick="{{ backOne }}" style="margin-right:auto;height:32px;padding:0 12px;border-radius:8px;display:flex;align-items:center;color:#546E7A;font-size:13px;cursor:pointer;" style-hover="background:#F5F9FC;">החזרה לתור</div></sc-if>
+        </div>
+      </aside>
+    </sc-if>
+
+    <div style="flex:1;min-width:0;height:100%;display:flex;flex-direction:column;gap:12px;">
+      <div style="flex-shrink:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;background:#EEF2F7;border-radius:10px;padding:3px;">
+          <sc-for list="{{ boardTabs }}" as="t" hint-placeholder-count="4">
+            <div onClick="{{ t.onClick }}" style="height:34px;padding:0 14px;border-radius:8px;display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13.5px;background:{{ t.bg }};color:{{ t.fg }};font-weight:{{ t.weight }};box-shadow:{{ t.shadow }};white-space:nowrap;">{{ t.label }}<span style="font-size:12px;color:#78909C;font-weight:400;">{{ t.count }}</span></div>
+          </sc-for>
+        </div>
+        <sc-if value="{{ showSearch }}" hint-placeholder-val="{{ true }}">
+          <div style="flex:0 1 300px;display:flex;align-items:center;gap:8px;height:36px;border:1px solid #CFD8DC;border-radius:8px;padding:0 10px;background:#fff;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#78909C" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4-4"></path></svg>
+            <input value="{{ query }}" onChange="{{ onQuery }}" placeholder="{{ searchPh }}" style="flex:1;min-width:0;border:0;outline:0;font-size:13.5px;background:transparent;color:#1A2332;">
+          </div>
+        </sc-if>
+        <span style="margin-right:auto;font-size:12.5px;color:#78909C;">{{ boardHint }}</span>
+      </div>
+
+      <sc-if value="{{ hasSel }}" hint-placeholder-val="{{ false }}">
+        <div style="flex-shrink:0;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;background:#E1F5FE;border:1px solid #B3E5FC;font-size:13px;">
+          <span style="font-weight:600;color:#01579B;">{{ selCount }} נבחרו</span>
+          <div onClick="{{ backSelected }}" style="height:30px;padding:0 12px;border-radius:8px;background:#fff;border:1px solid #B3E5FC;color:#0277BD;font-weight:500;display:flex;align-items:center;cursor:pointer;">החזרה לתור</div>
+          <span style="color:#546E7A;font-size:12.5px;">{{ backHint }}</span>
+          <span onClick="{{ clearSel }}" style="margin-right:auto;color:#546E7A;cursor:pointer;">ביטול בחירה</span>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ isField }}" hint-placeholder-val="{{ true }}">
+        <div style="flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr);gap:16px;">
+          <section style="min-height:0;background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+            <div style="flex-shrink:0;display:flex;align-items:baseline;gap:10px;padding:14px 16px 10px;">
+              <h2 style="margin:0;font-size:16px;font-weight:600;">ממתינות להגעה</h2><span style="font-size:13px;color:#546E7A;">{{ poolCount }}</span>
+              <span style="margin-right:auto;font-size:12px;color:#78909C;">VIP ראשונות, אחר כך לפי «עד תאריך»</span>
+            </div>
+            <div style="flex:1;min-height:0;overflow-y:auto;">
+              <sc-for list="{{ pool }}" as="v" hint-placeholder-count="5">
+                <div onClick="{{ v.onOpen }}" style="display:flex;gap:12px;padding:12px 16px;border-top:1px solid #EEF4F8;cursor:pointer;background:{{ v.bg }};box-shadow:{{ v.edge }};" style-hover="background:#F5F9FC;">
+                  <div onClick="{{ v.onPick }}" style="width:24px;height:24px;flex-shrink:0;border-radius:{{ v.pickRadius }};border:1.5px solid {{ v.pickBorder }};background:{{ v.pickBg }};color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:2px;">{{ v.pickMark }}</div>
+                  <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;">
+                    <div style="display:flex;align-items:baseline;gap:8px;min-width:0;">
+                      <sc-if value="{{ v.vip }}" hint-placeholder-val="{{ false }}"><span style="color:#FFB300;font-size:14px;">★</span></sc-if>
+                      <span style="font-weight:600;white-space:nowrap;">{{ v.address }}</span><span style="color:#546E7A;font-size:13px;white-space:nowrap;">{{ v.city }}</span>
+                      <span style="margin-right:auto;font-size:12.5px;font-weight:500;color:{{ v.dueColor }};white-space:nowrap;">{{ v.dueText }}</span>
+                    </div>
+                    <span style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ v.what }}</span>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;color:#546E7A;">
+                      <span style="font-family:'JetBrains Mono',monospace;color:#0277BD;">{{ v.docno }}</span><span>· {{ v.company }}</span>
+                      <sc-for list="{{ v.meta }}" as="m" hint-placeholder-count="2"><span style="height:20px;padding:0 7px;border-radius:10px;background:#F1F4F8;display:flex;align-items:center;">{{ m }}</span></sc-for>
+                    </div>
+                  </div>
+                </div>
+              </sc-for>
+            </div>
+          </section>
+
+          <section style="min-height:0;background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+            <div style="flex-shrink:0;padding:14px 16px;display:flex;flex-direction:column;gap:10px;border-bottom:1px solid #E3F2FD;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <h2 style="margin:0;font-size:16px;font-weight:600;flex:1;">תכנון יציאה</h2>
+                <input type="date" value="{{ planDate }}" onChange="{{ onDate }}" style="height:32px;border:1px solid #CFD8DC;border-radius:8px;padding:0 8px;font-size:13px;color:#1A2332;">
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <sc-for list="{{ techChips }}" as="t" hint-placeholder-count="4">
+                  <div onClick="{{ t.onClick }}" style="height:32px;padding:0 10px 0 6px;border-radius:16px;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;border:1px solid {{ t.border }};background:{{ t.bg }};color:{{ t.fg }};font-weight:{{ t.weight }};">
+                    <span style="width:22px;height:22px;border-radius:50%;background:{{ t.avBg }};color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;">{{ t.init }}</span>{{ t.name }}<span style="width:6px;height:6px;border-radius:50%;background:{{ t.dot }};"></span>
+                  </div>
+                </sc-for>
+              </div>
+            </div>
+            <div style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:14px;">
+              <sc-for list="{{ lanes }}" as="l" hint-placeholder-count="3">
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span style="width:22px;height:22px;border-radius:50%;background:{{ l.avBg }};color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;">{{ l.init }}</span>
+                    <span style="font-weight:600;font-size:13.5px;">{{ l.name }}</span>
+                    <span style="font-size:12px;color:#78909C;">{{ l.sum }}</span>
+                    <sc-if value="{{ l.active }}" hint-placeholder-val="{{ false }}"><span style="margin-right:auto;font-size:11.5px;color:#0277BD;font-weight:500;">מתכננים עכשיו</span></sc-if>
+                  </div>
+                  <div style="display:flex;flex-direction:column;border-right:2px solid {{ l.rail }};margin-right:10px;padding-right:12px;gap:6px;">
+                    <sc-for list="{{ l.items }}" as="i" hint-placeholder-count="1">
+                      <div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;border:1px {{ i.borderStyle }} {{ i.border }};background:{{ i.bg }};font-size:13px;">
+                        <span style="width:20px;height:20px;border-radius:50%;background:{{ i.numBg }};color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;">{{ i.n }}</span>
+                        <div style="flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ i.address }}</span><span style="font-size:11.5px;color:#78909C;"><span style="font-family:'JetBrains Mono',monospace;">{{ i.docno }}</span> · {{ i.dur }}</span></div>
+                        <span style="font-size:11.5px;color:{{ i.tagColor }};white-space:nowrap;">{{ i.tag }}</span>
+                      </div>
+                    </sc-for>
+                    <sc-if value="{{ l.empty }}" hint-placeholder-val="{{ false }}"><span style="font-size:12.5px;color:#90A4AE;padding:4px 0;">אין ביקורים ביום הזה</span></sc-if>
+                  </div>
+                </div>
+              </sc-for>
+            </div>
+            <div style="flex-shrink:0;border-top:1px solid #E3F2FD;padding:12px 16px;display:flex;align-items:center;gap:10px;">
+              <span style="flex:1;font-size:13px;color:#546E7A;">{{ planSummary }}</span>
+              <div onClick="{{ onPlan }}" style="height:36px;padding:0 18px;border-radius:8px;background:{{ planBg }};color:#fff;font-weight:600;display:flex;align-items:center;cursor:pointer;">{{ planLabel }}</div>
+            </div>
+          </section>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ isMy }}" hint-placeholder-val="{{ false }}">
+        <div style="flex:1;min-height:0;overflow-y:auto;">
+          <div style="max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:12px;padding-bottom:12px;">
+            <div style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:baseline;gap:10px;"><span style="font-size:16px;font-weight:600;">היציאה שלי · היום</span><span style="font-size:13px;color:#546E7A;">{{ myProgress }}</span></div>
+              <div style="display:flex;gap:4px;">
+                <sc-for list="{{ myBar }}" as="b" hint-placeholder-count="3"><div style="flex:1;height:6px;border-radius:3px;background:{{ b }};"></div></sc-for>
+              </div>
+            </div>
+            <sc-for list="{{ myVisits }}" as="v" hint-placeholder-count="3">
+              <div style="background:#fff;border:1px solid {{ v.border }};border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;box-shadow:{{ v.shadow }};opacity:{{ v.opacity }};">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span style="width:28px;height:28px;border-radius:50%;background:{{ v.numBg }};color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;">{{ v.numMark }}</span>
+                  <div style="flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3;">
+                    <span style="font-size:15px;font-weight:600;">{{ v.company }}</span>
+                    <span onClick="{{ v.onOpen }}" style="font-size:12px;color:#0277BD;cursor:pointer;"><span style="font-family:'JetBrains Mono',monospace;">{{ v.docno }}</span> · {{ v.details }}</span>
+                  </div>
+                  <span style="height:24px;padding:0 9px;border-radius:12px;font-size:12px;font-weight:500;display:flex;align-items:center;background:{{ v.stBg }};color:{{ v.stFg }};white-space:nowrap;">{{ v.stLabel }}</span>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center;font-size:13.5px;">
+                  <span>{{ v.address }}<span style="color:#78909C;">{{ v.window }}</span></span>
+                  <a href="#" style="height:32px;padding:0 12px;border-radius:8px;background:#E1F5FE;display:flex;align-items:center;gap:6px;font-size:13px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#0277BD" stroke-width="2"><path d="M3 11l18-8-8 18-2-8z"></path></svg>ניווט</a>
+                  <span>{{ v.contact }} · <bdi dir="ltr">{{ v.phone }}</bdi></span>
+                  <a href="#" style="height:32px;padding:0 12px;border-radius:8px;background:#E3F8EC;color:#00733A;display:flex;align-items:center;gap:6px;font-size:13px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="#00733A"><path d="M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"></path></svg>חיוג</a>
+                </div>
+                <div style="padding:10px 12px;border-radius:8px;background:#F5F9FC;font-size:13.5px;line-height:1.5;display:flex;flex-direction:column;gap:2px;">
+                  <span>{{ v.what }}</span>
+                  <sc-if value="{{ v.hasBring }}" hint-placeholder-val="{{ false }}"><span style="font-size:12.5px;color:#546E7A;">לקחת: {{ v.bring }}</span></sc-if>
+                </div>
+                <sc-if value="{{ v.isPlanned }}" hint-placeholder-val="{{ false }}">
+                  <div onClick="{{ v.onArrive }}" style="height:44px;border-radius:10px;background:linear-gradient(135deg,#00A8E8 0%,#00D4FF 100%);color:#fff;font-weight:600;font-size:15px;display:flex;align-items:center;justify-content:center;cursor:pointer;">הגעתי</div>
+                </sc-if>
+                <sc-if value="{{ v.isArrived }}" hint-placeholder-val="{{ false }}">
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <span style="display:flex;align-items:center;gap:6px;height:44px;padding:0 12px;border-radius:10px;background:#FFF8E1;color:#8A5A00;font-weight:600;font-size:13.5px;"><span style="width:8px;height:8px;border-radius:50%;background:#FFB300;"></span>באתר מ-{{ v.arrived }}</span>
+                    <div onClick="{{ v.onSummary }}" style="flex:1;height:44px;border-radius:10px;background:linear-gradient(135deg,#00A8E8 0%,#00D4FF 100%);color:#fff;font-weight:600;font-size:15px;display:flex;align-items:center;justify-content:center;cursor:pointer;">סיכום הביקור</div>
+                    <div onClick="{{ v.onLeave }}" style="height:44px;padding:0 14px;border-radius:10px;border:2px solid #00A8E8;color:#0277BD;font-weight:500;display:flex;align-items:center;cursor:pointer;">יצאתי</div>
+                  </div>
+                </sc-if>
+                <sc-if value="{{ v.isLeft }}" hint-placeholder-val="{{ false }}">
+                  <div onClick="{{ v.onSummary }}" style="height:44px;border-radius:10px;background:linear-gradient(135deg,#00A8E8 0%,#00D4FF 100%);color:#fff;font-weight:600;font-size:15px;display:flex;align-items:center;justify-content:center;cursor:pointer;">סיכום הביקור</div>
+                </sc-if>
+                <sc-if value="{{ v.isDone }}" hint-placeholder-val="{{ false }}">
+                  <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#00733A;"><span style="font-weight:600;">✓ {{ v.outcome }}</span><span style="color:#78909C;">{{ v.doneAt }}</span></div>
+                </sc-if>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ isLab }}" hint-placeholder-val="{{ false }}">
+        <div style="flex:1;min-height:0;display:grid;grid-template-columns:repeat(5,minmax(200px,1fr));gap:12px;overflow-x:auto;">
+          <sc-for list="{{ labCols }}" as="col" hint-placeholder-count="5">
+            <section style="min-height:0;background:#F1F4F8;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+              <div style="flex-shrink:0;display:flex;align-items:center;gap:8px;padding:12px 12px 8px;">
+                <span style="width:8px;height:8px;border-radius:50%;background:{{ col.dot }};"></span>
+                <span style="font-weight:600;font-size:13.5px;">{{ col.label }}</span><span style="font-size:12.5px;color:#78909C;">{{ col.count }}</span>
+              </div>
+              <div style="flex:1;min-height:0;overflow-y:auto;padding:0 8px 8px;display:flex;flex-direction:column;gap:8px;">
+                <sc-for list="{{ col.items }}" as="j" hint-placeholder-count="2">
+                  <div onClick="{{ j.onOpen }}" style="background:#fff;border:1px solid {{ j.border }};border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;cursor:pointer;box-shadow:{{ j.shadow }};" style-hover="box-shadow:0 4px 14px rgba(0,168,232,0.14);">
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <div onClick="{{ j.onSel }}" style="width:16px;height:16px;border-radius:4px;border:1.5px solid {{ j.cBorder }};background:{{ j.cBg }};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;">{{ j.cMark }}</div>
+                      <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#0277BD;">{{ j.docno }}</span>
+                      <sc-if value="{{ j.vip }}" hint-placeholder-val="{{ false }}"><span style="color:#FFB300;font-size:13px;">★</span></sc-if>
+                      <span style="margin-right:auto;font-size:11.5px;font-weight:600;color:{{ j.daysColor }};">{{ j.daysText }}</span>
+                    </div>
+                    <span style="font-weight:600;font-size:13.5px;line-height:1.3;">{{ j.device }}</span>
+                    <span style="font-size:12.5px;color:#546E7A;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ j.complaint }}</span>
+                    <span style="font-size:12px;color:#78909C;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ j.company }}</span>
+                    <sc-if value="{{ j.hasChips }}" hint-placeholder-val="{{ false }}">
+                      <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                        <sc-for list="{{ j.chips }}" as="c" hint-placeholder-count="1"><span style="height:20px;padding:0 7px;border-radius:10px;font-size:11.5px;display:flex;align-items:center;background:{{ c.bg }};color:{{ c.fg }};">{{ c.label }}</span></sc-for>
+                      </div>
+                    </sc-if>
+                    <sc-if value="{{ j.hasNext }}" hint-placeholder-val="{{ true }}">
+                      <div onClick="{{ j.onNext }}" style="align-self:flex-start;height:26px;padding:0 10px;border-radius:13px;border:1px solid #B3E5FC;color:#0277BD;font-size:12px;font-weight:500;display:flex;align-items:center;gap:4px;" style-hover="background:#E1F5FE;">← {{ j.nextLabel }}</div>
+                    </sc-if>
+                  </div>
+                </sc-for>
+                <sc-if value="{{ col.empty }}" hint-placeholder-val="{{ false }}"><div style="padding:16px 8px;text-align:center;font-size:12.5px;color:#90A4AE;border:1px dashed #CFD8DC;border-radius:10px;">ריק</div></sc-if>
+              </div>
+            </section>
+          </sc-for>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ isQuotes }}" hint-placeholder-val="{{ false }}">
+        <div style="flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(240px,1fr));gap:12px;overflow-x:auto;">
+          <sc-for list="{{ quoteCols }}" as="col" hint-placeholder-count="3">
+            <section style="min-height:0;background:#F1F4F8;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+              <div style="flex-shrink:0;display:flex;align-items:baseline;gap:8px;padding:12px 12px 8px;">
+                <span style="font-weight:600;font-size:13.5px;">{{ col.label }}</span><span style="font-size:12.5px;color:#78909C;">{{ col.count }}</span>
+                <span style="margin-right:auto;font-size:13px;font-weight:600;color:#1E3A5F;font-variant-numeric:tabular-nums;">{{ col.sum }}</span>
+              </div>
+              <div style="flex:1;min-height:0;overflow-y:auto;padding:0 8px 8px;display:flex;flex-direction:column;gap:8px;">
+                <sc-for list="{{ col.items }}" as="q" hint-placeholder-count="2">
+                  <div onClick="{{ q.onOpen }}" style="background:#fff;border:1px solid {{ q.border }};border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;cursor:pointer;box-shadow:{{ q.shadow }};" style-hover="box-shadow:0 4px 14px rgba(0,168,232,0.14);">
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <div onClick="{{ q.onSel }}" style="width:16px;height:16px;border-radius:4px;border:1.5px solid {{ q.cBorder }};background:{{ q.cBg }};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;">{{ q.cMark }}</div>
+                      <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#0277BD;">{{ q.docno }}</span>
+                      <sc-if value="{{ q.vip }}" hint-placeholder-val="{{ false }}"><span style="color:#FFB300;font-size:13px;">★</span></sc-if>
+                      <span style="margin-right:auto;font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;">{{ q.amount }}</span>
+                    </div>
+                    <span style="font-weight:500;font-size:13.5px;line-height:1.35;">{{ q.desc }}</span>
+                    <span style="font-size:12px;color:#78909C;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ q.company }}</span>
+                    <div style="display:flex;align-items:center;gap:6px;font-size:12px;">
+                      <span style="color:{{ q.metaColor }};font-weight:{{ q.metaWeight }};flex:1;">{{ q.meta }}</span>
+                      <sc-if value="{{ q.pdf }}" hint-placeholder-val="{{ false }}"><span style="font-family:'JetBrains Mono',monospace;font-size:10.5px;color:#fff;background:#D32F2F;border-radius:4px;padding:2px 5px;">PDF</span></sc-if>
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <sc-for list="{{ q.actions }}" as="a" hint-placeholder-count="1">
+                        <div onClick="{{ a.onClick }}" style="height:26px;padding:0 10px;border-radius:13px;font-size:12px;font-weight:500;display:flex;align-items:center;border:1px solid {{ a.border }};color:{{ a.fg }};background:{{ a.bg }};">{{ a.label }}</div>
+                      </sc-for>
+                    </div>
+                  </div>
+                </sc-for>
+                <sc-if value="{{ col.empty }}" hint-placeholder-val="{{ false }}"><div style="padding:16px 8px;text-align:center;font-size:12.5px;color:#90A4AE;border:1px dashed #CFD8DC;border-radius:10px;">ריק</div></sc-if>
+              </div>
+            </section>
+          </sc-for>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+
+  <sc-if value="{{ dlgOpen }}" hint-placeholder-val="{{ false }}">
+    <div onClick="{{ closeDlg }}" style="position:fixed;inset:0;background:rgba(13,31,53,0.36);z-index:60;display:flex;align-items:center;justify-content:center;padding:24px;">
+      <div onClick="{{ stop }}" style="width:min(460px,100%);background:#fff;border-radius:12px;box-shadow:0 20px 48px rgba(13,31,53,0.28);display:flex;flex-direction:column;">
+        <div style="padding:18px 20px 6px;display:flex;flex-direction:column;gap:4px;">
+          <div style="display:flex;align-items:center;gap:8px;"><h3 style="margin:0;font-size:17px;font-weight:600;flex:1;">סיכום הביקור</h3><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#78909C;">{{ dlgDocno }}</span></div>
+          <span style="font-size:13px;color:#546E7A;">לפי הסיכום הקריאה נסגרת, חוזרת ל«יציאות לשטח» או עוברת למעבדה / להצעת מחיר.</span>
+        </div>
+        <div style="padding:10px 20px;display:flex;flex-direction:column;gap:8px;">
+          <sc-for list="{{ outcomes }}" as="o" hint-placeholder-count="5">
+            <div onClick="{{ o.onPick }}" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;border:1.5px solid {{ o.border }};background:{{ o.bg }};cursor:pointer;">
+              <span style="width:16px;height:16px;border-radius:50%;border:2px solid {{ o.ring }};display:flex;align-items:center;justify-content:center;"><span style="width:8px;height:8px;border-radius:50%;background:{{ o.dot }};"></span></span>
+              <span style="flex:1;font-weight:500;">{{ o.label }}</span><span style="font-size:12px;color:#78909C;">{{ o.result }}</span>
+            </div>
+          </sc-for>
+          <textarea value="{{ dlgNote }}" onChange="{{ onDlgNote }}" placeholder="{{ notePh }}" style="min-height:64px;border:1px solid {{ noteBorder }};border-radius:8px;padding:8px 10px;font-size:14px;outline:0;resize:vertical;margin-top:4px;"></textarea>
+        </div>
+        <div style="padding:10px 20px 18px;display:flex;gap:8px;justify-content:flex-end;">
+          <div onClick="{{ closeDlg }}" style="height:36px;padding:0 14px;border-radius:8px;color:#546E7A;display:flex;align-items:center;cursor:pointer;">ביטול</div>
+          <div onClick="{{ saveOutcome }}" style="height:36px;padding:0 18px;border-radius:8px;background:{{ saveBg }};color:#fff;font-weight:600;display:flex;align-items:center;cursor:pointer;">שמירה</div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{ hasToast }}" hint-placeholder-val="{{ false }}">
+    <div style="position:fixed;bottom:20px;left:20px;z-index:70;background:#1A2332;color:#fff;border-radius:8px;padding:10px 16px;font-size:13.5px;box-shadow:0 8px 24px rgba(13,31,53,0.3);display:flex;align-items:center;gap:10px;"><span style="width:8px;height:8px;border-radius:50%;background:#69F0AE;"></span>{{ toast }}</div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;startTab&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;field&quot;,&quot;my&quot;,&quot;lab&quot;,&quot;quotes&quot;],&quot;default&quot;:&quot;field&quot;,&quot;tsType&quot;:&quot;'field'|'my'|'lab'|'quotes'&quot;}}">
+const A = 'א.ב. אבולעפיה שירותי ניהול בע"מ';
+const ME = 'alex';
+const AV = { alex: '#1E3A5F', 'ניסים': '#0277BD', 'דניאל': '#00897B', 'תומר': '#7E57C2' };
+const TECHS = [['דניאל', '#FFB300'], ['ניסים', '#00C853'], [ME, '#00C853'], ['תומר', '#B0BEC5']];
+const POOL = [
+  { id: 3, docno: 'SC26000076', company: 'פעמית תבניות שיווק בע"מ', details: 'התקנת עמדה לעובדת חדשה', address: 'המלאכה 8', city: 'חולון', what: 'התקנת מחשב ומדפסת לעובדת חדשה', dur: 120, window: '', due: '27.11', bring: 'מחשב מוכן מהמעבדה', vip: true, path: ['מעבדה'] },
+  { id: 2, docno: 'SC26000075', company: 'מעיין החינוך התורני', details: 'רשת אלחוטית נופלת בקומה 3', address: 'הרב קוק 14', city: 'ירושלים', what: 'בדיקת נקודות גישה בקומה 3', dur: 60, window: '08:00–12:00', due: '24.11', late: true },
+  { id: 1, docno: 'SC26000058', company: A, details: 'החלפת דיסק בשרת הקבצים', address: 'הברזל 32', city: 'תל אביב', what: 'החלפת דיסק ובדיקת RAID', dur: 90, window: '09:00–13:00', due: '25.11', bring: 'דיסק 4TB', path: ['מעבדה'] },
+  { id: 4, docno: 'SC26000077', company: 'שלמה קפס ניהול בע"מ', details: 'מרכזייה לא מעבירה שיחות', address: 'ז׳בוטינסקי 7', city: 'רמת גן', what: 'בדיקת מרכזייה וקווים', dur: 45, window: '14:00–17:00', due: '26.11' },
+  { id: 5, docno: 'SC26000078', company: 'שלמה כהן', details: 'החלפת UPS', address: 'הנשיאים 3', city: 'פתח תקווה', what: 'החלפת UPS בחדר השרתים', dur: 60, window: '', due: '28.11', bring: 'UPS 1500VA', path: ['הצעת מחיר'] },
+];
+const PLANNED = { 'דניאל': [{ docno: 'SC26000061', address: 'בן יהודה 120, תל אביב', dur: 60, tag: '10:00' }], 'ניסים': [], [ME]: [{ docno: 'SC26000079', address: 'ז׳בוטינסקי 7, רמת גן', dur: 45, tag: '16:00' }], 'תומר': [] };
+const MY = [
+  { id: 11, docno: 'SC26000060', company: A, details: 'אין חיבור ל-VPN', address: 'יפו 97, ירושלים', window: '', contact: 'תומר', phone: '052-990-1144', what: 'הגדרת VPN בעמדה ובדיקה מהבית', bring: '', status: 'done', outcome: 'נפתר במקום', doneAt: '10:35' },
+  { id: 12, docno: 'SC26000057', company: 'מעיין החינוך התורני', details: 'מחשב בכיתה 4 לא עולה', address: 'הרב קוק 14, ירושלים', window: '', contact: 'אריה ארמון', phone: '02-622-7781', what: 'להחליף ספק כוח ולבדוק את הלוח', bring: 'ספק כוח 500W', status: 'arrived', arrived: '14:10' },
+  { id: 13, docno: 'SC26000079', company: 'שלמה קפס ניהול בע"מ', details: 'הדרכה על המדפסת', address: 'ז׳בוטינסקי 7, רמת גן', window: ' · 16:00–18:00', contact: 'שרה', phone: '03-555-1180', what: 'הדרכה על המדפסת החדשה לצוות', bring: '', status: 'planned' },
+];
+const LAB_STEPS = [['received', 'התקבל', '#90A4AE'], ['diagnosis', 'באבחון', '#4FC3F7'], ['waiting_parts', 'ממתין לחלקים', '#FFB300'], ['repair', 'בתיקון', '#0277BD'], ['ready', 'מוכן להחזרה', '#00C853']];
+const LAB = [
+  { id: 21, docno: 'SC26000062', company: A, device: 'מחשב נייד · Lenovo T14', serial: 'PF3K2L', complaint: 'לא נטען, נורית מהבהבת', step: 'received', days: 1, tech: 'ניסים' },
+  { id: 22, docno: 'SC26000063', company: 'פעמית תבניות שיווק בע"מ', device: 'שולחני · HP ProDesk 600', serial: 'CZC1234', complaint: 'רעש מהמאוורר וכיבויים', step: 'diagnosis', days: 3, tech: ME },
+  { id: 26, docno: 'SC26000066', company: A, device: 'שרת · Synology DS920+', serial: '2070QW', complaint: 'דיסק 2 מתריע', step: 'diagnosis', days: 8, tech: 'ניסים' },
+  { id: 23, docno: 'SC26000064', company: 'שלמה כהן', device: 'מחשב נייד · Dell 5420', serial: '8HJK2L3', complaint: 'מסך שבור', step: 'waiting_parts', days: 9, part: 'מסך 14" FHD', eta: '27.11', quote: '₪1,250 · אושרה', tech: ME },
+  { id: 24, docno: 'SC26000065', company: 'מעיין החינוך התורני', device: 'מדפסת · Brother L2350', serial: 'E7834', complaint: 'נתקע נייר במגש', step: 'repair', days: 2, tech: 'דניאל' },
+  { id: 25, docno: 'SC26000076', company: 'פעמית תבניות שיווק בע"מ', device: 'שולחני · Dell OptiPlex 7010', serial: 'GH5K9', complaint: 'הכנה לעובדת חדשה', step: 'ready', days: 4, vip: true, next: 'יציאה', tech: ME },
+];
+const Q_STEPS = [['prepare', 'להכנה'], ['sent', 'נשלחה'], ['expired', 'פג תוקף']];
+const QUOTES = [
+  { id: 32, docno: 'SC26000067', company: A, desc: 'שדרוג זיכרון ל-5 עמדות', amount: 3900, step: 'prepare', preparer: ME, due: '22.11', late: true },
+  { id: 31, docno: 'SC26000078', company: 'שלמה כהן', desc: 'UPS 1500VA כולל התקנה', amount: 2400, step: 'prepare', preparer: 'ניסים', due: '25.11' },
+  { id: 33, docno: 'SC26000068', company: A, desc: 'החלפת מתג ראשי ל-48 פורטים', amount: 5600, step: 'sent', sent: '20.11', days: 4, prio: 'QT26000112', pdf: true, vip: true },
+  { id: 34, docno: 'SC26000069', company: 'פעמית תבניות שיווק בע"מ', desc: 'רישוי Microsoft 365 ל-12 משתמשים', amount: 8640, step: 'sent', sent: '23.11', days: 1, prio: 'QT26000118', pdf: true },
+  { id: 35, docno: 'SC26000064', company: 'שלמה קפס ניהול בע"מ', desc: 'מדפסת חלופית לקומה 2', amount: 1850, step: 'expired', sent: '01.11', days: 23, prio: 'QT26000097', pdf: true },
+];
+const OUTCOMES = [['solved', 'נפתר במקום', 'הקריאה נסגרת'], ['again', 'נדרשת הגעה נוספת', 'חוזרת ליציאות'], ['lab', 'נלקח למעבדה', 'עוברת למעבדה'], ['quote', 'נדרשת הצעת מחיר', 'עוברת להצעות'], ['not_done', 'לא בוצע', 'חוזרת ליציאות']];
+const ils = n => '₪' + n.toLocaleString('en-US');
+const hrs = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+const nowT = () => { const d = new Date(); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+class Component extends DCLogic {
+  state = { tab: this.props.startTab || 'field', q: '', pool: POOL, planned: PLANNED, pick: [], tech: 'דניאל', date: '2026-11-25', my: MY, lab: LAB, quotes: QUOTES, sel: {}, panel: null, dlg: null, toast: '' };
+  componentDidMount() { this._k = e => { if (e.key === 'Escape') this.setState(s => s.dlg ? { dlg: null } : { panel: null }); }; window.addEventListener('keydown', this._k); }
+  componentWillUnmount() { window.removeEventListener('keydown', this._k); clearTimeout(this._t); }
+  say(m) { clearTimeout(this._t); this.setState({ toast: m }); this._t = setTimeout(() => this.setState({ toast: '' }), 2600); }
+  open(kind, id) { this.setState({ panel: { kind, id } }); }
+  moveLab(id, step) { this.setState(s => ({ lab: s.lab.map(j => j.id === id ? { ...j, step } : j) })); }
+  moveQuote(id, step, extra) { this.setState(s => ({ quotes: s.quotes.map(q => q.id === id ? { ...q, step, ...(extra || {}) } : q) })); }
+  dropQuote(id, msg) { this.setState(s => ({ quotes: s.quotes.filter(q => q.id !== id), panel: s.panel && s.panel.id === id ? null : s.panel })); this.say(msg); }
+  setMy(id, p) { this.setState(s => ({ my: s.my.map(v => v.id === id ? { ...v, ...p } : v) })); }
+
+  renderVals() {
+    const s = this.state, q = s.q.trim();
+    const match = (...xs) => !q || xs.join(' ').includes(q);
+    const solid = bg => ({ bg, fg: '#fff', border: `2px solid ${bg}`, weight: 600 });
+    const line = (c, fg) => ({ bg: '#fff', fg, border: `2px solid ${c}`, weight: 500 });
+    const selOn = k => !!s.sel[k];
+    const selStyle = k => ({ cBg: selOn(k) ? '#00A8E8' : '#fff', cBorder: selOn(k) ? '#00A8E8' : '#B0BEC5', cMark: selOn(k) ? '✓' : '' });
+    const toggleSel = k => e => { e.stopPropagation(); this.setState({ sel: { ...s.sel, [k]: !s.sel[k] } }); };
+    const isOpen = (kind, id) => s.panel && s.panel.kind === kind && s.panel.id === id;
+
+    const navItems = ['ניהול', 'קריאות שירות', 'תיק לקוח', 'משתמשים', 'מעקב דומיינים', 'פיירוולים', 'Screen-Connect', 'טלפוניה', 'C-Data'].map(l => { const a = l === 'קריאות שירות'; return { label: l, color: a ? '#FFFFFF' : 'rgba(255,255,255,0.9)', weight: a ? 700 : 400, border: a ? '2px solid #00D4FF' : '2px solid transparent' }; });
+    const moduleTabs = ['תור הקריאות', 'היום שלי', 'לוח המנהל', 'יציאות, מעבדה והצעות', 'הסכמי שירות', 'דוחות'].map(l => { const a = l === 'יציאות, מעבדה והצעות'; return { label: l, color: a ? '#0277BD' : '#546E7A', weight: a ? 600 : 500, line: a ? '#00A8E8' : 'transparent' }; });
+    const myLeft = s.my.filter(v => v.status !== 'done').length;
+    const boardTabs = [['field', 'יציאות לשטח', s.pool.length], ['my', 'היציאה שלי', myLeft], ['lab', 'מעבדה', s.lab.length], ['quotes', 'הצעות מחיר', s.quotes.length]]
+      .map(([k, l, n]) => { const a = s.tab === k; return { label: l, count: n, bg: a ? '#fff' : 'transparent', fg: a ? '#1A2332' : '#546E7A', weight: a ? 600 : 400, shadow: a ? '0 1px 3px rgba(13,31,53,0.12)' : 'none', onClick: () => this.setState({ tab: k, sel: {}, panel: null, q: '' }) }; });
+    const hints = { field: 'מסמנים ביקורים לפי הסדר ← בוחרים טכנאי ← «תכנון»', my: '', lab: 'מכשיר שלא זז 7 ימים — באדום', quotes: 'הצעה שאושרה עוברת למעבדה לבד' };
+
+    // field
+    const pool = s.pool.filter(v => match(v.address, v.city, v.company, v.what, v.docno)).map(v => {
+      const i = s.pick.indexOf(v.id), on = i >= 0, act = isOpen('visit', v.id);
+      return { ...v, dueText: v.late ? `באיחור · עד ${v.due}` : `עד ${v.due}`, dueColor: v.late ? '#D32F2F' : '#546E7A',
+        meta: [`${v.dur} דק׳`, ...(v.window ? [v.window] : []), ...(v.bring ? [`לקחת: ${v.bring}`] : []), ...(v.path ? [`מ${v.path[0]}`] : [])],
+        pickMark: on ? String(i + 1) : '', pickBg: on ? '#00A8E8' : '#fff', pickBorder: on ? '#00A8E8' : '#B0BEC5', pickRadius: on ? '12px' : '6px',
+        bg: act ? '#E1F5FE' : on ? '#F5FBFE' : '#fff', edge: act ? 'inset -3px 0 0 #00A8E8' : 'none',
+        onOpen: () => this.open('visit', v.id), onPick: e => { e.stopPropagation(); this.setState({ pick: on ? s.pick.filter(x => x !== v.id) : [...s.pick, v.id] }); } };
+    });
+    const draft = s.pick.map(id => s.pool.find(v => v.id === id)).filter(Boolean);
+    const draftMin = draft.reduce((a, v) => a + v.dur, 0);
+    const techChips = TECHS.map(([n, dot]) => { const a = s.tech === n; return { name: n, init: n.slice(0, 1).toUpperCase(), avBg: AV[n], dot, bg: a ? '#E1F5FE' : '#fff', border: a ? '#4FC3F7' : '#CFD8DC', fg: a ? '#0277BD' : '#1A2332', weight: a ? 600 : 400, onClick: () => this.setState({ tech: n }) }; });
+    const lanes = TECHS.map(([n]) => {
+      const base = s.planned[n] || [], active = n === s.tech;
+      const items = [...base.map((x, i) => ({ ...x, n: i + 1, dur: `${x.dur} דק׳`, border: '#E3F2FD', borderStyle: 'solid', bg: '#fff', numBg: AV[n], tagColor: '#546E7A' })),
+        ...(active ? draft.map((v, i) => ({ docno: v.docno, address: `${v.address}, ${v.city}`, n: base.length + i + 1, dur: `${v.dur} דק׳`, tag: 'טיוטה', border: '#4FC3F7', borderStyle: 'dashed', bg: '#F5FBFE', numBg: '#4FC3F7', tagColor: '#0277BD' })) : [])];
+      const mins = base.reduce((a, x) => a + x.dur, 0) + (active ? draftMin : 0);
+      return { name: n, init: n.slice(0, 1).toUpperCase(), avBg: AV[n], active, rail: active ? '#4FC3F7' : '#E3F2FD', items, empty: items.length === 0, sum: items.length ? `${items.length} ביקורים · ~${hrs(mins)} ש׳` : '' };
+    });
+    const dd = s.date.split('-').reverse().slice(0, 2).join('.');
+
+    // my
+    const myVisits = s.my.map((v, i) => {
+      const cur = s.my.find(x => x.status !== 'done');
+      const isCur = cur && cur.id === v.id;
+      const st = { done: ['הושלם', '#E3F8EC', '#00733A'], arrived: ['באתר', '#FFF4D6', '#8A5A00'], left: ['יצא', '#ECEFF1', '#455A64'], planned: ['מתוכנן', '#E1F5FE', '#0277BD'] }[v.status];
+      return { ...v, numMark: v.status === 'done' ? '✓' : String(i + 1), numBg: v.status === 'done' ? '#00C853' : isCur ? '#00A8E8' : '#90A4AE',
+        stLabel: st[0], stBg: st[1], stFg: st[2], border: isCur ? '#4FC3F7' : '#E3F2FD', shadow: isCur ? '0 4px 16px rgba(0,168,232,0.14)' : 'none', opacity: v.status === 'done' ? '0.75' : '1',
+        hasBring: !!v.bring, isPlanned: v.status === 'planned', isArrived: v.status === 'arrived', isLeft: v.status === 'left', isDone: v.status === 'done',
+        onOpen: () => this.say(`${v.docno} נפתחת בחלון הצד`),
+        onArrive: () => { this.setMy(v.id, { status: 'arrived', arrived: nowT() }); this.say('הגעת · טיימר «באתר» התחיל'); },
+        onLeave: () => { this.setMy(v.id, { status: 'left' }); this.say('הטיימר «באתר» נעצר'); },
+        onSummary: () => this.setState({ dlg: { id: v.id, outcome: 'solved', note: '' } }) };
+    });
+    const doneN = s.my.filter(v => v.status === 'done').length;
+    const myBar = s.my.map(v => v.status === 'done' ? '#00C853' : v.status === 'arrived' || v.status === 'left' ? '#FFB300' : '#E3F2FD');
+
+    // lab
+    const labCols = LAB_STEPS.map(([k, label, dot], ci) => {
+      const items = s.lab.filter(j => j.step === k && match(j.docno, j.company, j.device, j.complaint)).map(j => {
+        const nx = LAB_STEPS[ci + 1], act = isOpen('lab', j.id), key = 'lab' + j.id;
+        const chips = [...(j.part ? [{ label: `חלק: ${j.part} · צפי ${j.eta}`, bg: '#FFF4D6', fg: '#8A5A00' }] : []), ...(j.quote ? [{ label: `הצעה ${j.quote}`, bg: '#E3F8EC', fg: '#00733A' }] : []), ...(j.next ? [{ label: `אחרי: ${j.next}`, bg: '#EEF2F7', fg: '#1E3A5F' }] : [])];
+        return { ...j, ...selStyle(key), daysText: `${j.days} ימים`, daysColor: j.days > 7 ? '#D32F2F' : '#78909C', chips, hasChips: chips.length > 0,
+          border: act ? '#00A8E8' : j.days > 7 ? '#FFCDD2' : '#E3F2FD', shadow: act ? '0 0 0 2px #B3E5FC' : 'none',
+          hasNext: !!nx, nextLabel: nx ? nx[1] : '', onNext: e => { e.stopPropagation(); this.moveLab(j.id, nx[0]); this.say(`${j.docno} ← ${nx[1]}`); },
+          onSel: toggleSel(key), onOpen: () => this.open('lab', j.id) };
+      });
+      return { label, dot, count: items.length, items, empty: items.length === 0 };
+    });
+
+    // quotes
+    const quoteCols = Q_STEPS.map(([k, label]) => {
+      const list = s.quotes.filter(x => x.step === k && match(x.docno, x.company, x.desc));
+      const items = list.map(x => {
+        const act = isOpen('quote', x.id), key = 'q' + x.id;
+        const late = (x.step === 'prepare' && x.late) || (x.step === 'sent' && x.days >= 3);
+        const meta = x.step === 'prepare' ? `מכין: ${x.preparer} · עד ${x.due}${x.late ? ' · באיחור' : ''}` : x.step === 'sent' ? `נשלחה ${x.sent} · ${x.days >= 3 ? `${x.days} ימים בלי תשובה` : `לפני ${x.days === 1 ? 'יום' : x.days + ' ימים'}`}` : `נשלחה ${x.sent} · פג תוקף`;
+        const actions = x.step === 'prepare' ? [{ label: 'סימון כנשלחה', ...line('#4FC3F7', '#0277BD'), border: '#B3E5FC', onClick: e => { e.stopPropagation(); this.moveQuote(x.id, 'sent', { sent: '24.11', days: 0, pdf: true, prio: 'QT26000121' }); this.say('ההצעה סומנה כנשלחה'); } }]
+          : x.step === 'sent' ? [{ label: 'אושרה', bg: '#00C853', fg: '#fff', border: '#00C853', onClick: e => { e.stopPropagation(); this.dropQuote(x.id, 'אושרה · הקריאה עברה למעבדה'); } }, { label: 'נדחתה', bg: '#fff', fg: '#C62828', border: '#FFCDD2', onClick: e => { e.stopPropagation(); this.dropQuote(x.id, 'נדחתה · הקריאה חזרה לתור'); } }]
+          : [{ label: 'שליחה מחדש', bg: '#fff', fg: '#0277BD', border: '#B3E5FC', onClick: e => { e.stopPropagation(); this.moveQuote(x.id, 'sent', { sent: '24.11', days: 0 }); this.say('ההצעה נשלחה מחדש'); } }];
+        return { ...x, ...selStyle(key), amount: ils(x.amount), meta, metaColor: late ? '#D32F2F' : '#78909C', metaWeight: late ? 600 : 400, actions,
+          border: act ? '#00A8E8' : late ? '#FFCDD2' : '#E3F2FD', shadow: act ? '0 0 0 2px #B3E5FC' : 'none', pdf: !!x.pdf, onSel: toggleSel(key), onOpen: () => this.open('quote', x.id) };
+      });
+      const sum = list.reduce((a, x) => a + x.amount, 0);
+      return { label, count: items.length, sum: sum ? ils(sum) : '', items, empty: items.length === 0 };
+    });
+
+    // panel
+    let p = {};
+    const P = s.panel;
+    if (P) {
+      const stepper = (labels, cur, colorDone) => labels.map((l, i) => ({ label: l, mark: i < cur ? '✓' : '', dotBg: i < cur ? colorDone : i === cur ? '#fff' : '#fff', dotBorder: i <= cur ? colorDone : '#CFD8DC', lineColor: i === 0 ? 'transparent' : i <= cur ? colorDone : '#E3F2FD', color: i === cur ? '#1A2332' : '#78909C', weight: i === cur ? 600 : 400 }));
+      if (P.kind === 'visit') {
+        const v = s.pool.find(x => x.id === P.id);
+        if (v) p = { kindLabel: 'יציאה ללקוח', kindBg: '#E8EDF4', kindFg: '#1E3A5F', docno: v.docno, vip: !!v.vip, title: v.details, company: v.company, path: v.path || [], hasPath: !!v.path,
+          steps: stepper(['ממתינה', 'מתוכננת', 'באתר', 'סוכמה'], 0, '#1E3A5F'),
+          hasAlert: !!v.late, alert: `עבר «עד תאריך» (${v.due}) — הלקוח מחכה`,
+          actions: [{ label: s.pick.includes(v.id) ? 'הסרה מהתכנון' : `הוספה לתכנון של ${s.tech}`, ...(s.pick.includes(v.id) ? line('#00A8E8', '#0277BD') : solid('#00A8E8')), onClick: () => this.setState({ pick: s.pick.includes(v.id) ? s.pick.filter(x => x !== v.id) : [...s.pick, v.id] }) }],
+          fields: [['כתובת', `${v.address}, ${v.city}`, '1 / -1'], ['מה לעשות', v.what, '1 / -1'], ['משך משוער', `${v.dur} דק׳`], ['הלקוח במקום', v.window || 'כל היום'], ['עד תאריך', v.due, '', v.late ? '#D32F2F' : ''], ['לקחת', v.bring || '—']].map(([label, value, span, color]) => ({ label, value, span: span || 'auto', color: color || '#1A2332' })),
+          hasFiles: false, files: [], canBack: true };
+      } else if (P.kind === 'lab') {
+        const j = s.lab.find(x => x.id === P.id);
+        if (j) { const ci = LAB_STEPS.findIndex(x => x[0] === j.step), nx = LAB_STEPS[ci + 1];
+          p = { kindLabel: 'מעבדה', kindBg: '#E8EDF4', kindFg: '#1E3A5F', docno: j.docno, vip: !!j.vip, title: j.device, company: j.company, path: j.quote ? ['הצעת מחיר'] : [], hasPath: !!j.quote,
+            steps: stepper(LAB_STEPS.map(x => x[1]), ci, '#0277BD'),
+            hasAlert: j.days > 7, alert: `${j.days} ימים במעבדה — מעל שבוע`,
+            actions: [...(nx ? [{ label: `העברה ל«${nx[1]}»`, ...solid('#00A8E8'), onClick: () => { this.moveLab(j.id, nx[0]); this.say(`${j.docno} ← ${nx[1]}`); } }] : [{ label: 'הוחזר ללקוח', ...solid('#00C853'), onClick: () => { this.setState({ lab: s.lab.filter(x => x.id !== j.id), panel: null }); this.say('המכשיר הוחזר · הקריאה חזרה לתור'); } }]),
+              ...(j.step !== 'waiting_parts' && ci < 3 ? [{ label: 'ממתין לחלק…', ...line('#FFB300', '#8A5A00'), onClick: () => { this.moveLab(j.id, 'waiting_parts'); this.say('ממתין לחלקים'); } }] : []),
+              { label: 'קבלה ללקוח', ...line('#CFD8DC', '#455A64'), onClick: () => this.say('קבלת המכשיר — PDF להדפסה') }],
+            fields: [['מכשיר', j.device], ['מספר סידורי', j.serial], ['התקלה', j.complaint, '1 / -1'], ['במעבדה', `${j.days} ימים`, '', j.days > 7 ? '#D32F2F' : ''], ['מטפל', j.tech], ...(j.part ? [['חלק', `${j.part} · צפי ${j.eta}`, '1 / -1']] : []), ...(j.quote ? [['לפי הצעת מחיר', j.quote, '1 / -1']] : [])].map(([label, value, span, color]) => ({ label, value, span: span || 'auto', color: color || '#1A2332' })),
+            hasFiles: !!j.quote, files: [{ ext: 'PDF', color: '#D32F2F', name: 'הצעת מחיר QT26000104', meta: 'אושרה 18.11' }], canBack: true };
+        }
+      } else if (P.kind === 'quote') {
+        const x = s.quotes.find(y => y.id === P.id);
+        if (x) { const ci = x.step === 'prepare' ? 0 : x.step === 'sent' ? 1 : 1;
+          p = { kindLabel: 'הצעת מחיר', kindBg: '#E8EDF4', kindFg: '#1E3A5F', docno: x.docno, vip: !!x.vip, title: x.desc, company: x.company, path: [], hasPath: false,
+            steps: stepper(['להכנה', 'נשלחה', 'תשובת הלקוח'], ci, '#0277BD'),
+            hasAlert: (x.step === 'prepare' && x.late) || (x.step === 'sent' && x.days >= 3) || x.step === 'expired', alert: x.step === 'prepare' ? `היה צריך לשלוח עד ${x.due}` : x.step === 'expired' ? 'פג התוקף — לשלוח מחדש או לבטל' : `${x.days} ימים בלי תשובה — כדאי להתקשר ללקוח`,
+            actions: x.step === 'prepare' ? [{ label: 'העלאת PDF וסימון כנשלחה', ...solid('#00A8E8'), onClick: () => { this.moveQuote(x.id, 'sent', { sent: '24.11', days: 0, pdf: true, prio: 'QT26000121' }); this.say('ההצעה סומנה כנשלחה'); } }]
+              : x.step === 'sent' ? [{ label: 'הלקוח אישר', ...solid('#00C853'), onClick: () => this.dropQuote(x.id, 'אושרה · הקריאה עברה למעבדה') }, { label: 'הלקוח דחה', ...line('#FFCDD2', '#C62828'), onClick: () => this.dropQuote(x.id, 'נדחתה · הקריאה חזרה לתור') }]
+              : [{ label: 'שליחה מחדש', ...solid('#00A8E8'), onClick: () => { this.moveQuote(x.id, 'sent', { sent: '24.11', days: 0 }); this.say('נשלחה מחדש'); } }],
+            fields: [['סכום לפני מע״מ', ils(x.amount)], ['מספר ב-Priority', x.prio || '—'], ...(x.step === 'prepare' ? [['מכין', x.preparer], ['לשלוח עד', x.due, '', x.late ? '#D32F2F' : '']] : [['נשלחה', x.sent], ['ממתינה', `${x.days} ימים`, '', x.days >= 3 ? '#D32F2F' : '']])].map(([label, value, span, color]) => ({ label, value, span: span || 'auto', color: color || '#1A2332' })),
+            hasFiles: !!x.pdf, files: [{ ext: 'PDF', color: '#D32F2F', name: `הצעת מחיר ${x.prio || ''}`, meta: x.sent ? `נשלחה ${x.sent}` : '' }], canBack: true };
+        }
+      }
+    }
+    const selKeys = Object.keys(s.sel).filter(k => s.sel[k]);
+
+    // outcome dialog
+    const D = s.dlg, need = D && (D.outcome === 'again' || D.outcome === 'not_done');
+    const okSave = D && (!need || D.note.trim());
+    const outcomes = OUTCOMES.map(([k, l, r]) => { const a = D && D.outcome === k; return { label: l, result: r, border: a ? '#00A8E8' : '#E3F2FD', bg: a ? '#F5FBFE' : '#fff', ring: a ? '#00A8E8' : '#B0BEC5', dot: a ? '#00A8E8' : 'transparent', onPick: () => this.setState({ dlg: { ...D, outcome: k } }) }; });
+
+    return {
+      navItems, moduleTabs, boardTabs, boardHint: hints[s.tab],
+      isField: s.tab === 'field', isMy: s.tab === 'my', isLab: s.tab === 'lab', isQuotes: s.tab === 'quotes',
+      showSearch: s.tab !== 'my', query: s.q, onQuery: e => this.setState({ q: e.target.value }),
+      searchPh: { field: 'חיפוש: כתובת, עיר, לקוח, מספר', lab: 'חיפוש: מכשיר, לקוח, מספר', quotes: 'חיפוש: לקוח, תיאור, מספר' }[s.tab] || '',
+      hasSel: selKeys.length > 0 || (s.tab === 'field' && false), selCount: selKeys.length, clearSel: () => this.setState({ sel: {} }),
+      backHint: s.tab === 'quotes' ? 'ההצעות מתבטלות והקריאות חוזרות לתור' : 'הקריאות חוזרות לתור — למטפל שלהן או ל«ממתינה להקצאה»',
+      backSelected: () => { const labIds = selKeys.filter(k => k.startsWith('lab')).map(k => +k.slice(3)), qIds = selKeys.filter(k => k.startsWith('q')).map(k => +k.slice(1));
+        this.setState({ lab: s.lab.filter(j => !labIds.includes(j.id)), quotes: s.quotes.filter(x => !qIds.includes(x.id)), sel: {}, panel: null }); this.say(`הוחזרו לתור: ${selKeys.length}`); },
+
+      pool, poolCount: s.pool.length, techChips, lanes, planDate: s.date, onDate: e => this.setState({ date: e.target.value }),
+      planSummary: draft.length ? `${draft.length} ביקורים ל${s.tech} · ~${hrs(draftMin)} ש׳ · ${dd}` : 'מסמנים ביקורים ברשימה — לפי סדר הסימון',
+      planLabel: draft.length ? `תכנון (${draft.length})` : 'תכנון', planBg: draft.length ? '#00A8E8' : '#B3DDF0',
+      onPlan: () => { if (!draft.length) return; const add = draft.map(v => ({ docno: v.docno, address: `${v.address}, ${v.city}`, dur: v.dur, tag: 'מתוכנן' }));
+        this.setState({ planned: { ...s.planned, [s.tech]: [...(s.planned[s.tech] || []), ...add] }, pool: s.pool.filter(v => !s.pick.includes(v.id)), pick: [], panel: null }); this.say(`תוכננו ${add.length} ביקורים ל${s.tech}`); },
+
+      myVisits, myBar, myProgress: `${s.my.length} ביקורים · ${doneN} הושלמו`,
+      labCols, quoteCols,
+
+      panelOpen: !!P && !!p.docno, p, closePanel: () => this.setState({ panel: null }), onEdit: () => this.say('עריכה — נפתח חלון עריכה'),
+      backOne: () => { if (!P) return; if (P.kind === 'lab') this.setState({ lab: s.lab.filter(j => j.id !== P.id) }); if (P.kind === 'quote') this.setState({ quotes: s.quotes.filter(x => x.id !== P.id) }); if (P.kind === 'visit') this.setState({ pool: s.pool.filter(v => v.id !== P.id), pick: s.pick.filter(x => x !== P.id) }); this.setState({ panel: null }); this.say('הקריאה חזרה לתור'); },
+
+      dlgOpen: !!D, dlgDocno: D ? (s.my.find(v => v.id === D.id) || {}).docno : '', outcomes, dlgNote: D ? D.note : '', onDlgNote: e => this.setState({ dlg: { ...D, note: e.target.value } }),
+      notePh: need ? 'הערה — חובה: למה' : 'הערה (לא חובה)', noteBorder: need && D && !D.note.trim() ? '#FFB300' : '#CFD8DC',
+      saveBg: okSave ? '#00A8E8' : '#B3DDF0', closeDlg: () => this.setState({ dlg: null }), stop: e => e.stopPropagation(),
+      saveOutcome: () => { if (!okSave) return; const o = OUTCOMES.find(x => x[0] === D.outcome); this.setMy(D.id, { status: 'done', outcome: o[1], doneAt: nowT() }); this.setState({ dlg: null }); this.say(`${o[1]} · ${o[2]}`); },
+      hasToast: !!s.toast, toast: s.toast,
+    };
+  }
+}
+</script>
+</body>
+</html>

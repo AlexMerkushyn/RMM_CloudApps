@@ -35,7 +35,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcAsset, SvcEvent, SvcLabJob, SvcQuote, SvcTicket, SvcVisit
@@ -269,7 +269,11 @@ async def plan_trip(db: AsyncSession, planner: User, day: date, tech: User, visi
     login = await login_of(db, tech.id)
     from app.services.service_calls import timer
     from app.services.service_calls.transfers import cancel_open
-    for n, vid in enumerate(visit_ids, start=1):
+    # the order goes on after what this technician already has that day (owner 2026-11-24, «Service Calls Boards»: the new ones are added
+    # at the end of his lane) — the chosen visits themselves do not count
+    base = (await db.execute(select(func.max(SvcVisit.order_no)).where(SvcVisit.technician_id == tech.id, SvcVisit.trip_date == day,
+                                                                       SvcVisit.status.in_(("planned", "done")), SvcVisit.id.not_in(visit_ids)))).scalar() or 0
+    for n, vid in enumerate(visit_ids, start=base + 1):
         v = visits.get(vid)
         if v is None or v.status not in ("pool", "planned"):
             raise ActionError(409, "אחד הביקורים כבר לא ברשימה — רעננו")

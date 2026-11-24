@@ -393,8 +393,12 @@ const StepFields: React.FC<{ step: string; f: Record<string, string>; setF: (f: 
     return null;
 };
 
-/** the next steps of a quote — a button each; one that asks for details opens its dialog */
-export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; onDone: () => void }> = ({ q, steps, onDone }) => {
+/** the next steps of a quote — a button each; one that asks for details opens its dialog.
+ *  `inline` (a board card, «Service Calls Boards» §12d): only the column's main steps — «סימון כנשלחה» / «אושרה» + «נדחתה» / «שליחה מחדש» */
+const INLINE_STEPS: Record<string, string[]> = { prepare: ['sent'], sent: ['approved', 'declined'], expired: ['sent'] };
+const INLINE_LABEL: Record<string, Record<string, string>> = { prepare: { sent: 'סימון כנשלחה' }, expired: { sent: 'שליחה מחדש' } };
+const STEP_DONE: Record<string, string> = { sent: 'סומנה כנשלחה', approved: 'אושרה · הקריאה עברה למעבדה', declined: 'נדחתה', expired: 'פג תוקף', prepare: 'חזרה ל«להכנה»' };
+export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; onDone: () => void; inline?: boolean }> = ({ q, steps, onDone, inline }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [step, setStep] = useState('');
     const [f, setF] = useState<Record<string, string>>({});
@@ -407,16 +411,20 @@ export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; 
         const miss = stepMissing(step, f);
         if (miss.length) { enqueueSnackbar(`חסר שדה חובה: «${miss.join('», «')}»`, { variant: 'warning' }); return; }
         setBusy(true);
-        try { await api.svcQuoteStep(q.id, { step, ...f }); setStep(''); onDone(); }
+        try { await api.svcQuoteStep(q.id, { step, ...f }); enqueueSnackbar(STEP_DONE[step] || 'נשמר', { variant: 'success' }); setStep(''); onDone(); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
     };
-    const order = [...q.next].sort((a, b) => Number(b === QUOTE_MAIN[q.step]) - Number(a === QUOTE_MAIN[q.step]));
+    const order = inline ? q.next.filter(s => (INLINE_STEPS[q.step] || []).includes(s))
+        : [...q.next].sort((a, b) => Number(b === QUOTE_MAIN[q.step]) - Number(a === QUOTE_MAIN[q.step]));
+    const look = (s: string) => (s === 'approved' ? { variant: 'contained' as const, color: 'success' as const }
+        : s === 'declined' ? { variant: 'outlined' as const, color: 'error' as const }
+            : s === QUOTE_MAIN[q.step] ? { variant: inline ? 'outlined' as const : 'contained' as const, color: 'primary' as const } : { variant: 'outlined' as const, color: 'inherit' as const });
     return (
         <>
-            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
                 {order.map(s => (
-                    <Button key={s} size="small" variant={s === QUOTE_MAIN[q.step] ? 'contained' : 'outlined'} color={s === 'declined' || s === 'expired' || s === 'prepare' ? 'inherit' : 'primary'}
-                        onClick={() => open(s)} data-testid={`svc-quote-step-${s}`}>{steps[s]}</Button>
+                    <Button key={s} size="small" {...look(s)} onClick={() => open(s)} data-testid={`svc-quote-step-${s}`}
+                        sx={inline ? { borderRadius: '14px', minHeight: 28, py: 0, px: 1.5, fontSize: 12.5 } : undefined}>{(INLINE_LABEL[q.step] || {})[s] || steps[s]}</Button>
                 ))}
             </Box>
             <SvcActionDialog open={!!step} title={STEP_TITLE[step] || steps[step] || ''} docno={q.ticket?.docno} description={STEP_HINT[step]} confirm="שמירה"
@@ -430,8 +438,9 @@ export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; 
 const LAB_OPEN = ['received', 'diagnosis', 'waiting_parts', 'repair', 'ready'];
 
 /** the lab job's step — any step, also back (owner 2026-11-24); «החזרה ללקוח…» → «יציאות לשטח»; «נאסף / נשלח…» — no technician.
- *  `compact` (a board card): «החזרה ללקוח…» only when the device is ready — before that it is in the card's «עוד» */
-export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; ticket?: { docno: string; version?: number }; onDone: () => void; compact?: boolean }> = ({ j, steps, ticket, onDone, compact }) => {
+ *  `compact`: «החזרה ללקוח…» only when the device is ready — before that it is in «עוד».
+ *  `next` (a board card, «Service Calls Boards» §12c): only the small pill «← {the next step}» (on «מוכן להחזרה» — «החזרה ללקוח…») */
+export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; ticket?: { docno: string; version?: number }; onDone: () => void; compact?: boolean; next?: boolean }> = ({ j, steps, ticket, onDone, compact, next }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [step, setStep] = useState('');
     const [f, setF] = useState<Record<string, string>>({});
@@ -448,6 +457,27 @@ export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; tick
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
     };
     const open = (s: string) => { setStep(s); setTried(false); setF({}); };
+    const dialogs = <>
+        <SvcActionDialog open={!!step} title={STEP_TITLE[step] || ''} docno={ticket?.docno || j.ticket?.docno} description={STEP_HINT[step]} confirm="שמירה"
+            busy={busy} onConfirm={() => go(step, f)} onClose={() => setStep('')} testid="svc-lab-step-dialog">
+            <StepFields step={step} f={f} setF={setF} tried={tried} />
+        </SvcActionDialog>
+        {ticket && <MoveDialog to={deliver ? 'onsite' : null} docno={ticket.docno} version={ticket.version} title="החזרה ללקוח — יציאה לשטח"
+            prefill={{ what: `${DELIVERY_WHAT}${j.quote?.prio_number ? ` (לפי הצעת מחיר ${j.quote.prio_number})` : ''}` }}
+            onClose={() => setDeliver(false)} onDone={onDone} />}
+    </>;
+    if (next) {
+        const at = LAB_OPEN.indexOf(j.step);
+        const nx = at >= 0 && at < LAB_OPEN.length - 1 ? LAB_OPEN[at + 1] : '';
+        const pill = { borderRadius: '14px', minHeight: 26, py: 0, px: 1.25, fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap' };
+        return (
+            <Box onClick={e => e.stopPropagation()} sx={{ display: 'flex' }}>
+                {nx ? <Button size="small" variant="outlined" sx={pill} data-testid="svc-lab-next" onClick={() => (nx === 'waiting_parts' ? open(nx) : go(nx))}>← {steps[nx] || nx}</Button>
+                    : ticket ? <Button size="small" variant="contained" sx={pill} data-testid="svc-lab-deliver" onClick={() => setDeliver(true)}>החזרה ללקוח…</Button> : null}
+                {dialogs}
+            </Box>
+        );
+    }
     return (
         <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center' }}>
             <TextField select size="small" label="שלב" value={LAB_OPEN.includes(j.step) ? j.step : ''} sx={{ minWidth: 130, '& .MuiSelect-select': { py: 0.75, fontSize: 13.5 } }}
@@ -457,13 +487,7 @@ export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; tick
             </TextField>
             {ticket && (!compact || j.step === 'ready') && <Button size="small" variant={j.step === 'ready' ? 'contained' : 'outlined'} onClick={() => setDeliver(true)} data-testid="svc-lab-deliver">החזרה ללקוח…</Button>}
             <Button size="small" color="inherit" onClick={() => open('returned')} data-testid="svc-lab-returned">נאסף / נשלח…</Button>
-            <SvcActionDialog open={!!step} title={STEP_TITLE[step] || ''} docno={ticket?.docno || j.ticket?.docno} description={STEP_HINT[step]} confirm="שמירה"
-                busy={busy} onConfirm={() => go(step, f)} onClose={() => setStep('')} testid="svc-lab-step-dialog">
-                <StepFields step={step} f={f} setF={setF} tried={tried} />
-            </SvcActionDialog>
-            {ticket && <MoveDialog to={deliver ? 'onsite' : null} docno={ticket.docno} version={ticket.version} title="החזרה ללקוח — יציאה לשטח"
-                prefill={{ what: `${DELIVERY_WHAT}${j.quote?.prio_number ? ` (לפי הצעת מחיר ${j.quote.prio_number})` : ''}` }}
-                onClose={() => setDeliver(false)} onDone={onDone} />}
+            {dialogs}
         </Box>
     );
 };
