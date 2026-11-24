@@ -59,3 +59,19 @@ export function useSvcTicket(docno: string, onChanged?: () => void) {
     const fast = useCallback(() => { fastUntil.current = Date.now() + FAST_FOR_MS; setTick(x => x + 1); }, []);
     return { t, err, reload, onCard, fast };
 }
+
+/** the tab and the writing box follow each other: «התכתבות» ↔ «תשובה ללקוח», «פנימי» ↔ «הערה פנימית» */
+export type TicketTab = 'chat' | 'internal' | 'related' | 'time' | 'timeline';
+export type ComposeMode = 'reply' | 'note';
+
+export const useTabAndMode = (onSent?: () => void) => {
+    const [tab, setTab] = useState<TicketTab>('chat');
+    const [mode, setMode] = useState<ComposeMode>('reply');
+    return {
+        tab, mode,
+        onTab: (x: TicketTab) => { setTab(x); if (x === 'chat') setMode('reply'); if (x === 'internal') setMode('note'); },
+        onMode: (m: ComposeMode) => { setMode(m); setTab(m === 'reply' ? 'chat' : 'internal'); },
+        onSent: (m: ComposeMode) => { setTab(m === 'reply' ? 'chat' : 'internal'); onSent?.(); },
+    };
+};
+

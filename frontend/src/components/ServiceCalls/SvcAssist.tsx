@@ -3,7 +3,7 @@
  * page; DraftButton: «טיוטה עם Claude» fills the reply box — the technician edits and sends it himself. Nothing is stored or sent here.
  */
 import React, { useState } from 'react';
-import { Box, Button, CircularProgress, Paper, TextField, Typography, Tooltip } from '@mui/material';
+import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { AutoAwesome as AiIcon } from '@mui/icons-material';
 import { Link as RouterLink } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
@@ -56,6 +56,8 @@ export const AssistPanel: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
     );
 };
 
+/** «✦ טיוטה» in the reply box's bar (owner 2026-11-24, «Service Calls v3»): a small dialog asks what to stress, Claude writes the draft
+ *  into the box — the technician edits and sends it himself */
 export const DraftButton: React.FC<{ t: SvcTicketCard; onDraft: (text: string) => void }> = ({ t, onDraft }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [open, setOpen] = useState(false);
@@ -70,12 +72,19 @@ export const DraftButton: React.FC<{ t: SvcTicketCard; onDraft: (text: string) =
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'Claude לא ענה'), { variant: 'error', autoHideDuration: 8000 }); } finally { setBusy(false); }
     };
     return (
-        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
-            {!open ? <Tooltip describeChild title="טיוטה עם Claude — Claude כותב טיוטת תשובה ללקוח לתיבה למטה; עורכים ושולחים בעצמכם"><Button size="small" startIcon={<AiIcon />} onClick={() => setOpen(true)} data-testid="svc-assist-draft-open">טיוטה עם Claude</Button></Tooltip> : <>
-                <TextField size="small" label="מה להדגיש (לא חובה)" value={hint} onChange={e => setHint(e.target.value)} sx={{ flex: 1, minWidth: 200 }} inputProps={{ maxLength: 500 }} />
-                <Tooltip describeChild title="כתיבת טיוטה — הטיוטה נכנסת לתיבת התשובה; שום דבר לא נשלח בלי «שליחה ללקוח»"><span><Button size="small" variant="outlined" disabled={busy} onClick={go} data-testid="svc-assist-draft">{busy ? <CircularProgress size={16} /> : 'כתיבת טיוטה'}</Button></span></Tooltip>
-                <Button size="small" color="inherit" onClick={() => setOpen(false)}>ביטול</Button>
-            </>}
-        </Box>
+        <>
+            <Button size="small" startIcon={<AiIcon sx={{ fontSize: '16px !important' }} />} onClick={() => setOpen(true)} data-testid="svc-assist-draft-open" sx={{ minWidth: 0, px: 0.75, fontSize: 13 }}>טיוטה</Button>
+            <Dialog open={open} onClose={busy ? undefined : () => setOpen(false)} fullWidth maxWidth={false} slotProps={{ paper: { sx: { maxWidth: 460, borderRadius: '12px' } } }}>
+                <DialogTitle sx={{ fontSize: 17, fontWeight: 600, pb: 0.5 }}>טיוטה עם Claude</DialogTitle>
+                <DialogContent sx={{ pt: '4px !important' }}>
+                    <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 1.5 }}>Claude כותב טיוטת תשובה לתיבה — עורכים ושולחים בעצמכם. שום דבר לא נשלח בלי «שליחה ללקוח».</Typography>
+                    <TextField fullWidth size="small" label="מה להדגיש (לא חובה)" value={hint} onChange={e => setHint(e.target.value)} inputProps={{ maxLength: 500 }} autoFocus />
+                </DialogContent>
+                <DialogActions sx={{ px: 3, pb: 2 }}>
+                    <Button color="inherit" onClick={() => setOpen(false)} disabled={busy}>ביטול</Button>
+                    <Button variant="contained" disabled={busy} onClick={go} data-testid="svc-assist-draft">{busy ? <CircularProgress size={18} color="inherit" /> : 'כתיבת טיוטה'}</Button>
+                </DialogActions>
+            </Dialog>
+        </>
     );
 };

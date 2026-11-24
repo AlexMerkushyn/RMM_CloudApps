@@ -1,3 +1,4 @@
+import type { SvcTicketCard } from '../../types/serviceCalls';
 /** Shared helpers of the ticket views (queue, side summary, ticket page) — «קריאות שירות». */
 export const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 export const ago = (v?: string | null) => {
@@ -18,3 +19,12 @@ export const payloadText = (p: Record<string, string>) => [
     p.TECHNICIANLOGIN && `טכנאי ← ${p.TECHNICIANLOGIN}`,
 ].filter(Boolean).join(' · ');
 export const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
+/** the special routes (SvcRoutes.tsx) */
+export type RouteKind = 'onsite' | 'quote' | 'lab';
+const ROUTES_FROM = ['unassigned', 'assigned', 'in_progress', 'waiting', 'onsite', 'quote', 'lab'];
+/** the routes a ticket can enter from its card now (owner 2026-11-24, «Service Calls v3»: they are items of «עוד») */
+export const routeKinds = (t: Pick<SvcTicketCard, 'can_route' | 'prio_active' | 'state'>): RouteKind[] => (!t.can_route || !t.prio_active || !ROUTES_FROM.includes(t.state) ? []
+    : (['onsite', 'lab', 'quote'] as RouteKind[]).filter(k => k !== t.state));
+/** the items of «עוד» that open the route forms */
+export const ROUTE_ITEM: Record<RouteKind, string> = { onsite: 'הגעה ללקוח…', lab: 'מעבדה…', quote: 'הצעת מחיר…' };

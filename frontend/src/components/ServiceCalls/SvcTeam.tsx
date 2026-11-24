@@ -1,6 +1,6 @@
 /**
  * Followers and mentions in the ticket card (CONCEPT.md Т16, stage 5a-3) — inside the portal only, never to the customer / Priority.
- * FollowBar — «מעקב» (me / a colleague) and who follows; NoteComposer — an internal note with mentions («לידיעה» / «נדרשת תשובה עד»);
+ * FollowBar — «מעקב» (me / a colleague) and who follows; the internal note with mentions is `SvcComposer.TicketComposer` (2026-11-24);
  * MentionList — the mentions of the ticket, with «תשובה» / «ראיתי» for the ones asked of me.
  */
 import React, { useEffect, useState } from 'react';
@@ -11,7 +11,6 @@ import { apiErrorText } from '../../utils/passwords';
 import type { SvcTicketCard } from '../../types/serviceCalls';
 
 const when = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '');
-const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 type Person = { id: string; name: string };
 const usePeople = (on: boolean) => {
     const [people, setPeople] = useState<Person[]>([]);
@@ -42,51 +41,6 @@ export const FollowBar: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) 
                     {people.filter(p => !t.team.followers.some(f => f.id === p.id)).map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
                 </TextField>}
         </Box>
-    );
-};
-
-type Draft = { user_id: string; name: string; kind: 'info' | 'answer'; due: string };
-
-export const NoteComposer: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
-    const { enqueueSnackbar } = useSnackbar();
-    const [text, setText] = useState('');
-    const [ms, setMs] = useState<Draft[]>([]);
-    const [picking, setPicking] = useState(false);
-    const [busy, setBusy] = useState(false);
-    const people = usePeople(picking);
-    const send = async () => {
-        setBusy(true);
-        try {
-            onCard(await api.svcNote(t.docno, text.trim(), ms.map(m => ({ user_id: m.user_id, kind: m.kind, due_at: m.kind === 'answer' ? new Date(m.due).toISOString() : undefined }))));
-            setText(''); setMs([]); enqueueSnackbar('ההערה נוספה', { variant: 'success' });
-        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
-    };
-    return (
-        <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: '10px', borderColor: '#FFD54F', bgcolor: '#FFFDF5' }} data-testid="svc-note-composer">
-            <TextField fullWidth multiline minRows={2} size="small" label="הערה פנימית (לא נשלחת ללקוח)" title="הערה פנימית — נשארת בפורטל, לא נשלחת ללקוח ולא ל-Priority" value={text} onChange={e => setText(e.target.value)} inputProps={{ 'data-testid': 'svc-note-text', maxLength: 8000 }} />
-            {ms.map((m, i) => (
-                <Box key={m.user_id} sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1, flexWrap: 'wrap' }}>
-                    <Tooltip describeChild title="אזכור — ההערה תגיע לפעמון של העמית; ✕ מוריד את האזכור"><Chip size="small" color="primary" label={`@ ${m.name}`} onDelete={() => setMs(ms.filter((_, k) => k !== i))} /></Tooltip>
-                    <TextField select size="small" value={m.kind} title="«לידיעה» — העמית מסמן «ראיתי»; «נדרשת תשובה עד» — העמית עונה עד המועד, ואם לא — גם את/ה מקבל/ת בפעמון" sx={{ minWidth: 140 }} onChange={e => setMs(ms.map((x, k) => (k === i ? { ...x, kind: e.target.value as Draft['kind'] } : x)))}>
-                        <MenuItem value="info">לידיעה</MenuItem>
-                        <MenuItem value="answer">נדרשת תשובה עד</MenuItem>
-                    </TextField>
-                    {m.kind === 'answer' && <TextField type="datetime-local" size="small" value={m.due} onChange={e => setMs(ms.map((x, k) => (k === i ? { ...x, due: e.target.value } : x)))} />}
-                </Box>
-            ))}
-            <Box sx={{ display: 'flex', gap: 1, mt: 1, alignItems: 'center' }}>
-                <Tooltip describeChild title="הוספת הערה — שומר את ההערה הפנימית בקריאה (והאזכורים יוצאים לפעמון)">
-                    <span><Button size="small" variant="contained" color="warning" disabled={busy || !text.trim() || ms.some(m => m.kind === 'answer' && !m.due)} onClick={send} data-testid="svc-note-send">הוספת הערה</Button></span>
-                </Tooltip>
-                {!picking ? <Tooltip describeChild title="@ אזכור — מזכירים עמית בהערה: «לידיעה» או «נדרשת תשובה עד»"><Button size="small" onClick={() => setPicking(true)} data-testid="svc-mention-add">@ אזכור</Button></Tooltip>
-                    : <TextField select size="small" label="את מי להזכיר" value="" sx={{ minWidth: 160 }} onChange={e => {
-                        const p = people.find(x => x.id === e.target.value); setPicking(false);
-                        if (p && !ms.some(m => m.user_id === p.id)) setMs([...ms, { user_id: p.id, name: p.name, kind: 'info', due: localInput(new Date(Date.now() + 2 * 3600 * 1000)) }]);
-                    }}>
-                        {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
-                    </TextField>}
-            </Box>
-        </Paper>
     );
 };
 

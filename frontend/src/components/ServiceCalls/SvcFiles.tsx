@@ -43,7 +43,7 @@ export const FileList: React.FC<{ files: SvcFile[]; canRemove?: (f: SvcFile) => 
     );
 };
 
-export const UploadButton: React.FC<{ label: string; accept: string; upload: (file: File) => Promise<unknown>; testId?: string }> = ({ label, accept, upload, testId }) => {
+export const UploadButton: React.FC<{ label: string; accept: string; upload: (file: File) => Promise<unknown>; testId?: string; icon?: boolean }> = ({ label, accept, upload, testId, icon }) => {
     const { enqueueSnackbar } = useSnackbar();
     const ref = useRef<HTMLInputElement>(null);
     const [busy, setBusy] = useState(false);
@@ -58,7 +58,9 @@ export const UploadButton: React.FC<{ label: string; accept: string; upload: (fi
     return (
         <>
             <input ref={ref} type="file" hidden accept={accept} onChange={pick} data-testid={testId ? `${testId}-input` : undefined} />
-            <Button size="small" variant="outlined" color="inherit" startIcon={<AttachFileIcon />} disabled={busy} onClick={() => ref.current?.click()} data-testid={testId}>{label}</Button>
+            {icon   // an icon only (the composer's bar, «Service Calls v3») — an icon keeps its hover text
+                ? <Tooltip title={label}><span><IconButton size="small" aria-label={label} disabled={busy} onClick={() => ref.current?.click()} data-testid={testId}><AttachFileIcon fontSize="small" /></IconButton></span></Tooltip>
+                : <Button size="small" variant="outlined" color="inherit" startIcon={<AttachFileIcon />} disabled={busy} onClick={() => ref.current?.click()} data-testid={testId}>{label}</Button>}
         </>
     );
 };

@@ -12,6 +12,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcTicketCard } from '../../types/serviceCalls';
+import { V3 } from './svcStyle';
 
 const when = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const docnosOf = (s: string) => s.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
@@ -118,7 +119,7 @@ const NewDialog: React.FC<{ open: boolean; docnos?: string[]; onClose: () => voi
     );
 };
 
-/** «לוח המנהל» → «תקלות כלליות» */
+/** «לוח המנהל» → «תקלות כלליות»: one red strip per open incident (owner 2026-11-24, «Service Calls v3» §9); «פרטים» opens the full one */
 export const IncidentsPanel: React.FC = () => {
     const [rows, setRows] = useState<SvcIncidentRow[] | null>(null);
     const [canManage, setCanManage] = useState(false);
@@ -130,31 +131,28 @@ export const IncidentsPanel: React.FC = () => {
         let alive = true;
         api.svcIncidents().then(r => {
             if (!alive) return;
-            const week = Date.now() - 7 * 86400000;          // open ones, and the ones closed in the last week
-            setRows(r.incidents.filter(x => x.state === 'open' || (x.closed_at && new Date(x.closed_at).getTime() > week)));
+            setRows(r.incidents.filter(x => x.state === 'open'));
             setCanManage(r.can_manage);
         }).catch(() => undefined);
         return () => { alive = false; };
     }, [tick]);
     if (!rows) return null;
-    const shown = rows;
     return (
-        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2 }} data-testid="svc-incidents">
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }} title="תקלה אחת שפוגעת בכמה לקוחות — הקריאות שלה מקובצות, והעדכונים ללקוחות נשלחים מכאן לכל קריאה בנפרד">תקלות כלליות</Typography>
-                {canManage && <Tooltip describeChild title="תקלה כללית חדשה — כותרת, הערות פנימיות ומספרי הקריאות שקשורות אליה"><Button size="small" variant="outlined" onClick={() => setCreating(true)} data-testid="svc-incident-new">תקלה כללית חדשה</Button></Tooltip>}
-            </Box>
-            {shown.length === 0 && <Typography variant="body2" color="text.secondary">אין תקלה כללית פתוחה.</Typography>}
-            {shown.map(r => (
-                <Box key={r.id} title="פתיחת התקלה: הקריאות שלה ועדכון ללקוחות" sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, cursor: 'pointer' }} onClick={() => setOpen(r.id)}>
-                    <Chip size="small" color={r.state === 'open' ? 'error' : 'default'} label={r.state === 'open' ? 'פתוחה' : 'נסגרה'} />
-                    <Typography variant="body2" fontWeight={600} sx={{ flex: 1 }}>{r.title}</Typography>
-                    <Typography variant="caption" color="text.secondary">{r.tickets} קריאות · {when(r.created_at)}</Typography>
+        <Box sx={{ mb: rows.length ? 2 : 1 }} data-testid="svc-incidents">
+            {rows.map(r => (
+                <Box key={r.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexWrap: 'wrap', px: 2, py: 1.25, mb: 1, borderRadius: '10px', border: 1, borderColor: V3.incident.border, bgcolor: V3.incident.bg }} data-testid="svc-incident-strip">
+                    <Box component="span" sx={{ px: 1, height: 22, borderRadius: '6px', bgcolor: V3.incident.badge, color: '#fff', fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center' }}>תקלה כללית</Box>
+                    <Typography noWrap sx={{ fontSize: 14, fontWeight: 600, flex: 1, minWidth: 120 }}>{r.title}</Typography>
+                    <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{r.tickets} קריאות · מאז {when(r.created_at)}</Typography>
+                    <Button size="small" onClick={() => setOpen(r.id)}>פרטים</Button>
                 </Box>
             ))}
+            {canManage && <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <Button size="small" color="inherit" sx={{ color: 'text.secondary' }} onClick={() => setCreating(true)} data-testid="svc-incident-new">+ תקלה כללית חדשה</Button>
+            </Box>}
             <Detail id={open} onClose={() => setOpen(null)} onChanged={reload} />
             <NewDialog open={creating} onClose={() => setCreating(false)} onCreated={x => { setCreating(false); reload(); setOpen(x.id); }} />
-        </Paper>
+        </Box>
     );
 };
 

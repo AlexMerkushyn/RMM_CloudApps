@@ -4,7 +4,7 @@
  * removed); the person edits it, confirms «בדקתי» and it is saved as HIS PERSONAL article (scrubbed once more on the server).
  * To the general zone only through the KMS approval request. Backend: services/service_calls/knowledge.py.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import { Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
@@ -12,18 +12,22 @@ import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcTicketCard } from '../../types/serviceCalls';
 
-export const KmsButton: React.FC<{ t: SvcTicketCard; onSaved: () => void }> = ({ t, onSaved }) => {
+/** «שמירה למאגר הידע» — the dialog; opened from «עוד» of the ticket (owner 2026-11-24, «Service Calls v3») */
+export const KmsDialog: React.FC<{ t: SvcTicketCard; open: boolean; onClose: () => void; onSaved: () => void }> = ({ t, open, onClose, onSaved }) => {
     const { enqueueSnackbar } = useSnackbar();
-    const [open, setOpen] = useState(false);
     const [d, setD] = useState<{ title: string; text: string; removed: { key: string; label: string; count: number }[] } | null>(null);
     const [checked, setChecked] = useState(false);
     const [busy, setBusy] = useState(false);
     const [link, setLink] = useState<string | null>(null);
-    if (!t.kms_on || !t.can_work) return null;
-    const start = async () => {
-        setOpen(true); setD(null); setChecked(false); setLink(null);
-        try { setD(await api.svcKmsDraft(t.docno)); } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן להכין טיוטה'), { variant: 'error' }); setOpen(false); }
-    };
+    useEffect(() => {
+        if (!open) return undefined;
+        let alive = true;
+        setD(null); setChecked(false); setLink(null);
+        api.svcKmsDraft(t.docno).then(x => { if (alive) setD(x); })
+            .catch(e => { enqueueSnackbar(apiErrorText(e, 'לא ניתן להכין טיוטה'), { variant: 'error' }); onClose(); });
+        return () => { alive = false; };
+    }, [open, t.docno]);     // eslint-disable-line react-hooks/exhaustive-deps
+    const setOpen = (v: boolean) => { if (!v) onClose(); };
     const save = async () => {
         if (!d) return;
         setBusy(true);
@@ -32,7 +36,6 @@ export const KmsButton: React.FC<{ t: SvcTicketCard; onSaved: () => void }> = ({
     };
     return (
         <>
-            <Tooltip describeChild title="מאמר למאגר — טיוטה של מאמר מהקריאה (הבעיה, מה נעשה, הפתרון) בלי פרטי לקוח וסיסמאות; נשמר באזור «אישי» שלך ב«מאגר מידע פנימי»"><Button size="small" color="inherit" onClick={start} data-testid="svc-kms">מאמר למאגר</Button></Tooltip>
             <Dialog open={open} onClose={() => setOpen(false)} maxWidth="md" fullWidth>
                 <DialogTitle>מאמר ל«מאגר מידע פנימי»</DialogTitle>
                 <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: '8px !important' }} data-testid="svc-kms-form">
@@ -52,7 +55,7 @@ export const KmsButton: React.FC<{ t: SvcTicketCard; onSaved: () => void }> = ({
                 </DialogContent>
                 <DialogActions>
                     <Button color="inherit" onClick={() => setOpen(false)}>{link ? 'סגירה' : 'ביטול'}</Button>
-                    {!link && <Tooltip describeChild title="שומר את המאמר באזור «אישי» שלך (הטקסט נבדק שוב בשרת); לאזור הכללי — רק דרך בקשת אישור במאגר"><span><Button variant="contained" disabled={!d || !checked || busy || !d.title.trim() || !d.text.trim()} onClick={save} data-testid="svc-kms-save">שמירה במאגר האישי</Button></span></Tooltip>}
+                    {!link && <Button variant="contained" disabled={!d || !checked || busy || !d.title.trim() || !d.text.trim()} onClick={save} data-testid="svc-kms-save">שמירה במאגר האישי</Button>}
                 </DialogActions>
             </Dialog>
         </>

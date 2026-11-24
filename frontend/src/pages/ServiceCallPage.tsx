@@ -6,24 +6,25 @@
  * timeline); the side column — the details, labels / «מועד יעד», followers, SLA, «עדכון ללקוח», Claude, calls, devices.
  * Everything comes from GET /service-calls/tickets/{docno} — the same card the server checks for every action; it reads itself again
  * (`useSvcTicket`, owner 2026-11-23) and «רענון מ-Priority» reads the ticket from Priority now.
+ * Owner 2026-11-24 («Service Calls v3»): the Priority status is in «פרטי הקריאה»; devices and calls are the tab «קשור»; one writing box
+ * («תשובה ללקוח» / «הערה פנימית», `TicketComposer`) under the tabs — the same as at the bottom of the side panel.
  */
 import React from 'react';
 import { Link as RouterLink, useParams } from 'react-router-dom';
-import { Alert, Box, Button, CircularProgress, Paper, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Paper, Typography } from '@mui/material';
 import { ArrowForward as BackIcon, Refresh as RefreshIcon } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { RoutePanels } from '../components/ServiceCalls/SvcRoutes';
 import { SlaPanel } from '../components/ServiceCalls/SvcSla';
-import { CallsBlock } from '../components/ServiceCalls/SvcCalls';
-import { DevicesBlock } from '../components/ServiceCalls/SvcDevices';
 import { FollowBar } from '../components/ServiceCalls/SvcTeam';
 import { LabelsBar } from '../components/ServiceCalls/SvcLabels';
 import { AssistPanel } from '../components/ServiceCalls/SvcAssist';
 import { NoticePanel } from '../components/ServiceCalls/SvcNotice';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 import { PriorityRefreshButton, TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from '../components/ServiceCalls/SvcTicketView';
-import { useSvcTicket } from '../components/ServiceCalls/useSvcTicket';
+import { useSvcTicket, useTabAndMode } from '../components/ServiceCalls/useSvcTicket';
+import { TicketComposer } from '../components/ServiceCalls/SvcComposer';
 import { cardSx } from '../components/ServiceCalls/svcStyle';
 
 const Section: React.FC<{ title?: string; children: React.ReactNode; testId?: string; sx?: object }> = ({ title, children, testId, sx }) => (
@@ -38,6 +39,7 @@ const ServiceCallPage: React.FC = () => {
     const { user } = useAuth();
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
     const { t, err, reload, onCard, fast } = useSvcTicket(docno);       // reads itself again (owner 2026-11-23)
+    const tm = useTabAndMode();
     const ready = t && t.docno === docno;
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-card">
@@ -45,13 +47,13 @@ const ServiceCallPage: React.FC = () => {
             {err ? <Alert severity="error">{err}</Alert> : !ready ? <Box textAlign="center" py={6}><CircularProgress /></Box> : <>
                 <Section sx={{ p: { xs: 1.75, md: 2.5 } }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                        <Tooltip describeChild title="חזרה לתור הקריאות"><Button component={RouterLink} to="/service-calls" size="small" color="inherit" startIcon={<BackIcon />} data-testid="svc-back" sx={{ color: 'text.secondary', mr: -0.5 }}>לתור</Button></Tooltip>
+                        <Button component={RouterLink} to="/service-calls" size="small" color="inherit" startIcon={<BackIcon />} data-testid="svc-back" sx={{ color: 'text.secondary', mr: -0.5 }}>לתור</Button>
                         <TicketBadges t={t} sla prefix="קריאה " />
                         <Box sx={{ flex: 1 }} />
-                        <Tooltip describeChild title="רענון — טוען את הקריאה מחדש מהפורטל (בלי לפנות ל-Priority)"><Button size="small" color="inherit" startIcon={<RefreshIcon />} onClick={reload} sx={{ color: 'text.secondary' }}>רענון</Button></Tooltip>
+                        <Button size="small" color="inherit" startIcon={<RefreshIcon />} onClick={reload} sx={{ color: 'text.secondary' }}>רענון</Button>
                         <PriorityRefreshButton docno={t.docno} onQueued={fast} />
                     </Box>
-                    <Typography component="h2" title="הנושא של הקריאה ב-Priority" sx={{ fontSize: 22, fontWeight: 600, mt: 1, lineHeight: 1.35 }}>{t.details || '—'}</Typography>
+                    <Typography component="h2" sx={{ fontSize: 22, fontWeight: 600, mt: 1, lineHeight: 1.35 }}>{t.details || '—'}</Typography>
                     <TicketMeta t={t} onReload={reload} full />
                 </Section>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, alignItems: 'start' }}>
@@ -59,7 +61,8 @@ const ServiceCallPage: React.FC = () => {
                         {(t.can_work || t.outbox.length > 0 || t.incident) && <Section testId="svc-work"><TicketWork t={t} onCard={onCard} reload={reload} /></Section>}
                         <RoutePanels t={t} reload={reload} />
                         <Paper variant="outlined" sx={{ ...cardSx, mb: 2, overflow: 'clip' }}>
-                            <TicketTabs t={t} onCard={onCard} reload={reload} />
+                            <TicketTabs t={t} onCard={onCard} reload={reload} tab={tm.tab} onTab={tm.onTab} />
+                            {t.can_work && <Box sx={{ px: { xs: 1.5, md: 2 }, pb: 2 }}><TicketComposer t={t} mode={tm.mode} onMode={tm.onMode} onCard={onCard} onSent={tm.onSent} /></Box>}
                         </Paper>
                     </Box>
                     <Box sx={{ minWidth: 0 }}>
@@ -71,8 +74,6 @@ const ServiceCallPage: React.FC = () => {
                         <SlaPanel t={t} onCard={onCard} />
                         <NoticePanel t={t} onCard={onCard} />
                         <AssistPanel t={t} />
-                        <CallsBlock t={t} onCard={onCard} />
-                        <DevicesBlock t={t} onCard={onCard} />
                     </Box>
                 </Box>
             </>}

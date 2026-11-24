@@ -5,6 +5,7 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Box, Button, Chip, TextField, Typography, Tooltip } from '@mui/material';
+import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -15,6 +16,7 @@ const localInput = (v: string) => { const d = new Date(v); return new Date(d.get
 
 export const LabelsBar: React.FC<{ t: SvcTicketCard; canWrite: boolean; onCard: (c: SvcTicketCard) => void }> = ({ t, canWrite, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();
+    const navigate = useNavigate();
     const [adding, setAdding] = useState(false);
     const [tag, setTag] = useState('');
     const [known, setKnown] = useState<string[]>([]);
@@ -35,16 +37,15 @@ export const LabelsBar: React.FC<{ t: SvcTicketCard; canWrite: boolean; onCard: 
     const late = !!t.due_at && new Date(t.due_at) <= new Date() && !['closed', 'final', 'cancelled'].includes(t.state);
     return (
         <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', mb: 1 }} data-testid="svc-labels">
-            {t.tags.map(x => <Tooltip describeChild key={x} title={`תווית «${x}» — פנימית לפורטל, לא נשלחת ל-Priority${canWrite ? '; ✕ מסיר אותה' : ''}`}>
-                <Chip size="small" color="secondary" variant="outlined" label={x}
-                      onDelete={canWrite ? () => act(() => api.svcTags(t.docno, { remove: [x] })) : undefined} />
-            </Tooltip>)}
-            {canWrite && (!adding ? <Tooltip describeChild title="+ תווית — מוסיף לקריאה תווית פנימית (עד 10, עד 30 תווים); לא נשלחת ל-Priority ולא ללקוח"><Button size="small" color="inherit" onClick={() => setAdding(true)} data-testid="svc-tag-open">+ תווית</Button></Tooltip> : <>
+            {/* owner 2026-11-24 («Service Calls v3»): a click on a label shows the queue filtered by it */}
+            {t.tags.map(x => <Chip key={x} size="small" color="secondary" variant="outlined" label={x} onClick={() => navigate(`/service-calls?tag=${encodeURIComponent(x)}`)}
+                      onDelete={canWrite ? () => act(() => api.svcTags(t.docno, { remove: [x] })) : undefined} />)}
+            {canWrite && (!adding ? <Button size="small" color="inherit" onClick={() => setAdding(true)} data-testid="svc-tag-open">+ תווית</Button> : <>
                 <TextField size="small" label="תווית" value={tag} autoFocus onChange={e => setTag(e.target.value)} sx={{ width: 150 }}
                            onKeyDown={e => { if (e.key === 'Enter') addTag(); if (e.key === 'Escape') setAdding(false); }}
                            slotProps={{ htmlInput: { list: 'svc-card-tags', maxLength: 30, 'data-testid': 'svc-tag-input' } }} />
                 <datalist id="svc-card-tags">{known.filter(k => !t.tags.includes(k)).map(k => <option key={k} value={k} />)}</datalist>
-                <Tooltip describeChild title="הוספת התווית לקריאה (גם Enter)"><span><Button size="small" variant="outlined" disabled={!tag.trim()} onClick={addTag} data-testid="svc-tag-add">הוספה</Button></span></Tooltip>
+                <Button size="small" variant="outlined" disabled={!tag.trim()} onClick={addTag} data-testid="svc-tag-add">הוספה</Button>
             </>)}
             <Box sx={{ flexGrow: 1 }} />
             {!editDue ? <>

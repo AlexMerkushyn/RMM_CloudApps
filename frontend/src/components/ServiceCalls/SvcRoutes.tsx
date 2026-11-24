@@ -11,6 +11,8 @@
 import React, { useState } from 'react';
 import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Menu, MenuItem, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
+import { Build as LabIcon, DirectionsCar as CarIcon, RequestQuote as QuoteIcon } from '@mui/icons-material';
+import { V3 } from './svcStyle';
 import { FileList, UploadButton } from './SvcFiles';
 import { QUOTE_OK_ACCEPT } from './svcFileTypes';
 import { api } from '../../api/client';
@@ -21,8 +23,8 @@ import type { SvcFile, SvcLab, SvcQuote, SvcTicketBrief, SvcTicketCard, SvcVisit
 import { apiErrorText } from '../../utils/passwords';
 
 const d = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL') : '—');
-const ROUTES_FROM = ['unassigned', 'assigned', 'in_progress', 'waiting', 'onsite', 'quote', 'lab'];
-export type RouteKind = 'onsite' | 'quote' | 'lab';
+import type { RouteKind } from './svcTicketUtil';
+export type { RouteKind };
 
 /** one field of a route form; `required` — marked with * and checked before sending (owner 2026-11-23) */
 export interface RouteField { k: string; label: string; required?: boolean; full?: boolean; multiline?: boolean; type?: 'number' | 'date'; ltr?: boolean; placeholder?: string; hint?: string }
@@ -258,58 +260,77 @@ export const LabQuoteBox: React.FC<{ j: SvcLab; canWork: boolean; onDone: () => 
     </Box>
 ) : null);
 
-export const RouteButtons: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
+const ROUTE_TITLE: Record<RouteKind, string> = { onsite: 'נדרשת הגעה ללקוח', lab: 'קבלה למעבדה', quote: 'הצעת מחיר' };
+const ROUTE_WHAT: Record<RouteKind, string> = {
+    onsite: 'כשאי אפשר לפתור מרחוק: הקריאה עוברת ל«הגעה ללקוח» ומחכה ב«יציאות לשטח» (גם בלי מטפל).',
+    quote: 'הקריאה עוברת ל«הצעת מחיר» ונכנסת ללוח ההצעות. ההצעה עצמה מוכנה ב-Priority ונשלחת ללקוח כ-PDF, כמו היום.',
+    lab: 'רושמים את המכשיר שהתקבל; הקריאה עוברת ל«מעבדה». סיסמת המכשיר לא נשמרת בפורטל, וב-Priority לא משתנה דבר.',
+};
+
+/** a route's form from the ticket card (the dialog of «הגעה ללקוח…» / «מעבדה…» / «הצעת מחיר…») — the same POST as before */
+export const RouteDialog: React.FC<{ t: SvcTicketCard; kind: RouteKind | null; onClose: () => void; onCard: (c: SvcTicketCard) => void }> = ({ t, kind, onClose, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();
-    const [form, setForm] = useState<'' | RouteKind>('');
     const [f, setF] = useState<Record<string, string>>({});
     const [tried, setTried] = useState(false);
     const [busy, setBusy] = useState(false);
-    if (!t.can_route || !t.prio_active || !ROUTES_FROM.includes(t.state)) return null;
-    const open = (k: RouteKind) => {
-        setForm(form === k ? '' : k); setTried(false);
+    React.useEffect(() => {
+        if (!kind) return;
+        setTried(false);
         const fromLab = t.state === 'lab' && t.lab ? `${DELIVERY_WHAT}${t.lab.quote?.prio_number ? ` (לפי הצעת מחיר ${t.lab.quote.prio_number})` : ''}` : '';
-        setF(k === 'onsite' ? { address: t.default_address || '', what: fromLab } : k === 'lab' ? { complaint: t.details || '' } : {});
-    };
+        setF(kind === 'onsite' ? { address: t.default_address || '', what: fromLab } : kind === 'lab' ? { complaint: t.details || '' } : {});
+    }, [kind]);     // eslint-disable-line react-hooks/exhaustive-deps
+    if (!kind) return null;
     const save = async () => {
-        if (!form) return;
         setTried(true);
-        const miss = missingOf(ROUTE_FIELDS[form], f);
+        const miss = missingOf(ROUTE_FIELDS[kind], f);
         if (miss.length) { enqueueSnackbar(`חסר שדה חובה: «${miss.join('», «')}»`, { variant: 'warning' }); return; }
         setBusy(true);
         const body: Record<string, unknown> = { version: t.version };
         for (const [k, v] of Object.entries(f)) if (v.trim() !== '') body[k] = v.trim();
         try {
-            const fn = form === 'onsite' ? api.svcToOnsite : form === 'quote' ? api.svcToQuote : api.svcToLab;
-            onCard(await fn(t.docno, body)); setForm('');
+            const fn = kind === 'onsite' ? api.svcToOnsite : kind === 'quote' ? api.svcToQuote : api.svcToLab;
+            onCard(await fn(t.docno, body)); onClose();
             enqueueSnackbar('נשמר', { variant: 'success' });
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); } finally { setBusy(false); }
     };
     return (
-        <Box sx={{ mb: 1.5 }} data-testid="svc-routes">
-            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                {t.state !== 'onsite' && <Tooltip describeChild title="נדרשת הגעה… — כשאי אפשר לפתור מרחוק: הקריאה עוברת ל«הגעה ללקוח» ומחכה ב«יציאות לשטח» (גם בלי מטפל); אם היא בהצעת מחיר או במעבדה — יוצאת משם">
-                    <Button size="small" variant={form === 'onsite' ? 'contained' : 'outlined'} onClick={() => open('onsite')} data-testid="svc-to-onsite">נדרשת הגעה…</Button>
-                </Tooltip>}
-                {t.state !== 'quote' && <Tooltip describeChild title="הצעת מחיר… — הקריאה עוברת ל«הצעת מחיר» ונכנסת ללוח ההצעות (גם בלי מטפל); ההצעה עצמה מוכנה ב-Priority. כשהלקוח מאשר — הקריאה עוברת למעבדה לבד">
-                    <Button size="small" variant={form === 'quote' ? 'contained' : 'outlined'} onClick={() => open('quote')} data-testid="svc-to-quote">הצעת מחיר…</Button>
-                </Tooltip>}
-                {t.state !== 'lab' && <Tooltip describeChild title="קבלה למעבדה… — רושמים את המכשיר שהתקבל; הקריאה עוברת ל«מעבדה» (גם בלי מטפל) והמכשיר נשמר ב«ציוד לקוח»; ב-Priority לא משתנה דבר">
-                    <Button size="small" variant={form === 'lab' ? 'contained' : 'outlined'} onClick={() => open('lab')} data-testid="svc-to-lab">קבלה למעבדה…</Button>
-                </Tooltip>}
+        <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth={false} slotProps={{ paper: { sx: { maxWidth: 560, borderRadius: '12px' } } }}>
+            <DialogTitle sx={{ display: 'flex', alignItems: 'baseline', gap: 1, pb: 0.5 }}>
+                <Typography component="span" sx={{ fontSize: 17, fontWeight: 600, flex: 1 }}>{t.state === 'lab' && kind === 'onsite' ? 'החזרה ללקוח — יציאה לשטח' : ROUTE_TITLE[kind]}</Typography>
+                <Typography component="span" sx={{ fontFamily: '"JetBrains Mono", ui-monospace, monospace', fontSize: 12.5, color: 'text.secondary' }}><bdi dir="ltr">{t.docno}</bdi></Typography>
+            </DialogTitle>
+            <DialogContent sx={{ pt: '4px !important' }} data-testid="svc-routes">
+                <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 1.5 }}>{ROUTE_WHAT[kind]}</Typography>
+                <RouteFields defs={ROUTE_FIELDS[kind]} f={f} setF={setF} tried={tried} />
+            </DialogContent>
+            <DialogActions sx={{ px: 3, pb: 2 }}>
+                <Button color="inherit" onClick={onClose} disabled={busy}>ביטול</Button>
+                <Button variant="contained" disabled={busy} onClick={save} data-testid="svc-route-save">שמירה</Button>
+            </DialogActions>
+        </Dialog>
+    );
+};
+
+/** the route the ticket is on now as one compact card of the work zone (owner 2026-11-24, «Service Calls v3» §3.3); «פרטים…» opens
+ *  the full records (`RoutePanels`) in a dialog — the same editor as before */
+export const RouteCard: React.FC<{ t: SvcTicketCard; onDetails: () => void }> = ({ t, onDetails }) => {
+    const v = t.state === 'onsite' ? t.visit : null, q = t.state === 'quote' ? t.quote : null, j = t.state === 'lab' ? t.lab : null;
+    if (!v && !q && !j) return null;
+    const when = v?.trip_date ? (v.trip_date === new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }) ? 'היום' : d(v.trip_date)) : '';
+    const [icon, title, sub] = v
+        ? [<CarIcon key="i" sx={{ fontSize: 18 }} />, `יציאה ללקוח · ${v.status === 'pool' ? 'ממתינה ליציאה' : v.status === 'planned' ? `מתוכננת ${when}` : v.outcome_label || 'בוצעה'}${v.delivery ? ' · החזרת מכשיר' : ''}`,
+            [v.address, v.technician, v.what].filter(Boolean).join(' · ')]
+        : q ? [<QuoteIcon key="i" sx={{ fontSize: 18 }} />, `הצעת מחיר · ${q.step_label}`, [q.description, q.prio_number && `מספר ב-Priority ${q.prio_number}`].filter(Boolean).join(' · ')]
+            : [<LabIcon key="i" sx={{ fontSize: 18 }} />, `מעבדה · ${j!.step_label}`, [j!.device && [j!.device.kind, j!.device.model].filter(Boolean).join(' '), j!.complaint].filter(Boolean).join(' · ')];
+    return (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, p: 1.25, mb: 1.5, borderRadius: '10px', border: 1, borderColor: V3.route.border, bgcolor: V3.route.bg }} data-testid="svc-route-card">
+            <Box sx={{ width: 32, height: 32, borderRadius: '8px', bgcolor: V3.route.tile, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{icon}</Box>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{title}</Typography>
+                {sub && <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary' }}>{sub}</Typography>}
             </Box>
-            {form && (
-                <Paper variant="outlined" sx={{ p: 1.5, mt: 1, borderRadius: 2 }}>
-                    <RouteFields defs={ROUTE_FIELDS[form]} f={f} setF={setF} tried={tried} />
-                    {form === 'quote' && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>ההצעה עצמה מוכנה ב-Priority ונשלחת ללקוח כ-PDF, כמו היום. כאן עוקבים אחרי השלבים.</Typography>}
-                    {form === 'lab' && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>סיסמת המכשיר לא נשמרת בפורטל. ב-Priority לא משתנה דבר.</Typography>}
-                    <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, mt: 1 }}>
-                        <Button size="small" onClick={() => setForm('')}>ביטול</Button>
-                        <Tooltip describeChild title={form === 'onsite' ? 'הקריאה עוברת ל«הגעה ללקוח» ונכנסת ל«יציאות לשטח»' : form === 'quote' ? 'הקריאה עוברת ל«הצעת מחיר» ונכנסת ללוח ההצעות' : 'הקריאה עוברת ל«מעבדה» והמכשיר נכנס ללוח המעבדה'}>
-                            <span><Button size="small" variant="contained" disabled={busy} onClick={save} data-testid="svc-route-save">שמירה</Button></span>
-                        </Tooltip>
-                    </Box>
-                </Paper>
-            )}
+            {v?.address && <Button size="small" variant="outlined" href={`https://waze.com/ul?q=${encodeURIComponent(v.address)}`} target="_blank" rel="noopener noreferrer" sx={{ flexShrink: 0 }}>ניווט</Button>}
+            <Button size="small" color="inherit" onClick={onDetails} data-testid="svc-route-details" sx={{ flexShrink: 0 }}>פרטים…</Button>
         </Box>
     );
 };

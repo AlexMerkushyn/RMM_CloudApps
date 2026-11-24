@@ -1,4 +1,5 @@
-/** A ticket's state as a chip — one colour per state (svcStyle.STATE_STYLE). Hovering explains the state (owner 2026-11-23). */
+/** A ticket's state as a chip — one colour per state (svcStyle.STATE_STYLE). Hovering explains the state in one short line (owner 2026-11-23;
+ *  shortened 2026-11-24, «Service Calls v3»). */
 import React from 'react';
 import { Box, Tooltip } from '@mui/material';
 import { STATE_STYLE } from './svcStyle';
@@ -28,7 +29,7 @@ export const StateTip: React.FC<{ state: string; label?: string; children: React
 export const StateChip: React.FC<{ state: string; label: string; size?: 'small' | 'medium' }> = ({ state, label, size = 'small' }) => {
     const s = STATE_STYLE[state] || STATE_STYLE.waiting;
     return (
-        <Tooltip describeChild title={`מצב בפורטל: ${hintOf(state, label)}`}>
+        <Tooltip describeChild title={STATE_HINT[state] || label}>
             <Box component="span" data-state={state} sx={{
                 display: 'inline-flex', alignItems: 'center', height: size === 'small' ? 22 : 26, px: 1, borderRadius: '6px', whiteSpace: 'nowrap',
                 bgcolor: s.bg, color: s.fg, fontSize: size === 'small' ? 12 : 13, fontWeight: 500, lineHeight: 1,
