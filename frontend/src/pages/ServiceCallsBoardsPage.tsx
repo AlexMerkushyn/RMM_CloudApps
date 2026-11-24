@@ -3,6 +3,7 @@
  * «היציאה שלי» (the technician's day, phone-friendly), «מעבדה» and «הצעות מחיר». Backend: routers/service_calls.py.
  * Owner 2026-11-23:
  * - «יציאות לשטח» only with its permission `service_calls.field` (read: the board; write: planning, editing, «החזרה לתור»);
+ *   2026-11-24: «מעבדה» (`service_calls.lab`) and «הצעות מחיר» (`service_calls.quotes`) the same way;
  * - a ticket opens in the side panel on the same page (`PeekDrawer`, `?t=`), not in the queue;
  * - several are chosen and go back to the queue («החזרה לתור»), on every board; what was typed is editable;
  * - a ticket is on one board at a time (the server shows a record only while its ticket is in that state);
@@ -210,6 +211,7 @@ const LabBoard: React.FC<{ tick: number }> = ({ tick }) => {
                 <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>מסמנים מכשירים כדי להחזיר את הקריאות לתור. «לפי הצעת מחיר» — מכינים לפי ההצעה שאושרה.</Typography>
                 <BackSelected kind="lab" ids={pick} onDone={() => { setPick([]); load(); }} />
             </Box>}
+            {!data.can_write && <Alert severity="info" sx={{ mb: 2 }}>צפייה בלבד — מעבר בין שלבים, עריכה ו«החזרה לתור» בהרשאה «מעבדה» בעריכה.</Alert>}
             <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: `repeat(${cols.length}, minmax(0, 1fr))` } }}>
                 {cols.map(([k, label]) => {
                     const jobs = data.jobs.filter(j => j.step === k);
@@ -260,6 +262,7 @@ const QuotesBoard: React.FC<{ tick: number }> = ({ tick }) => {
                 <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>מסמנים הצעות כדי להחזיר את הקריאות לתור (ההצעה מתבטלת). כשהלקוח מאשר — הקריאה עוברת למעבדה לבד.</Typography>
                 <BackSelected kind="quote" ids={pick} onDone={() => { setPick([]); load(); }} />
             </Box>}
+            {!data.can_write && <Alert severity="info" sx={{ mb: 2 }}>צפייה בלבד — שלבי ההצעה, עריכה, ה-PDF ו«החזרה לתור» בהרשאה «הצעות מחיר» בעריכה.</Alert>}
             <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' } }}>
                 {cols.map(([k, label]) => {
                     const qs = data.quotes.filter(q => q.step === k);
@@ -298,10 +301,15 @@ const QuotesBoard: React.FC<{ tick: number }> = ({ tick }) => {
 const ServiceCallsBoardsPage: React.FC = () => {
     const { user } = useAuth();
     const [params, setParams] = useSearchParams();
-    // «יציאות לשטח» — its own permission (owner 2026-11-23); «שיבוץ וניהול» sees it too (the server also lets the manager of the day)
-    const canField = checkPermission(user, 'service_calls.field', 'read') || checkPermission(user, 'service_calls.assign', 'write');
-    const asked = params.get('tab') || (canField ? 'field' : 'my');
-    const tab = asked === 'field' && !canField ? 'my' : asked;
+    // each board its own permission (owner 2026-11-23/24); «שיבוץ וניהול» sees them too (the server also lets the manager of the day)
+    const lead = checkPermission(user, 'service_calls.assign', 'write');
+    const may: Record<string, boolean> = {
+        field: lead || checkPermission(user, 'service_calls.field', 'read'), my: true,
+        lab: lead || checkPermission(user, 'service_calls.lab', 'read'), quotes: lead || checkPermission(user, 'service_calls.quotes', 'read'),
+    };
+    const asked = params.get('tab') || (may.field ? 'field' : 'my');
+    const tab = may[asked] ? asked : 'my';
+    const canField = may.field;
     const peek = params.get('t');
     const [tick, setTick] = useState(0);
     const go = (next: Record<string, string | null>) => {
@@ -315,8 +323,8 @@ const ServiceCallsBoardsPage: React.FC = () => {
             <Tabs value={tab} onChange={(_, v) => go({ tab: v, t: null })} variant="scrollable" sx={{ mb: 2 }}>
                 {canField && <Tab value="field" label={<Tooltip describeChild title="קריאות שמחכות ליציאה ללקוח, ותכנון יציאה ליום (בהרשאה «יציאות לשטח»)"><span>יציאות לשטח</span></Tooltip>} />}
                 <Tab value="my" label={<Tooltip describeChild title="הביקורים שלך היום לפי הסדר — ניווט, «הגעתי», «יצאתי», «סיכום הביקור…»"><span>היציאה שלי</span></Tooltip>} />
-                <Tab value="lab" label={<Tooltip describeChild title="המכשירים במעבדה — עמודה לכל שלב"><span>מעבדה</span></Tooltip>} />
-                <Tab value="quotes" label={<Tooltip describeChild title="הצעות המחיר — להכנה, נשלחה, פג תוקף"><span>הצעות מחיר</span></Tooltip>} />
+                {may.lab && <Tab value="lab" label={<Tooltip describeChild title="המכשירים במעבדה — עמודה לכל שלב (בהרשאה «מעבדה»)"><span>מעבדה</span></Tooltip>} />}
+                {may.quotes && <Tab value="quotes" label={<Tooltip describeChild title="הצעות המחיר — להכנה, נשלחה, פג תוקף (בהרשאה «הצעות מחיר»)"><span>הצעות מחיר</span></Tooltip>} />}
             </Tabs>
             <PeekCtx.Provider value={docno => go({ t: docno })}>
                 {tab === 'field' && <FieldBoard tick={tick} />}

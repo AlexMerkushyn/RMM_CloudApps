@@ -23,6 +23,20 @@ All notable changes to this project will be documented in this file.
   - Справка: `service-calls/routes` (новые разделы «בכל הלוחות», права, «לפי הצעת מחיר», PDF из Priority), `users/permissions-reference`, `service-calls/overview`.
   - **Deploy:** миграция `j6m8o0q2s4u6` (`svc_quotes.pdf_*`, `svc_lab_jobs.quote_id`). На production «יציאות לשטח» после обновления видит только Creator: группам нужно выдать «יציאות לשטח».
 
+- **«קריאות שירות» — права «מעבדה» и «הצעות מחיר», PDF הצעת מחיר** (владелец 2026-11-24):
+  - **Свои права у досок «מעבדה» (`service_calls.lab`) и «הצעות מחיר» (`service_calls.quotes`)**, как у «יציאות לשטח»:
+    - просмотр — доска; изменение — шаги, правка, PDF, «החזרה לתור»;
+    - без права вкладка скрыта, с просмотром — доска без кнопок;
+    - менеджер дня и «שיבוץ וניהול» видят все три доски;
+    - ответственный тикета действует из карточки на свою הצעת מחיר / работу в מעבדה и без права (`_ticket_route_can`);
+    - отправка в маршрут из карточки — по-прежнему «עבודה על קריאות».
+  - **«PDF מ-Priority» → `HTTP 400 «לא ניתן להפעיל API למסך זה»`** (проверка владельца на PQ260001): экран `CPROF` закрыт для API-пользователя.
+    - Теперь портал показывает понятный текст на иврите с подсказкой «הדפסה ← שמירה כ-PDF» и загрузкой вручную.
+    - Сутки после такого отказа портал не обращается к Priority: «אושרה» не ставит запрос, кнопка скрыта, без платных вызовов (`prio_files.cprof_blocked`).
+    - Подробности и варианты — `docs/service_calls/PRIORITY_FIELDS.md` §9.
+  - Справка: `service-calls/routes` («מי יכול», «PDF ההצעה»), `users/permissions-reference`.
+  - **Deploy:** без миграций. На production доски «מעבדה» и «הצעות מחיר» после обновления видит только Creator: группам нужно выдать права (менеджер дня видит их и так).
+
 ## [2.47.0] - 2026-11-23
 
 - **Deploy:** one migration `i5l7n9p1r3t5` — the technicians' entries already read from Priority («תאריך …» … «בברכה,» + name), kept as the customer's with the author «תאריך», become the technicians' replies (on DEV 1436 rows). `update.sh` runs it.

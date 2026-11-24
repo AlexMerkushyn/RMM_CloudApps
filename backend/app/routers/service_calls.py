@@ -696,14 +696,53 @@ async def _names(db: AsyncSession) -> dict:
     return {u.id: (u.full_name or u.username) for u in (await db.execute(select(User))).scalars().all()}
 
 
+ROUTE_PERM = {"onsite": ("service_calls.field", "יציאות לשטח"), "lab": ("service_calls.lab", "מעבדה"),
+              "quote": ("service_calls.quotes", "הצעות מחיר")}
+
+
+async def route_can(db: AsyncSession, me: User, kind: str, level: str) -> bool:
+    """The boards «יציאות לשטח» / «מעבדה» / «הצעות מחיר» (owner 2026-11-23/24): each its own permission
+    (`service_calls.field` / `.lab` / `.quotes`); the manager of the day has them for the day."""
+    return user_can(me, ROUTE_PERM[kind][0], level) or await manager.is_manager(db, me)
+
+
+async def _need_route(db: AsyncSession, me: User, kind: str, level: str) -> None:
+    if not await route_can(db, me, kind, level):
+        label = ROUTE_PERM[kind][1]
+        raise HTTPException(status_code=403, detail=f"«{label}» — " + ("צפייה" if level == "read" else "שינוי") + f" רק בהרשאה «{label}»")
+
+
 async def field_can(db: AsyncSession, me: User, level: str) -> bool:
-    """«יציאות לשטח» (owner 2026-11-23): its own permission `service_calls.field`; the manager of the day has it for the day."""
-    return user_can(me, "service_calls.field", level) or await manager.is_manager(db, me)
+    return await route_can(db, me, "onsite", level)
 
 
 async def _need_field(db: AsyncSession, me: User, level: str) -> None:
-    if not await field_can(db, me, level):
-        raise HTTPException(status_code=403, detail="«יציאות לשטח» — " + ("צפייה" if level == "read" else "שינוי ותכנון") + " רק בהרשאה «יציאות לשטח»")
+    await _need_route(db, me, "onsite", level)
+
+
+async def _ticket_route_can(db: AsyncSession, me: User, kind: str, ticket_id: int) -> bool:
+    """Acting on a quote / lab job: who has its permission in writing, or the person the ticket is with (working on calls) —
+    as a visit's technician edits his visit."""
+    if await route_can(db, me, kind, "write"):
+        return True
+    if not user_can(me, "service_calls.work", "write"):
+        return False
+    t = await db.get(SvcTicket, ticket_id)
+    return t is not None and t.owner_id == me.id
+
+
+async def _need_on(db: AsyncSession, me: User, kind: str, ticket_id: int, also: Optional[str] = None) -> None:
+    if await _ticket_route_can(db, me, kind, ticket_id) or (also and await _ticket_route_can(db, me, also, ticket_id)):
+        return
+    label = ROUTE_PERM[kind][1]
+    raise HTTPException(status_code=403, detail=f"«{label}» — רק בהרשאה «{label}» בעריכה, או מי שהקריאה אצלו")
+
+
+async def _ticket_of(db: AsyncSession, model, rid: int) -> int:
+    row = await db.get(model, rid)
+    if row is None:
+        raise HTTPException(status_code=404, detail="הרשומה לא נמצאה")
+    return row.ticket_id
 
 
 async def _visit_can_edit(db: AsyncSession, v: SvcVisit, t: SvcTicket, me: User) -> bool:
@@ -718,22 +757,24 @@ async def _visit_of(db: AsyncSession, t: SvcTicket, me: User) -> Optional[dict]:
 
 
 QUOTE_PDF = {"pending": "קורא את ה-PDF מ-Priority…", "ready": "ה-PDF נקרא מ-Priority", "none": "ב-Priority אין PDF מצורף להצעה הזאת",
-             "unavailable": "ה-PDF שמור בשרת של Priority ולא נשלח דרך ה-API", "failed": "הקריאה מ-Priority נכשלה"}
+             "unavailable": "אי אפשר לקרוא את ה-PDF דרך ה-API של Priority", "failed": "הקריאה מ-Priority נכשלה"}
 
 
-def _quote_row(q: SvcQuote, names: dict) -> dict:
+def _quote_row(q: SvcQuote, names: dict, can_edit: bool = False, blocked: bool = False) -> dict:
     return {"id": q.id, "step": q.step, "step_label": cfg.QUOTE_STEPS.get(q.step), "description": q.description,
             "amount": float(q.amount) if q.amount is not None else None, "preparer": names.get(q.preparer_id), "due_date": _d(q.due_date),
             "prio_number": q.prio_number, "valid_until": _d(q.valid_until), "sent_at": _iso(q.sent_at), "answered_at": _iso(q.answered_at),
             "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set())),
-            "open": q.step in cfg.QUOTE_OPEN, "pdf_state": q.pdf_state, "pdf_label": QUOTE_PDF.get(q.pdf_state or "", ""), "pdf_error": q.pdf_error}
+            "open": q.step in cfg.QUOTE_OPEN, "pdf_state": q.pdf_state, "pdf_label": QUOTE_PDF.get(q.pdf_state or "", ""), "pdf_error": prio_files.quote_pdf_error(q.pdf_error),
+            "can_edit": can_edit, "pdf_blocked": blocked}
 
 
 async def _quote_of(db: AsyncSession, tid: int, me: Optional[User] = None) -> Optional[dict]:
     q = (await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == tid).order_by(SvcQuote.id.desc()).limit(1))).scalars().first()
     if not q:
         return None
-    return {**_quote_row(q, await _names(db)), "files": await _files_of(db, me, quote_id=q.id) if me else []}
+    can = bool(me) and await _ticket_route_can(db, me, "quote", tid)
+    return {**_quote_row(q, await _names(db), can, await prio_files.cprof_blocked(db)), "files": await _files_of(db, me, quote_id=q.id) if me else []}
 
 
 async def _files_of(db: AsyncSession, me: User, **where) -> list[dict]:
@@ -743,8 +784,8 @@ async def _files_of(db: AsyncSession, me: User, **where) -> list[dict]:
     return [{**r, "can_remove": mgr or r["by_id"] == str(me.id)} for r in rows]
 
 
-def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict, quote: Optional[dict] = None) -> dict:
-    return {"id": j.id, "step": j.step, "open": j.step not in cfg.LAB_DONE, "quote": quote, "step_label": cfg.LAB_STEPS.get(j.step), "step_since": _iso(j.step_since),
+def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict, quote: Optional[dict] = None, can_edit: bool = False) -> dict:
+    return {"id": j.id, "step": j.step, "open": j.step not in cfg.LAB_DONE, "quote": quote, "can_edit": can_edit, "step_label": cfg.LAB_STEPS.get(j.step), "step_since": _iso(j.step_since),
             "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
             "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
             "received_by": names.get(j.received_by), "received_at": _iso(j.received_at), "part": j.part, "part_eta": _d(j.part_eta),
@@ -759,8 +800,8 @@ async def _lab_quote(db: AsyncSession, j: SvcLabJob, me: User, names: dict) -> O
     if not q:
         return None
     return {"id": q.id, "prio_number": q.prio_number, "description": q.description, "step_label": cfg.QUOTE_STEPS.get(q.step),
-            "pdf_state": q.pdf_state, "pdf_label": QUOTE_PDF.get(q.pdf_state or "", ""), "pdf_error": q.pdf_error,
-            "files": await _files_of(db, me, quote_id=q.id)}
+            "pdf_state": q.pdf_state, "pdf_label": QUOTE_PDF.get(q.pdf_state or "", ""), "pdf_error": prio_files.quote_pdf_error(q.pdf_error),
+            "pdf_blocked": await prio_files.cprof_blocked(db), "files": await _files_of(db, me, quote_id=q.id)}
 
 
 async def _lab_of(db: AsyncSession, tid: int, me: User) -> Optional[dict]:
@@ -768,7 +809,8 @@ async def _lab_of(db: AsyncSession, tid: int, me: User) -> Optional[dict]:
     if not j:
         return None
     names = await _names(db)
-    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, names, await _lab_quote(db, j, me, names))
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, names, await _lab_quote(db, j, me, names),
+                    await _ticket_route_can(db, me, "lab", tid))
 
 
 class OnsiteIn(BaseModel):
@@ -935,9 +977,11 @@ class BackIn(BaseModel):
 @router.post("/routes/back")
 async def routes_back(body: BackIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     """«החזרה לתור» (owner 2026-11-23): the chosen visits / quotes / lab jobs leave their board — the ticket back in the queue
-    («משויכת» to its owner, else «ממתינה להקצאה»). The visits need «יציאות לשטח» in writing; quotes and the lab — «עבודה על קריאות»."""
+    («משויכת» to its owner, else «ממתינה להקצאה»). The visits need «יציאות לשטח» in writing; quotes and the lab — «הצעות מחיר» /
+    «מעבדה» in writing, or the ticket is with the person (from its card)."""
     if body.kind == "onsite":
         await _need_field(db, me, "write")
+    allowed = await route_can(db, me, body.kind, "write")
     model = {"onsite": SvcVisit, "quote": SvcQuote, "lab": SvcLabJob}[body.kind]
     rows = (await db.execute(select(model).where(model.id.in_(body.ids)))).scalars().all()
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
@@ -948,6 +992,9 @@ async def routes_back(body: BackIn, db: AsyncSession = Depends(get_db), me: User
             continue
         if t.state != body.kind:
             skipped.append({"docno": t.docno, "why": f"הקריאה כבר «{cfg.STATES.get(t.state, t.state)}»"})
+            continue
+        if not allowed and t.owner_id != me.id:
+            skipped.append({"docno": t.docno, "why": f"רק בהרשאה «{ROUTE_PERM[body.kind][1]}» בעריכה, או מי שהקריאה אצלו"})
             continue
         try:
             await routes.back_to_queue(db, t, me, rules)
@@ -994,14 +1041,18 @@ async def visit_outcome(vid: int, body: OutcomeIn, db: AsyncSession = Depends(ge
 
 @router.get("/lab")
 async def lab_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    """The devices in the lab — a job only while its ticket is «מעבדה» (owner 2026-11-23), with the quote it is prepared by."""
+    """The devices in the lab — a job only while its ticket is «מעבדה» (owner 2026-11-23), with the quote it is prepared by.
+    Only with the permission «מעבדה» (owner 2026-11-24): read — the board; write — steps, editing, «החזרה לתור»."""
+    await _need_route(db, me, "lab", "read")
+    can_write = await route_can(db, me, "lab", "write")
     jobs = (await db.execute(select(SvcLabJob).where(SvcLabJob.step.not_in(cfg.LAB_DONE)).order_by(SvcLabJob.received_at))).scalars().all()
     tickets = await _with_tickets(db, jobs, lambda j: j.ticket_id)
     jobs = _on_route(jobs, tickets, "lab", lambda j: j.ticket_id)
     assets = {a.id: a for a in (await db.execute(select(SvcAsset).where(SvcAsset.id.in_({j.asset_id for j in jobs if j.asset_id} or {0})))).scalars().all()}
     names = await _names(db)
-    return {"steps": {k: v for k, v in cfg.LAB_STEPS.items() if k != "out"}, "can_write": user_can(me, "service_calls.work", "write"),
-            "jobs": [{**_lab_row(j, assets.get(j.asset_id), names, await _lab_quote(db, j, me, names)), "ticket": tickets.get(j.ticket_id)} for j in jobs]}
+    return {"steps": {k: v for k, v in cfg.LAB_STEPS.items() if k != "out"}, "can_write": can_write,
+            "jobs": [{**_lab_row(j, assets.get(j.asset_id), names, await _lab_quote(db, j, me, names), can_write), "ticket": tickets.get(j.ticket_id)}
+                     for j in jobs]}
 
 
 class LabStepIn(BaseModel):
@@ -1014,11 +1065,12 @@ class LabStepIn(BaseModel):
 
 @router.post("/lab/{jid}/step")
 async def lab_step(jid: int, body: LabStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    await _need_on(db, me, "lab", await _ticket_of(db, SvcLabJob, jid))
     try:
         j = await routes.lab_step(db, jid, me, body.step, body.model_dump())
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
-    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db))
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db), can_edit=True)
 
 
 class LabEditIn(BaseModel):
@@ -1034,22 +1086,27 @@ class LabEditIn(BaseModel):
 
 @router.put("/lab/{jid}")
 async def lab_edit(jid: int, body: LabEditIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    await _need_on(db, me, "lab", await _ticket_of(db, SvcLabJob, jid))
     try:
         j = await routes.edit_lab(db, jid, me, body.model_dump())
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
-    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db))
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db), can_edit=True)
 
 
 @router.get("/quotes")
 async def quotes_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    """The open quotes — only while the ticket is «הצעת מחיר» (owner 2026-11-23)."""
+    """The open quotes — only while the ticket is «הצעת מחיר» (owner 2026-11-23). Only with the permission «הצעות מחיר»
+    (owner 2026-11-24): read — the board; write — steps, editing, the PDF, «החזרה לתור»."""
+    await _need_route(db, me, "quote", "read")
+    can_write = await route_can(db, me, "quote", "write")
+    blocked = await prio_files.cprof_blocked(db)
     rows = (await db.execute(select(SvcQuote).where(SvcQuote.step.in_(cfg.QUOTE_OPEN)).order_by(SvcQuote.created_at))).scalars().all()
     tickets = await _with_tickets(db, rows, lambda q: q.ticket_id)
     rows = _on_route(rows, tickets, "quote", lambda q: q.ticket_id)
     names = await _names(db)
-    return {"steps": cfg.QUOTE_STEPS, "can_write": user_can(me, "service_calls.work", "write"),
-            "quotes": [{**_quote_row(q, names), "ticket": tickets.get(q.ticket_id), "files": await _files_of(db, me, quote_id=q.id)} for q in rows]}
+    return {"steps": cfg.QUOTE_STEPS, "can_write": can_write,
+            "quotes": [{**_quote_row(q, names, can_write, blocked), "ticket": tickets.get(q.ticket_id), "files": await _files_of(db, me, quote_id=q.id)} for q in rows]}
 
 
 class QuoteStepIn(BaseModel):
@@ -1063,6 +1120,7 @@ class QuoteStepIn(BaseModel):
 
 @router.post("/quotes/{qid}")
 async def quote_step(qid: int, body: QuoteStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    await _need_on(db, me, "quote", await _ticket_of(db, SvcQuote, qid))
     srow = await sync.get_or_create(db)
     try:
         q = await routes.quote_step(db, qid, me, body.step, body.model_dump(), cfg.normalize_rules(srow.rules))
@@ -1072,7 +1130,7 @@ async def quote_step(qid: int, body: QuoteStepIn, db: AsyncSession = Depends(get
         _queue_push()
     if q.pdf_state == "pending":
         _queue_files()
-    return _quote_row(q, await _names(db))
+    return _quote_row(q, await _names(db), True, await prio_files.cprof_blocked(db))
 
 
 class QuoteEditIn(BaseModel):
@@ -1085,11 +1143,12 @@ class QuoteEditIn(BaseModel):
 
 @router.put("/quotes/{qid}")
 async def quote_edit(qid: int, body: QuoteEditIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    await _need_on(db, me, "quote", await _ticket_of(db, SvcQuote, qid))
     try:
         q = await routes.edit_quote(db, qid, me, body.model_dump())
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
-    return _quote_row(q, await _names(db))
+    return _quote_row(q, await _names(db), True, await prio_files.cprof_blocked(db))
 
 
 @router.post("/quotes/{qid}/prio-pdf")
@@ -1098,6 +1157,9 @@ async def quote_prio_pdf(qid: int, db: AsyncSession = Depends(get_db), me: User 
     q = await db.get(SvcQuote, qid)
     if not q:
         raise HTTPException(status_code=404, detail="ההצעה לא נמצאה")
+    await _need_on(db, me, "quote", q.ticket_id, also="lab")
+    if await prio_files.cprof_blocked(db):
+        raise HTTPException(status_code=409, detail=prio_files.CPROF_BLOCKED)
     if q.pdf_state == "pending" and q.pdf_at and datetime.now(timezone.utc) - q.pdf_at < timedelta(minutes=1):
         raise HTTPException(status_code=429, detail="ה-PDF כבר בדרך מ-Priority — עוד רגע")
     try:
@@ -1106,7 +1168,7 @@ async def quote_prio_pdf(qid: int, db: AsyncSession = Depends(get_db), me: User 
         raise HTTPException(status_code=e.status, detail=e.message)
     await db.commit()
     _queue_files()
-    return _quote_row(q, await _names(db))
+    return _quote_row(q, await _names(db), True, await prio_files.cprof_blocked(db))
 
 
 
@@ -2509,6 +2571,7 @@ async def quote_file_upload(quote_id: int, request: Request, kind: str = Form(..
     q = await db.get(SvcQuote, quote_id)
     if q is None:
         raise HTTPException(status_code=404, detail="ההצעה לא נמצאה")
+    await _need_on(db, me, "quote", q.ticket_id, also="lab")
     if kind not in ("quote", "quote_ok"):
         raise HTTPException(status_code=422, detail="סוג קובץ לא מוכר")
     name, data = await _upload_bytes(file)

@@ -197,6 +197,15 @@ def _t(dt: datetime) -> str:
 
 # ------------------------------------------------------------------ database parts
 
+@pytest.fixture(autouse=True)
+def _own_quotes_only(monkeypatch):
+    """`prio_files.cprof_blocked` reads every quote; the DEV database has the real Priority refusal (PQ260001, 2026-11-24) —
+    the tests see only their own tickets."""
+    from functools import partial
+    from app.services.service_calls import prio_files
+    monkeypatch.setattr(prio_files, "cprof_blocked", partial(prio_files.cprof_blocked, tickets=select(SvcTicket.id).where(SvcTicket.docno.like("SVT%"))))
+
+
 @pytest.fixture()
 def env(app_client):
     async def cleanup():
@@ -261,8 +270,8 @@ def env(app_client):
                              "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
                              "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
                              "bulker": {"service_calls.work": "write", "service_calls.bulk_state": "write"},
-                             "fieldro": {"service_calls.work": "write", "service_calls.field": "read"},
-                             "fieldrw": {"service_calls.work": "write", "service_calls.field": "write"},
+                             "fieldro": {"service_calls.work": "write", "service_calls.field": "read", "service_calls.lab": "read", "service_calls.quotes": "read"},
+                             "fieldrw": {"service_calls.work": "write", "service_calls.field": "write", "service_calls.lab": "write", "service_calls.quotes": "write"},
                              "tv": {"service_calls.tv": "read"},
                              "contract": {"service_calls.agreements": "write", "service_calls.work": "read"},
                              "folio": {"portfolio.service_calls": "read"},
@@ -958,15 +967,15 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
             await db.commit()
     c.portal.call(sent_long_ago)
     assert "אין תשובה להצעת מחיר: SVT26000072" in bell("worker")
-    assert any(q["id"] == qid for q in c.get("/api/service-calls/quotes", headers=h["tech"]).json()["quotes"])
+    assert any(q["id"] == qid for q in c.get("/api/service-calls/quotes", headers=h["fieldro"]).json()["quotes"])
     assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "declined"}).status_code == 422
     r = c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "approved", "answer_by": "דנה", "answer_how": "טלפון"}).json()
     # owner 2026-11-23: an approved quote goes to the lab by itself, prepared by the quote; its PDF is asked from Priority
     card = get("SVT26000072")
     assert r["step"] == "approved" and r["pdf_state"] == "pending" and card["state"] == "lab"
     assert card["lab"]["how_arrived"] == "לפי הצעת מחיר" and card["lab"]["quote"]["prio_number"] == "PQ26000123" and card["route_path"] == ["quote", "lab"]
-    assert not any(q["id"] == qid for q in c.get("/api/service-calls/quotes", headers=h["tech"]).json()["quotes"])
-    lab = [j for j in c.get("/api/service-calls/lab", headers=h["tech"]).json()["jobs"] if j["ticket"]["docno"] == "SVT26000072"][0]
+    assert not any(q["id"] == qid for q in c.get("/api/service-calls/quotes", headers=h["fieldro"]).json()["quotes"])
+    lab = [j for j in c.get("/api/service-calls/lab", headers=h["fieldro"]).json()["jobs"] if j["ticket"]["docno"] == "SVT26000072"][0]
     assert lab["quote"]["description"] == "החלפת SSD 1TB" and lab["ticket"]["path"] == ["quote", "lab"]
 
     # ---- «מעבדה»
@@ -979,7 +988,7 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     eta = routes.today_il().isoformat()
     assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "waiting_parts", "part": "מסך 14", "part_eta": eta}).json()["part"] == "מסך 14"
     assert "הגיע מועד החלק: SVT26000073" in [i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"]]
-    assert any(j["id"] == jid for j in c.get("/api/service-calls/lab", headers=h["tech"]).json()["jobs"])
+    assert any(j["id"] == jid for j in c.get("/api/service-calls/lab", headers=h["fieldro"]).json()["jobs"])
     assert c.get("/api/service-calls/tickets/SVT26000073", headers=h["worker"]).json()["devices"]["linked"][0]["source"] == "portal"   # the device is tied (4b)
     # the intake receipt (5a-2): the device, the date and a QR link — never a contact or a note
     rc = c.get(f"/api/service-calls/lab/{jid}/receipt", headers=h["tech"]).json()
@@ -1058,12 +1067,21 @@ def test_routes_one_at_a_time_back_edit_and_quote_pdf(env, monkeypatch, tmp_path
     card = c.post("/api/service-calls/tickets/SVT26000311/quote", headers=h["worker"], json={"version": get("SVT26000311")["version"], "description": "מדפסת חדשה"}).json()
     assert card["state"] == "quote" and card["visit"] is None and "SVT26000311" not in on_board("field") and "SVT26000311" in on_board("quotes")
     qid = card["quote"]["id"]
-    q = c.put(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"description": "מדפסת HP חדשה", "amount": "1200"}).json()
+    # owner 2026-11-24: the quotes / the lab — each its own permission (as «יציאות לשטח»), or the ticket is with the person
+    for kind in ("quotes", "lab"):
+        assert c.get(f"/api/service-calls/{kind}", headers=h["tech"]).status_code == 403
+        assert c.get(f"/api/service-calls/{kind}", headers=h["fieldro"]).json()["can_write"] is False
+        assert c.get(f"/api/service-calls/{kind}", headers=h["fieldrw"]).json()["can_write"] is True
+    assert c.put(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"description": "x"}).status_code == 403
+    assert c.put(f"/api/service-calls/quotes/{qid}", headers=h["fieldro"], json={"description": "x"}).status_code == 403
+    assert card["quote"]["can_edit"] is False and get("SVT26000311", "fieldrw")["quote"]["can_edit"] is True
+    q = c.put(f"/api/service-calls/quotes/{qid}", headers=h["fieldrw"], json={"description": "מדפסת HP חדשה", "amount": "1200"}).json()
     assert (q["description"], q["amount"]) == ("מדפסת HP חדשה", 1200.0)
     card = c.post("/api/service-calls/tickets/SVT26000311/lab", headers=h["worker"], json={"version": get("SVT26000311")["version"], "kind": "מדפסת"}).json()
     assert card["state"] == "lab" and card["quote"]["step"] == "cancelled" and "SVT26000311" not in on_board("quotes") and "SVT26000311" in on_board("lab")
     jid = card["lab"]["id"]
-    j = c.put(f"/api/service-calls/lab/{jid}", headers=h["worker"], json={"kind": "מדפסת", "model": "HP M404", "complaint": "לא מדפיסה"}).json()
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "diagnosis"}).status_code == 403
+    j = c.put(f"/api/service-calls/lab/{jid}", headers=h["fieldrw"], json={"kind": "מדפסת", "model": "HP M404", "complaint": "לא מדפיסה"}).json()
     assert j["device"]["model"] == "HP M404" and j["complaint"] == "לא מדפיסה"
     card = c.post("/api/service-calls/tickets/SVT26000311/onsite", headers=h["worker"], json={"version": get("SVT26000311")["version"], "address": "ביאליק 5", "what": "להחזיר את המדפסת"}).json()
     assert card["state"] == "onsite" and card["lab"]["step"] == "out" and "SVT26000311" not in on_board("lab")
@@ -1079,7 +1097,9 @@ def test_routes_one_at_a_time_back_edit_and_quote_pdf(env, monkeypatch, tmp_path
     assert card["state"] == "unassigned" and card["visit"] is None and "הוחזרה לתור הקריאות" in [e["text"] for e in card["events"]]
     assert c.post("/api/service-calls/routes/back", headers=h["fieldrw"], json={"kind": "onsite", "ids": [vid]}).json()["skipped"][0]["docno"] == "SVT26000311"
     # the lab: back to the queue of its owner — the device «יצא מהמעבדה», the ticket can close
-    r = c.post("/api/service-calls/routes/back", headers=h["worker"], json={"kind": "lab", "ids": [get("SVT26000312", "other")["lab"]["id"]]}).json()
+    jid2 = get("SVT26000312", "other")["lab"]["id"]
+    assert "רק בהרשאה «מעבדה»" in c.post("/api/service-calls/routes/back", headers=h["worker"], json={"kind": "lab", "ids": [jid2]}).json()["skipped"][0]["why"]
+    r = c.post("/api/service-calls/routes/back", headers=h["fieldrw"], json={"kind": "lab", "ids": [jid2]}).json()
     card2 = get("SVT26000312", "other")
     assert r["done"] == ["SVT26000312"] and card2["state"] == "assigned" and card2["owner"] == f"{PREFIX}_other" and card2["lab"]["step"] == "out"
 
@@ -1119,6 +1139,41 @@ def test_routes_one_at_a_time_back_edit_and_quote_pdf(env, monkeypatch, tmp_path
             return {"value": [{"CPROFNUM": "PQ26000777", "EXTFILES_SUBFORM": []}]}
     assert c.portal.call(fetch, NoPdf()) == {"none": 1}
     assert "אין PDF" in get("SVT26000313")["lab"]["quote"]["pdf_error"]
+    # Priority closes the quotes screen to the API (owner's PQ260001, 2026-11-24): said in Hebrew, and no more calls for a day
+    c.post(f"/api/service-calls/quotes/{qid}/prio-pdf", headers=h["worker"])
+    class Closed:
+        def _request(self, *a, **kw):
+            raise RuntimeError("HTTP 400: לא ניתן להפעיל API למסך זה.")
+    assert c.portal.call(fetch, Closed()) == {"unavailable": 1}
+    q = get("SVT26000313")["lab"]["quote"]
+    assert q["pdf_error"] == prio_files.CPROF_BLOCKED and q["pdf_blocked"] is True
+    r = c.post(f"/api/service-calls/quotes/{qid}/prio-pdf", headers=h["worker"])
+    assert r.status_code == 409 and r.json()["detail"] == prio_files.CPROF_BLOCKED
+    async def unblock():
+        from app.models.service_calls import SvcQuote
+        async with AsyncSessionLocal() as db:
+            (await db.get(SvcQuote, qid)).pdf_at = datetime.now(timezone.utc) - timedelta(days=2)
+            await db.commit()
+    # an approval meanwhile does not ask Priority (no call, no task)
+    card = c.post("/api/service-calls/tickets/SVT26000311/quote", headers=h["fieldrw"], json={"version": get("SVT26000311")["version"], "description": "טונר"}).json()
+    qid2 = card["quote"]["id"]
+    c.post(f"/api/service-calls/quotes/{qid2}", headers=h["fieldrw"], json={"step": "sent", "prio_number": "PQ26000778"})
+    queued.clear()
+    q2 = c.post(f"/api/service-calls/quotes/{qid2}", headers=h["fieldrw"], json={"step": "approved"}).json()
+    assert q2["pdf_state"] == "unavailable" and q2["pdf_error"] == prio_files.CPROF_BLOCKED and not queued
+    c.portal.call(unblock)
+    assert get("SVT26000313")["lab"]["quote"]["pdf_blocked"] is False
+    # Priority's raw refusal kept before 2026-11-24 («failed», «HTTP 400: …») — also read as the closed screen
+    async def raw():
+        from app.models.service_calls import SvcQuote
+        async with AsyncSessionLocal() as db:
+            q = await db.get(SvcQuote, qid)
+            q.pdf_state, q.pdf_error, q.pdf_at = "failed", "HTTP 400: לא ניתן להפעיל API למסך זה.", datetime.now(timezone.utc)
+            await db.commit()
+    c.portal.call(raw)
+    q = get("SVT26000313")["lab"]["quote"]
+    assert q["pdf_blocked"] is True and q["pdf_error"] == prio_files.CPROF_BLOCKED
+    c.portal.call(unblock)
 
 
 def test_duty_assign_and_dashboard(env, monkeypatch):
@@ -2600,7 +2655,8 @@ def test_files_internal_quote_agreement(env, monkeypatch, tmp_path):
     assert up("worker", "q.png", b"\x89PNG\r\n\x1a\n...", qurl, kind="quote").status_code == 422        # the quote itself: PDF only
     assert up("worker", "q.pdf", pdf, qurl, kind="internal").status_code == 422
     card = up("worker", "PQ26000123.pdf", pdf, qurl, kind="quote").json()
-    card = up("other", "ok.png", b"\x89PNG\r\n\x1a\nxx", qurl, kind="quote_ok").json()
+    assert up("other", "ok.png", b"\x89PNG\r\n\x1a\nxx", qurl, kind="quote_ok").status_code == 403     # not his ticket, no «הצעות מחיר»
+    card = up("fieldrw", "ok.png", b"\x89PNG\r\n\x1a\nxx", qurl, kind="quote_ok").json()
     assert [x["kind"] for x in card["quote"]["files"]] == ["quote", "quote_ok"] and card["files"] == []
     # a signed agreement: only «service_calls.agreements»
     terms = {"hours": "24x7", "targets": {"normal": {"response_min": 120, "resolve_min": 1200}}}

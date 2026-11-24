@@ -21,7 +21,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcPrioFile, SvcQuote, SvcTicket
@@ -141,6 +141,33 @@ async def fail_pending(db: AsyncSession, why: str) -> None:
 
 
 NO_QUOTE_PDF = "ב-Priority אין PDF מצורף להצעה הזאת — מצרפים אותו ידנית («PDF ההצעה»)"
+# Priority's «לא ניתן להפעיל API למסך זה» for CPROF (checked 2026-11-24 on PQ260001): the API user may not open the quotes
+# screen — like TECHNICIANS / SERVCONT. Then no call for a day: approvals do not ask, the button is hidden (one call proves it again).
+CPROF_BLOCKED = ("Priority לא פותח את מסך הצעות המחיר לחיבור של הפורטל. ב-Priority: «הדפסה» ← «שמירה כ-PDF», "
+                 "ומצרפים את הקובץ כאן («PDF ההצעה»)")
+BLOCK_FOR = timedelta(days=1)
+
+
+CLOSED_MARK = "API למסך"     # in Priority's «לא ניתן להפעיל API למסך זה»
+
+
+def _screen_closed(e: Exception) -> bool:
+    return CLOSED_MARK in str(e)
+
+
+def quote_pdf_error(err: Optional[str]) -> Optional[str]:
+    """What the person reads — Priority's raw refusal of the screen (stored before 2026-11-24) said in Hebrew words."""
+    return CPROF_BLOCKED if err and CLOSED_MARK in err else err
+
+
+async def cprof_blocked(db: AsyncSession, now: Optional[datetime] = None, tickets: Any = None) -> bool:
+    """Priority refused the quotes screen in the last day (a quote's PDF ended «unavailable» with CPROF_BLOCKED).
+    `tickets` (a select of ticket ids) — only the tests narrow it to their own tickets."""
+    now = now or datetime.now(timezone.utc)
+    stmt = select(SvcQuote.id).where(or_(SvcQuote.pdf_error == CPROF_BLOCKED, SvcQuote.pdf_error.contains(CLOSED_MARK)), SvcQuote.pdf_at >= now - BLOCK_FOR)
+    if tickets is not None:
+        stmt = stmt.where(SvcQuote.ticket_id.in_(tickets))
+    return bool((await db.execute(stmt.limit(1))).scalar())
 
 
 def _is_pdf(x: dict) -> bool:
@@ -156,6 +183,9 @@ async def fetch_quote_pdf(db: AsyncSession, client: Any, counter: Callable[[str]
     try:
         r = await asyncio.to_thread(client._request, "GET", "CPROF", params=params, retries=1)
     except Exception as e:   # noqa: BLE001 — Priority's own text to the person
+        if _screen_closed(e):
+            q.pdf_state, q.pdf_error = "unavailable", CPROF_BLOCKED
+            return "unavailable"
         q.pdf_state, q.pdf_error = "failed", str(e)[:300]
         return "failed"
     found = (r or {}).get("value") or []
@@ -194,7 +224,11 @@ async def fetch_quote_pdfs(db: AsyncSession, client: Any, counter: Callable[[str
                              .order_by(SvcQuote.pdf_at).limit(BATCH))).scalars().all()
     counts: dict[str, int] = {}
     for q in rows:
-        res = await fetch_quote_pdf(db, client, counter, q, now)
+        if await cprof_blocked(db, now):     # the screen closed earlier in this run — the rest without a call
+            q.pdf_state, q.pdf_error, q.pdf_at = "unavailable", CPROF_BLOCKED, None   # only the real refusal dates the block
+            res = "unavailable"
+        else:
+            res = await fetch_quote_pdf(db, client, counter, q, now)
         counts[res] = counts.get(res, 0) + 1
         await db.commit()
     return counts

@@ -144,7 +144,7 @@ export const BackButton: React.FC<{ kind: RouteKind; id: number; onDone: () => v
 };
 
 /** the quote's PDF: read from Priority by its number (owner 2026-11-23), or attached by hand */
-export const QuotePdf: React.FC<{ q: { id: number; prio_number: string | null; pdf_state?: string | null; pdf_label?: string; pdf_error?: string | null; files?: SvcFile[] }; canWork: boolean; onDone: () => void }> = ({ q, canWork, onDone }) => {
+export const QuotePdf: React.FC<{ q: { id: number; prio_number: string | null; pdf_state?: string | null; pdf_label?: string; pdf_error?: string | null; pdf_blocked?: boolean; files?: SvcFile[] }; canWork: boolean; onDone: () => void }> = ({ q, canWork, onDone }) => {
     const { enqueueSnackbar } = useSnackbar();
     const hasPdf = (q.files || []).some(f => f.kind === 'quote');
     return (
@@ -152,13 +152,13 @@ export const QuotePdf: React.FC<{ q: { id: number; prio_number: string | null; p
             {q.pdf_state && q.pdf_state !== 'ready' && <Typography variant="caption" color={q.pdf_state === 'pending' ? 'text.secondary' : 'warning.dark'} title="קריאת ה-PDF של ההצעה מ-Priority" data-testid="svc-quote-pdf-state">
                 {q.pdf_error || q.pdf_label}
             </Typography>}
-            {canWork && q.prio_number && !hasPdf && q.pdf_state !== 'pending' && <Tooltip describeChild title={`PDF מ-Priority — קורא את הקובץ המצורף להצעה ${q.prio_number} ב-Priority (קריאה אחת ל-Priority); אם אין שם PDF — מצרפים אותו ידנית`}>
+            {canWork && q.prio_number && !hasPdf && q.pdf_state !== 'pending' && !q.pdf_blocked && <Tooltip describeChild title={`PDF מ-Priority — קורא את הקובץ המצורף להצעה ${q.prio_number} ב-Priority (קריאה אחת ל-Priority); אם אין שם PDF — מצרפים אותו ידנית`}>
                 <Button size="small" variant="outlined" data-testid="svc-quote-prio-pdf" onClick={async () => {
                     try { await api.svcQuotePrioPdf(q.id); enqueueSnackbar('ה-PDF נקרא מ-Priority — עוד רגע', { variant: 'info' }); onDone(); setTimeout(onDone, 6000); }
                     catch (e) { enqueueSnackbar(apiErrorText(e, 'הבקשה נכשלה'), { variant: 'error' }); }
                 }}>PDF מ-Priority</Button>
             </Tooltip>}
-            {canWork && <Tooltip describeChild title="PDF ההצעה — מצרפים את ה-PDF שנשלח ללקוח; נשמר בפורטל בלבד"><span><UploadButton label="PDF ההצעה" accept=".pdf" testId="svc-quote-pdf" upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote', f); onDone(); }} /></span></Tooltip>}
+            {canWork && <Tooltip describeChild title="PDF ההצעה — מצרפים את ה-PDF שנשלח ללקוח (ב-Priority: «הדפסה» ← «שמירה כ-PDF»); נשמר בפורטל בלבד"><span><UploadButton label="PDF ההצעה" accept=".pdf" testId="svc-quote-pdf" upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote', f); onDone(); }} /></span></Tooltip>}
         </Box>
     );
 };
@@ -359,14 +359,14 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
                 <Row label="מספר ב-Priority" value={q.prio_number} hint="מספר הצעת המחיר ב-Priority" /><Row label="בתוקף עד" value={q.valid_until && d(q.valid_until)} />
                 <Row label="תשובה" value={q.answer_by && `${q.answer_by}${q.answer_how ? ` (${q.answer_how})` : ''}`} /><Row label="סיבת דחייה" value={q.decline_reason} />
                 <FileList files={q.files || []} onChanged={reload} showKind />
-                {t.can_work && q.step !== 'prepare' && q.step !== 'cancelled' && <>
-                    <QuotePdf q={q} canWork={t.can_work} onDone={reload} />
+                {q.can_edit && q.step !== 'prepare' && q.step !== 'cancelled' && <>
+                    <QuotePdf q={q} canWork={!!q.can_edit} onDone={reload} />
                     {q.step === 'approved' && <Tooltip describeChild title="אישור הלקוח — המייל, הצילום או המסמך החתום; נשמר בפורטל בלבד"><span><UploadButton label="אישור הלקוח" accept={QUOTE_OK_ACCEPT} upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote_ok', f); reload(); }} /></span></Tooltip>}
                 </>}
-                {t.can_work && <QuoteSteps q={q} steps={t.quote_steps} onDone={reload} />}
+                {q.can_edit && <QuoteSteps q={q} steps={t.quote_steps} onDone={reload} />}
                 <Box sx={{ display: 'flex', gap: 0.5 }}>
-                    {t.can_work && q.open && editBtn('quote', q)}
-                    {t.can_work && t.state === 'quote' && q.open && <BackButton kind="quote" id={q.id} onDone={reload} />}
+                    {q.can_edit && q.open && editBtn('quote', q)}
+                    {q.can_edit && t.state === 'quote' && q.open && <BackButton kind="quote" id={q.id} onDone={reload} />}
                 </Box>
             </Paper>}
             {j && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
@@ -376,12 +376,12 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
                 <Row label="התקלה" value={j.complaint} />
                 <Row label="חלק" value={j.part && `${j.part}${j.part_eta ? ` · צפי ${d(j.part_eta)}` : ''}`} />
                 <Row label="הוחזר" value={j.returned_at && `${d(j.returned_at)} · ${j.returned_to || ''}`} />
-                <LabQuoteBox j={j} canWork={t.can_work} onDone={reload} />
+                <LabQuoteBox j={j} canWork={!!j.can_edit} onDone={reload} />
                 <ReceiptButton jobId={j.id} />
-                {t.can_work && <LabSteps j={j} steps={t.lab_steps} onDone={reload} />}
+                {j.can_edit && <LabSteps j={j} steps={t.lab_steps} onDone={reload} />}
                 <Box sx={{ display: 'flex', gap: 0.5 }}>
-                    {t.can_work && j.open && editBtn('lab', j)}
-                    {t.can_work && t.state === 'lab' && j.open && <BackButton kind="lab" id={j.id} onDone={reload} />}
+                    {j.can_edit && j.open && editBtn('lab', j)}
+                    {j.can_edit && t.state === 'lab' && j.open && <BackButton kind="lab" id={j.id} onDone={reload} />}
                 </Box>
             </Paper>}
             <RouteEditDialog kind={edit?.kind || 'onsite'} rec={edit?.rec || null} onClose={() => setEdit(null)} onSaved={reload} />

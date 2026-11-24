@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcAsset, SvcEvent, SvcLabJob, SvcQuote, SvcTicket, SvcVisit
 from app.models.user import User
+from app.services.service_calls import prio_files
 from app.services.service_calls import settings as cfg
 from app.services.service_calls.actions import ActionError, _bump, _enqueue, display_name, login_of
 
@@ -436,7 +437,10 @@ async def quote_step(db: AsyncSession, qid: int, user: User, step: str, f: dict,
                 job.quote_id = q.id
             state = "lab"
             if q.prio_number and not await has_pdf(db, q):
-                ask_pdf(q, user)
+                if await prio_files.cprof_blocked(db):     # Priority closed the quotes screen — no paid call (owner 2026-11-24)
+                    q.pdf_state, q.pdf_error, q.pdf_by, q.pdf_at = "unavailable", prio_files.CPROF_BLOCKED, user.id, None   # no pdf_at: does not prolong the block
+                else:
+                    ask_pdf(q, user)
         else:
             # declined: back to the lab when the device is there (to be returned), else back to the queue
             state = "lab" if job else ("assigned" if t.owner_id else "unassigned")
