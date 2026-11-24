@@ -76,6 +76,8 @@ export interface SvcTicketCard extends SvcTicketRow {
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
+    /** owner 2026-11-23: may send it on a route (its owner, anybody while nobody has it, the manager); the way it went */
+    can_route: boolean; route_path: string[];
     visit_outcomes: Record<string, string>; quote_steps: Record<string, string>; lab_steps: Record<string, string>;
     work_kinds: Record<string, string>; time: SvcTimeRow[]; time_total_min: number; employee: { id: string; name: string } | null;
     body_read_at: string | null; last_customer_at: string | null; last_tech_at: string | null; full_text: string | null; messages: SvcMessage[];
@@ -87,8 +89,10 @@ export interface SvcTicketCard extends SvcTicketRow {
                         answer: string | null; late: boolean; to_me: boolean; at: string }[] };
 }
 export interface SvcTimeRow { id: number; user: string; mine: boolean; started_at: string; ended_at: string | null; minutes: number; kind: string; kind_label: string; description: string | null; source: string; edit_reason: string | null; running: boolean }
-export interface SvcTicketBrief { docno: string; company: string | null; details: string | null; contact_name: string | null; contact_phone: string | null; vip: boolean; state: string; started_at: string | null }
-export interface SvcVisit { id: number; status: string; address: string | null; what: string | null; bring: string | null; duration_min: number | null; window: string | null; due_date: string | null; trip_date: string | null; technician: string | null; technician_id: string | null; order_no: number | null; arrived_at: string | null; left_at: string | null; outcome: string | null; outcome_label: string | null; outcome_note: string | null; ticket?: SvcTicketBrief }
+export interface SvcTicketBrief { docno: string; company: string | null; details: string | null; contact_name: string | null; contact_phone: string | null; vip: boolean; state: string; started_at: string | null;
+    /** owner 2026-11-23: the way the ticket went through the routes, in order («quote» / «lab» / «onsite») */
+    path?: string[]; state_label?: string; active?: boolean; owner_id?: string | null }
+export interface SvcVisit { id: number; status: string; can_edit?: boolean; address: string | null; what: string | null; bring: string | null; duration_min: number | null; window: string | null; due_date: string | null; trip_date: string | null; technician: string | null; technician_id: string | null; order_no: number | null; arrived_at: string | null; left_at: string | null; outcome: string | null; outcome_label: string | null; outcome_note: string | null; ticket?: SvcTicketBrief }
 export interface SvcOptions { ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string } }
 export interface SvcNotify {
     enabled: boolean; can_send: boolean;
@@ -104,8 +108,11 @@ export interface SvcAssistResult {
 /** an attachment of the ticket in Priority (owner 2026-11-22): the list comes with the body; the file is read when opened */
 export interface SvcPrioFile { id: number; num: number; name: string; size: number | null; at: string | null; state: 'pending' | 'ready' | 'failed' | 'unavailable' | null; state_label: string; error: string | null }
 export interface SvcFile { id: number; kind: 'internal' | 'quote' | 'quote_ok' | 'agreement'; kind_label: string; name: string; size: number; by: string | null; by_id: string | null; at: string | null; can_remove?: boolean }
-export interface SvcQuote { id: number; step: string; step_label: string; description: string | null; amount: number | null; preparer: string | null; due_date: string | null; prio_number: string | null; valid_until: string | null; sent_at: string | null; answered_at: string | null; answer_by: string | null; answer_how: string | null; decline_reason: string | null; next: string[]; ticket?: SvcTicketBrief; files?: SvcFile[] }
-export interface SvcLab { id: number; step: string; step_label: string; step_since: string | null; device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null; complaint: string | null; how_arrived: string | null; received_by: string | null; received_at: string | null; part: string | null; part_eta: string | null; return_how: string | null; returned_to: string | null; returned_at: string | null; ticket?: SvcTicketBrief }
+export interface SvcQuote { id: number; step: string; step_label: string; description: string | null; amount: number | null; preparer: string | null; due_date: string | null; prio_number: string | null; valid_until: string | null; sent_at: string | null; answered_at: string | null; answer_by: string | null; answer_how: string | null; decline_reason: string | null; next: string[]; ticket?: SvcTicketBrief; files?: SvcFile[];
+    open?: boolean; pdf_state?: string | null; pdf_label?: string; pdf_error?: string | null; can_edit?: boolean; pdf_blocked?: boolean }
+/** the quote a lab job prepares by (owner 2026-11-23) */
+export interface SvcLabQuote { id: number; prio_number: string | null; description: string | null; step_label: string; pdf_state: string | null; pdf_label: string; pdf_error: string | null; pdf_blocked?: boolean; files: SvcFile[] }
+export interface SvcLab { id: number; step: string; open?: boolean; can_edit?: boolean; quote?: SvcLabQuote | null; step_label: string; step_since: string | null; device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null; complaint: string | null; how_arrived: string | null; received_by: string | null; received_at: string | null; part: string | null; part_eta: string | null; return_how: string | null; returned_to: string | null; returned_at: string | null; ticket?: SvcTicketBrief }
 export interface SvcDuty { today: string; duty_self: boolean; can_set: boolean; is_manager: boolean; days: { day: string; user_id: string; name: string; set_by: string | null }[] }
 export interface SvcDashboard {
     tiles: Record<string, number>; day: string; is_manager: boolean; duty: { user_id: string; name: string } | null;

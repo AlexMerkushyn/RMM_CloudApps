@@ -71,8 +71,20 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "קביעת מנהל תורן, שיבוץ קריאה לכל אחד (גם קריאה שאצל מישהו אחר) ותכנון יציאות לאחרים. המנהל התורן מקבל את אותן יכולות ליום שלו בלי ההרשאה"},
             {"key": "service_calls.bulk_state", "label": "שינוי מצב לכמה קריאות", "module": "service_calls", "levels": ["none", "write"],
              "description": "בתור הקריאות: מסמנים כמה קריאות ומשנים להן את המצב בבת אחת — «נסגרה» (עם איך נסגרה) או «ממתינה» (סיבה ועד מתי), "
-                            "גם לקריאות של אחרים ולקריאות בלי מטפל (סגירה בלבד). קודם תצוגה מקדימה; כל קריאה עוברת כמו מהכרטיס שלה ונכתבת ל-Priority. "
+                            "גם לקריאות של אחרים ולקריאות בלי מטפל. קודם תצוגה מקדימה; כל קריאה עוברת כמו מהכרטיס שלה ונכתבת ל-Priority. "
                             "דורשת גם «עבודה על קריאות» בעריכה. המנהל התורן לא מקבל אותה ליום שלו"},
+            {"key": "service_calls.field", "label": "יציאות לשטח", "module": "service_calls",
+             "description": "הלשונית «יציאות לשטח»: צפייה — הקריאות שמחכות ליציאה והיציאות שתוכננו; עריכה — תכנון יציאה ושיבוץ טכנאי, "
+                            "עריכת פרטי היציאה (גם הכתובת) ו«החזרה לתור». «היציאה שלי» (הביקורים שלי) לא צריכה את ההרשאה. "
+                            "המנהל התורן מקבל אותה ליום שלו"},
+            {"key": "service_calls.lab", "label": "מעבדה", "module": "service_calls",
+             "description": "הלשונית «מעבדה»: צפייה — המכשירים שבמעבדה לפי שלב (וה-PDF של הצעת המחיר שלפיה מכינים); עריכה — מעבר בין שלבים, "
+                            "עריכת פרטי המכשיר ו«החזרה לתור». «קבלה למעבדה» מהכרטיס — ב«עבודה על קריאות»; מי שהקריאה אצלו מטפל במכשיר שלה "
+                            "גם בלי ההרשאה. המנהל התורן מקבל אותה ליום שלו"},
+            {"key": "service_calls.quotes", "label": "הצעות מחיר", "module": "service_calls",
+             "description": "הלשונית «הצעות מחיר»: צפייה — ההצעות להכנה, שנשלחו ושפג תוקפן; עריכה — «נשלחה» / «אושרה» / «נדחתה», עריכת ההצעה, "
+                            "ה-PDF ו«החזרה לתור». «הצעת מחיר…» מהכרטיס — ב«עבודה על קריאות»; מי שהקריאה אצלו מטפל בהצעה שלה גם בלי ההרשאה. "
+                            "המנהל התורן מקבל אותה ליום שלו"},
             {"key": "service_calls.agreements", "label": "הסכמי שירות ו-SLA", "module": "service_calls",
              "description": "צפייה: הסכמי השירות של הלקוחות, התוכניות ויעדי ה-SLA; עריכה: יצירה ועדכון של הסכמים ותוכניות (כל שמירה נשמרת כגרסה)"},
             {"key": "service_calls.reports", "label": "דוחות קריאות שירות", "module": "service_calls", "levels": ["none", "read"],
@@ -465,6 +477,9 @@ _LEGACY_SOURCES = {
     "service_calls.work": None,
     "service_calls.assign": None,
     "service_calls.bulk_state": None,     # 2026-11-22: only groups that are given it (Creator always)
+    "service_calls.field": None,          # 2026-11-23: only groups that are given it (Creator always) — owner: «only who has the right»
+    "service_calls.lab": None,            # 2026-11-24: as «יציאות לשטח» — only groups that are given it (Creator always)
+    "service_calls.quotes": None,         # 2026-11-24: as «יציאות לשטח»
     "service_calls.agreements": None,
     "service_calls.reports": None,
     "service_calls.tv": None,

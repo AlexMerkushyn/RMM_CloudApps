@@ -8,10 +8,12 @@
  *   3. the tabs «התכתבות» / «פנימי» / «זמנים» / «ציר זמן» (their row stays on top while scrolling).
  * The same parts as the page (SvcTicketView.tsx) — the same API, the same server checks. The card reads itself again (`useSvcTicket`:
  * every 15 s, every 3 s while a write waits) and «רענון מ-Priority» reads this ticket from Priority (owner 2026-11-23).
+ * `PeekDrawer`: the same panel as a drawer over another page — «יציאות לשטח», «היציאה שלי», «מעבדה», «הצעות מחיר» and «היום שלי» open
+ * a ticket beside them instead of leaving for the queue (owner 2026-11-23).
  */
 import React, { useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
-import { Alert, Box, Button, CircularProgress, Collapse, IconButton, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Collapse, Drawer, IconButton, Tooltip, Typography } from '@mui/material';
 import { Close as CloseIcon, ExpandLess as LessIcon, ExpandMore as ExpandIcon, OpenInFull as OpenIcon } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import { checkPermission } from '../PermissionGuard';
@@ -91,3 +93,10 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
         </Box>
     );
 };
+
+/** the panel over another page (owner 2026-11-23) — the RTL theme flips the anchor: «left» opens on the right side */
+export const PeekDrawer: React.FC<{ docno: string | null; onClose: () => void; onChanged: () => void }> = ({ docno, onClose, onChanged }) => (
+    <Drawer anchor="left" open={!!docno} onClose={onClose} slotProps={{ paper: { sx: { boxShadow: '0 8px 24px rgba(0,168,232,.16)' } } }} data-testid="svc-peek-drawer">
+        {docno && <TicketPeek docno={docno} onClose={onClose} onChanged={onChanged} />}
+    </Drawer>
+);

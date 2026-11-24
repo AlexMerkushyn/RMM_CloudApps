@@ -22,7 +22,7 @@ from app.services.service_calls import settings as cfg
 
 CLOSED = ("closed", "final", "cancelled")
 BULK_STATES = ("closed", "waiting")           # the queue's mass «שינוי מצב» (service_calls.bulk_state)
-BULK_FROM_UNASSIGNED = {"closed"}             # …which may also close a ticket nobody has taken (junk, duplicates)
+BULK_FROM_UNASSIGNED = {"closed", "waiting"}  # …also from «ממתינה להקצאה» (junk, duplicates; waiting — owner 2026-11-23: no owner needed)
 EVENT_TEXT = {
     "taken": "נלקחה לטיפול",
     "state": "המצב השתנה",
@@ -168,7 +168,7 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
                override_reason: str = "", bulk: bool = False) -> Optional[SvcOutbox]:
     """`override_reason`: the manager of the day closes with an open required task (CONCEPT.md §9) — also a ticket of someone else.
     `bulk`: the queue's mass «שינוי מצב» (`queue.bulk`, permission `service_calls.bulk_state`, owner 2026-11-22) — only «נסגרה» /
-    «ממתינה», also a ticket of someone else, «נסגרה» also from «ממתינה להקצאה»; the ticket keeps its owner and its technician in
+    «ממתינה», also a ticket of someone else or of nobody (owner 2026-11-23), both also from «ממתינה להקצאה»; the ticket keeps its owner and its technician in
     Priority, and every other check of a single move stays (required task, the lab, the version)."""
     from app.services.service_calls import manager as mgr
     if bulk:
@@ -177,8 +177,6 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
             raise ActionError(403, "שינוי מצב לכמה קריאות — רק בהרשאה «שינוי מצב לכמה קריאות»")
         if state not in BULK_STATES:
             raise ActionError(422, "בשינוי לכמה קריאות — רק «נסגרה» או «ממתינה»")
-        if state == "waiting" and not t.owner_id:
-            raise ActionError(422, "אין לה מטפל — ל«ממתינה» עוברת רק קריאה שמישהו מטפל בה")
     override_reason = (override_reason or "").strip()
     override = bool(override_reason) and state == "closed" and await mgr.is_manager(db, user)
     if override_reason and not override:
@@ -217,6 +215,9 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     before = t.state
     await _bump(db, t, version, **values)
     await db.refresh(t)
+    if before in cfg.ROUTES:              # one route at a time (owner 2026-11-23): its visit / quote ends; a device stays in the lab
+        from app.services.service_calls.routes import end_routes
+        await end_routes(db, t, user, None, lab_out=False)
     if state == "closed":
         from app.services.service_calls.transfers import cancel_open
         await cancel_open(db, t.id, "הקריאה נסגרה")

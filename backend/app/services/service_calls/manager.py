@@ -143,7 +143,7 @@ async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
         "replied": await cnt(replied, SvcTicket.owner_id.isnot(None)),
         "follow_up_due": await cnt(SvcTicket.state == "waiting", SvcTicket.follow_up_at <= now),
         "onsite_pool": (await db.execute(select(func.count()).select_from(SvcVisit).where(SvcVisit.status == "pool"))).scalar() or 0,
-        "lab": (await db.execute(select(func.count()).select_from(SvcLabJob).where(SvcLabJob.step != "returned"))).scalar() or 0,
+        "lab": (await db.execute(select(func.count()).select_from(SvcLabJob).where(SvcLabJob.step.not_in(cfg.LAB_DONE)))).scalar() or 0,
         "quotes_open": (await db.execute(select(func.count()).select_from(SvcQuote).where(SvcQuote.step.in_(("prepare", "sent"))))).scalar() or 0,
         "writes_failed": (await db.execute(select(func.count()).select_from(SvcOutbox).where(SvcOutbox.state.in_(("failed", "conflict"))))).scalar() or 0,
     }

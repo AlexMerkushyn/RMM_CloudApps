@@ -74,11 +74,17 @@ CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_r
 PERSON_MOVES = {"assigned": {"in_progress", "waiting", "closed"}, "in_progress": {"waiting", "closed"},
                 "waiting": {"in_progress", "closed"}, "onsite": {"in_progress", "closed"}, "quote": {"in_progress", "closed"},
                 "lab": {"in_progress", "closed"}}
-ROUTE_FROM = {"assigned", "in_progress", "waiting", "onsite", "quote", "lab"}
+# owner 2026-11-23: also a ticket nobody took yet — the routes need no owner, and the ticket moves between them freely
+ROUTE_FROM = {"unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab"}
 VISIT_OUTCOMES = {"solved": "נפתר במקום", "again": "נדרשת הגעה נוספת", "lab": "נלקח למעבדה", "quote": "נדרשת הצעת מחיר", "not_done": "לא בוצע"}
-QUOTE_STEPS = {"prepare": "להכנה", "sent": "נשלחה", "approved": "אושרה", "declined": "נדחתה", "expired": "פג תוקף"}
+QUOTE_STEPS = {"prepare": "להכנה", "sent": "נשלחה", "approved": "אושרה", "declined": "נדחתה", "expired": "פג תוקף",
+               "cancelled": "בוטלה"}
+QUOTE_OPEN = ("prepare", "sent", "expired")              # a quote still on the board («בוטלה» — the ticket went elsewhere, owner 2026-11-23)
 LAB_STEPS = {"received": "התקבל", "diagnosis": "באבחון", "waiting_parts": "ממתין לחלקים", "repair": "בתיקון", "ready": "מוכן להחזרה",
-             "returned": "הוחזר ללקוח"}
+             "returned": "הוחזר ללקוח", "out": "יצא מהמעבדה"}
+LAB_DONE = ("returned", "out")                           # «יצא מהמעבדה» — to a visit or back to the queue (owner 2026-11-23)
+VISIT_OPEN = ("pool", "planned")
+ROUTES = ("onsite", "quote", "lab")
 TEMPLATE_VARS = {"customer": "שם הלקוח", "contact": "איש הקשר", "docno": "מספר הקריאה", "details": "נושא הקריאה", "technician": "השם שלי"}
 QUOTE_NO_ANSWER_DAYS = 3
 LAB_STUCK_DAYS = 3

@@ -10,7 +10,8 @@
 - service_calls_refresh_ticket: «רענון מ-Priority» of one ticket (2 counted GETs, sync.refresh_one) — queued by the card's button,
   at most once a minute per ticket (the API checks); waits for a running read (retries)
 - service_calls_fetch_files: the Priority attachments a person opened (services/service_calls/prio_files.py) — one counted GET per
-  file (op `svc_file`), queued by the API; its own lock `svc:files` (it does not wait for a long sync)
+  file (op `svc_file`), queued by the API; its own lock `svc:files` (it does not wait for a long sync). Also the PDF of a quote
+  (`prio_files.fetch_quote_pdfs`, one counted GET of CPROF per quote, op `svc_quote_pdf`, owner 2026-11-23)
 One read at a time (Redis lock `svc:sync`); nothing runs while the module is off, the Priority connection is MOCK / missing
 or no «מעקב מתאריך» date is set. Tests never queue these tasks — they call `sync.run` with a fake reader.
 """
@@ -151,7 +152,8 @@ async def _files() -> str:
         if port.client.is_mock:
             await prio_files.fail_pending(db, "החיבור ל-Priority במצב MOCK — אין ממנו קבצים")
             return "files: priority is MOCK"
-        return f"files: {await prio_files.fetch_pending(db, port.client, count)}"
+        files = await prio_files.fetch_pending(db, port.client, count)
+        return f"files: {files}, quote pdfs: {await prio_files.fetch_quote_pdfs(db, port.client, count)}"
 
 
 async def _refresh(docno: str) -> str:

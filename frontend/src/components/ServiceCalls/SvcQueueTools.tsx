@@ -173,7 +173,7 @@ export const BulkBar: React.FC<{
                                    slotProps={{ inputLabel: { shrink: true } }} />
                     </>}
                     <Typography variant="body2" color="text.secondary">
-                        {sf.state === 'closed' ? 'נסגרות גם קריאות של אחרים וקריאות בלי מטפל. ' : 'רק קריאות שמישהו מטפל בהן. '}
+                        {sf.state === 'closed' ? 'נסגרות גם קריאות של אחרים וקריאות בלי מטפל. ' : 'עוברות גם קריאות של אחרים וקריאות בלי מטפל. '}
                         המטפל נשאר כפי שהוא. קודם רואים מה יקרה לכל קריאה.
                     </Typography>
                 </DialogContent>
@@ -193,7 +193,7 @@ export const BulkBar: React.FC<{
                         כל קריאה עוברת ל«{BULK_STATES[sf.state]}» כאילו שינו אותה מהכרטיס שלה, ו«סוג קריאה» נכתב ל-Priority (כש«כתיבה ל-Priority» פעילה).
                     </Alert>}
                     {res?.dry_run && res.ok === 0 && <Alert severity="info" sx={{ mb: 1 }} data-testid="svc-bulk-none">
-                        אף קריאה לא תשתנה — הסיבה כתובה ליד כל קריאה (למשל «אין לה מטפל»: ל«ממתינה» עוברת רק קריאה שמישהו מטפל בה).
+                        אף קריאה לא תשתנה — הסיבה כתובה ליד כל קריאה (למשל «כבר במצב הזה» או «יש משימת חובה פתוחה»).
                     </Alert>}
                     {res?.rows.map(r => (
                         <Box key={r.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>

@@ -9,6 +9,17 @@ written there (rules.write_call_type onsite / quote / lab = ""; owner: nothing c
   approved / declined / expired; the answer brings the ticket back to its owner (to the lab when a device is there).
 * «מעבדה» — svc_lab_jobs + svc_assets: received → diagnosis → waiting for parts → repair → ready → returned; «נסגרה» only after
   «הוחזר ללקוח». No device password is ever stored (owner).
+
+Owner 2026-11-23:
+* a route needs no owner — also a ticket of nobody («ממתינה להקצאה») goes on a route, and keeps its owner (or none); someone else's
+  ticket — only its owner or the manager (`can_route`);
+* a ticket is on ONE route at a time and moves from any to any: entering one ends what waits on the others (`end_routes`: an open
+  visit «בוטלה», an open quote «בוטלה»; the lab job «יצא מהמעבדה» when the device goes out with a visit or back to the queue — to a
+  quote it stays, the device waits for the answer); the boards show a record only while its ticket is in that state;
+* «החזרה לתור» (`back_to_queue`) takes a ticket off its route: «משויכת» (its owner) or «ממתינה להקצאה»;
+* what was typed is editable (`edit_visit` / `edit_quote` / `edit_lab`) while the record is open;
+* an approved quote sends the ticket to the lab by itself (a lab job «לפי הצעת מחיר», `quote_id`), and its PDF is read from
+  Priority (`prio_files.fetch_quote_pdfs`) when none was attached; the boards show the way a ticket went (`path_of`).
 """
 from __future__ import annotations
 
@@ -21,8 +32,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcAsset, SvcEvent, SvcLabJob, SvcQuote, SvcTicket, SvcVisit
 from app.models.user import User
+from app.services.service_calls import prio_files
 from app.services.service_calls import settings as cfg
-from app.services.service_calls.actions import ActionError, _bump, _enqueue, login_of
+from app.services.service_calls.actions import ActionError, _bump, _enqueue, display_name, login_of
 
 EVENT_TEXT = {
     "onsite": "נדרשת הגעה ללקוח",
@@ -35,7 +47,15 @@ EVENT_TEXT = {
     "quote_step": "הצעת המחיר עודכנה",
     "lab": "התקבל למעבדה",
     "lab_step": "המעבדה: שלב חדש",
+    "visit_cancelled": "היציאה בוטלה — הקריאה עברה למקום אחר",
+    "quote_cancelled": "הצעת המחיר בוטלה — הקריאה עברה למקום אחר",
+    "lab_out": "המכשיר יצא מהמעבדה",
+    "route_back": "הוחזרה לתור הקריאות",
+    "visit_edited": "פרטי היציאה עודכנו",
+    "quote_edited": "פרטי הצעת המחיר עודכנו",
+    "lab_edited": "פרטי המעבדה עודכנו",
 }
+ROUTE_STEP = {"onsite": "יציאות לשטח", "quote": "הצעות מחיר", "lab": "מעבדה"}
 
 
 def _now() -> datetime:
@@ -51,16 +71,82 @@ def _s(v, n: int) -> Optional[str]:
     return v[:n] or None
 
 
+def need(label: str) -> ActionError:
+    """A required field left empty — its label as the form shows it (owner 2026-11-23: no «Field required»)."""
+    return ActionError(422, f"חסר שדה חובה: «{label}»")
+
+
+def _minutes(v) -> Optional[int]:
+    if v in (None, ""):
+        return None
+    if not str(v).strip().isdigit() or int(str(v).strip()) > 24 * 60:
+        raise ActionError(422, "«משך משוער» — מספר דקות, עד 1440")
+    return int(str(v).strip())
+
+
+async def can_route(db: AsyncSession, t: SvcTicket, user: User) -> bool:
+    """Who sends a ticket on a route: its owner, anybody while nobody has it (owner 2026-11-23), the manager."""
+    from app.dependencies import user_can
+    if not user_can(user, "service_calls.work", "write"):
+        return False
+    if t.owner_id in (None, user.id):
+        return True
+    from app.services.service_calls import manager
+    return await manager.is_manager(db, user)
+
+
+async def end_routes(db: AsyncSession, t: SvcTicket, user: Optional[User], keep: Optional[str], lab_out: bool) -> None:
+    """One route at a time (owner 2026-11-23): what waits on the other boards ends. `lab_out`: the device leaves the lab (with a
+    visit, or the ticket goes back to the queue); to a quote — it stays."""
+    if keep != "onsite":
+        for v in (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == t.id, SvcVisit.status.in_(cfg.VISIT_OPEN)))).scalars().all():
+            v.status, v.order_no = "cancelled", None
+            _event(db, t, user, "visit_cancelled", {})
+    if keep != "quote":
+        for q in (await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == t.id, SvcQuote.step.in_(cfg.QUOTE_OPEN)))).scalars().all():
+            q.step = "cancelled"
+            _event(db, t, user, "quote_cancelled", {})
+    if keep != "lab" and lab_out:
+        for j in (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == t.id, SvcLabJob.step.not_in(cfg.LAB_DONE)))).scalars().all():
+            j.step, j.step_since = "out", _now()
+            _event(db, t, user, "lab_out", {"to": cfg.STATES.get(keep or "", "תור הקריאות")})
+
+
 async def _enter(db: AsyncSession, t: SvcTicket, user: User, version: int, state: str, rules: dict) -> None:
-    if t.owner_id != user.id:
-        raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
     if t.state not in cfg.ROUTE_FROM or not t.prio_active:
         raise ActionError(422, f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES[state]}»")
+    if t.state == state:
+        raise ActionError(422, f"הקריאה כבר ב«{cfg.STATES[state]}»")
+    if not await can_route(db, t, user):
+        who = await db.get(User, t.owner_id) if t.owner_id else None
+        raise ActionError(403, f"הקריאה אצל {display_name(who) if who else 'משתמש אחר'} — רק הוא או המנהל התורן מעבירים אותה")
     await _bump(db, t, version, state=state, state_since=_now(), wait_reason=None, follow_up_at=None, last_tech_at=_now())
     await db.refresh(t)
+    await end_routes(db, t, user, state, lab_out=state == "onsite")
     from app.services.service_calls import timer
     await timer.stop_on_ticket(db, t, user)
     await _enqueue(db, t, user, cfg.call_type_for(rules, state), None)
+
+
+async def back_to_queue(db: AsyncSession, t: SvcTicket, user: User, rules: dict) -> str:
+    """«החזרה לתור» (owner 2026-11-23): off the route — «משויכת» to its owner, else «ממתינה להקצאה». The router checks the permission
+    of the board. The device of a lab job «יצא מהמעבדה»."""
+    if t.state not in cfg.ROUTES or not t.prio_active:
+        raise ActionError(409, f"הקריאה כבר לא ביציאות, במעבדה או בהצעת מחיר — היא «{cfg.STATES.get(t.state, t.state)}»")
+    before = t.state
+    state = "assigned" if t.owner_id else "unassigned"
+    await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state=state, state_since=_now(), wait_reason=None, follow_up_at=None,
+                                                                           version=SvcTicket.version + 1, updated_at=_now()))
+    await db.refresh(t)
+    await end_routes(db, t, user, None, lab_out=True)
+    if t.owner_id:
+        from app.services.service_calls import timer
+        owner = await db.get(User, t.owner_id)
+        if owner:
+            await timer.stop_on_ticket(db, t, owner)
+    await _enqueue(db, t, user, cfg.call_type_for(rules, state), None)
+    _event(db, t, user, "route_back", {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)})
+    return state
 
 
 # ---------------------------------------------------------------- «הגעה ללקוח»
@@ -86,13 +172,13 @@ async def default_address(db: AsyncSession, company_id) -> Optional[str]:
 async def to_onsite(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict, f: dict) -> SvcVisit:
     address = _s(f.get("address"), 300) or await default_address(db, t.company_id)
     if not address:
-        raise ActionError(422, "חסרה כתובת")
+        raise need("כתובת")
     if not _s(f.get("what"), 2000):
-        raise ActionError(422, "מה צריך לעשות במקום?")
+        raise need("מה לעשות במקום")
+    minutes = _minutes(f.get("duration_min"))
     await _enter(db, t, user, version, "onsite", rules)
     v = SvcVisit(ticket_id=t.id, status="pool", address=address, what=_s(f.get("what"), 2000), bring=_s(f.get("bring"), 2000),
-                 duration_min=int(f["duration_min"]) if str(f.get("duration_min") or "").isdigit() else None,
-                 window=_s(f.get("window"), 200), due_date=f.get("due_date"), created_by=user.id)
+                 duration_min=minutes, window=_s(f.get("window"), 200), due_date=f.get("due_date"), created_by=user.id)
     db.add(v)
     _event(db, t, user, "onsite", {"address": address})
     await db.commit()
@@ -162,7 +248,7 @@ async def outcome(db: AsyncSession, vid: int, user: User, what: str, note: str, 
     if v.status != "planned":
         raise ActionError(409, "הביקור לא מתוכנן")
     if what in ("not_done", "again") and not (note or "").strip():
-        raise ActionError(422, "כותבים למה")
+        raise ActionError(422, "חסר שדה חובה: «הערה» — כותבים למה")
     if what == "solved":
         from app.services.service_calls.work import open_required
         req = await open_required(db, t.id)
@@ -186,12 +272,19 @@ async def outcome(db: AsyncSession, vid: int, user: User, what: str, note: str, 
         await _enqueue(db, t, user, cfg.call_type_for(rules, "closed", close_code="solved"), None)
     elif what == "lab":
         await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state="lab", state_since=_now(), version=SvcTicket.version + 1))
-        db.add(SvcLabJob(ticket_id=t.id, how_arrived="נלקח בביקור", complaint=t.details, received_by=user.id, step="received", step_since=_now()))
+        await db.refresh(t)
+        await end_routes(db, t, user, "lab", lab_out=False)
+        if await open_lab_job(db, t.id) is None:
+            db.add(SvcLabJob(ticket_id=t.id, how_arrived="נלקח בביקור", complaint=t.details, received_by=user.id, step="received", step_since=_now()))
         _event(db, t, user, "lab", {"how": "נלקח בביקור"})
+        await _enqueue(db, t, user, cfg.call_type_for(rules, "lab"), None)
     elif what == "quote":
         await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state="quote", state_since=_now(), version=SvcTicket.version + 1))
+        await db.refresh(t)
+        await end_routes(db, t, user, "quote", lab_out=False)
         db.add(SvcQuote(ticket_id=t.id, step="prepare", description=_s(note, 2000), preparer_id=user.id, created_by=user.id))
         _event(db, t, user, "quote", {})
+        await _enqueue(db, t, user, cfg.call_type_for(rules, "quote"), None)
     await db.commit()
     return v
 
@@ -210,6 +303,39 @@ async def return_stale_visits(db: AsyncSession, today: date) -> int:
     return len(rows)
 
 
+VISIT_FIELDS = {"address": "כתובת", "what": "מה לעשות במקום", "bring": "מה לקחת", "duration_min": "משך משוער", "window": "מתי הלקוח במקום",
+                "due_date": "עד תאריך"}
+
+
+def _changed(obj, values: dict, labels: dict) -> list[str]:
+    out = []
+    for k, v in values.items():
+        if getattr(obj, k) != v:
+            setattr(obj, k, v)
+            out.append(labels[k])
+    return out
+
+
+async def edit_visit(db: AsyncSession, vid: int, user: User, f: dict) -> SvcVisit:
+    """Owner 2026-11-23: what was typed (also the address) is editable while the visit waits or is planned."""
+    v = await db.get(SvcVisit, vid)
+    if not v:
+        raise ActionError(404, "הביקור לא נמצא")
+    if v.status not in cfg.VISIT_OPEN:
+        raise ActionError(409, "הביקור כבר סוכם או בוטל — אין מה לערוך")
+    values = {"address": _s(f.get("address"), 300), "what": _s(f.get("what"), 2000), "bring": _s(f.get("bring"), 2000),
+              "duration_min": _minutes(f.get("duration_min")), "window": _s(f.get("window"), 200), "due_date": f.get("due_date") or None}
+    if not values["address"]:
+        raise need("כתובת")
+    if not values["what"]:
+        raise need("מה לעשות במקום")
+    changed = _changed(v, values, VISIT_FIELDS)
+    if changed:
+        _event(db, await db.get(SvcTicket, v.ticket_id), user, "visit_edited", {"fields": ", ".join(changed)})
+    await db.commit()
+    return v
+
+
 # ---------------------------------------------------------------- «הצעת מחיר»
 
 def _amount(v) -> Optional[Decimal]:
@@ -226,7 +352,7 @@ def _amount(v) -> Optional[Decimal]:
 
 async def to_quote(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict, f: dict) -> SvcQuote:
     if not _s(f.get("description"), 4000):
-        raise ActionError(422, "מה מציעים?")
+        raise need("מה מציעים")
     amount = _amount(f.get("amount"))
     preparer = f.get("preparer_id") or user.id
     await _enter(db, t, user, version, "quote", rules)
@@ -239,9 +365,45 @@ async def to_quote(db: AsyncSession, t: SvcTicket, user: User, version: int, rul
 
 
 QUOTE_NEXT = {"prepare": {"sent"}, "sent": {"approved", "declined", "expired"}, "expired": {"sent"}}
+QUOTE_FIELDS = {"description": "מה מציעים", "amount": "סכום", "due_date": "לשלוח עד", "prio_number": "מספר ההצעה ב-Priority",
+                "valid_until": "בתוקף עד"}
 
 
-async def quote_step(db: AsyncSession, qid: int, user: User, step: str, f: dict) -> SvcQuote:
+async def edit_quote(db: AsyncSession, qid: int, user: User, f: dict) -> SvcQuote:
+    q = await db.get(SvcQuote, qid)
+    if not q:
+        raise ActionError(404, "ההצעה לא נמצאה")
+    if q.step not in cfg.QUOTE_OPEN:
+        raise ActionError(409, f"ההצעה «{cfg.QUOTE_STEPS.get(q.step, q.step)}» — אין מה לערוך")
+    values = {"description": _s(f.get("description"), 4000), "amount": _amount(f.get("amount")), "due_date": f.get("due_date") or None}
+    if not values["description"]:
+        raise need("מה מציעים")
+    if q.step != "prepare":
+        values.update(prio_number=_s(f.get("prio_number"), 32), valid_until=f.get("valid_until") or None)
+        if not values["prio_number"]:
+            raise need("מספר ההצעה ב-Priority")
+    changed = _changed(q, values, QUOTE_FIELDS)
+    if "מספר ההצעה ב-Priority" in changed:
+        q.pdf_state, q.pdf_error = None, None
+    if changed:
+        _event(db, await db.get(SvcTicket, q.ticket_id), user, "quote_edited", {"fields": ", ".join(changed)})
+    await db.commit()
+    return q
+
+
+async def has_pdf(db: AsyncSession, q: SvcQuote) -> bool:
+    from app.models.service_calls import SvcFile
+    return bool((await db.execute(select(SvcFile.id).where(SvcFile.quote_id == q.id, SvcFile.kind == "quote", SvcFile.removed_at.is_(None)).limit(1))).scalar())
+
+
+def ask_pdf(q: SvcQuote, user: User) -> None:
+    """The quote's PDF from Priority (CPROF attachments) — the worker reads it (`prio_files.fetch_quote_pdfs`, one counted GET)."""
+    if not q.prio_number:
+        raise ActionError(422, "קודם רושמים את מספר ההצעה ב-Priority")
+    q.pdf_state, q.pdf_error, q.pdf_by, q.pdf_at = "pending", None, user.id, _now()
+
+
+async def quote_step(db: AsyncSession, qid: int, user: User, step: str, f: dict, rules: Optional[dict] = None) -> SvcQuote:
     q = await db.get(SvcQuote, qid)
     if not q:
         raise ActionError(404, "ההצעה לא נמצאה")
@@ -250,21 +412,42 @@ async def quote_step(db: AsyncSession, qid: int, user: User, step: str, f: dict)
     t = await db.get(SvcTicket, q.ticket_id)
     if step == "sent":
         if not _s(f.get("prio_number"), 32):
-            raise ActionError(422, "חסר מספר ההצעה ב-Priority")
+            raise need("מספר ההצעה ב-Priority")
+        if q.prio_number != _s(f.get("prio_number"), 32):
+            q.pdf_state, q.pdf_error = None, None
         q.prio_number, q.valid_until, q.sent_at = _s(f.get("prio_number"), 32), f.get("valid_until"), _now()
     if step in ("approved", "declined"):
+        if step == "declined" and not _s(f.get("decline_reason"), 2000):
+            raise need("למה נדחתה")
         q.answered_at, q.answer_by, q.answer_how = _now(), _s(f.get("answer_by"), 120), _s(f.get("answer_how"), 60)
         if step == "declined":
-            if not _s(f.get("decline_reason"), 2000):
-                raise ActionError(422, "למה נדחתה?")
             q.decline_reason = _s(f.get("decline_reason"), 2000)
     q.step = step
     _event(db, t, user, "quote_step", {"after": cfg.QUOTE_STEPS[step], **({"number": q.prio_number} if step == "sent" else {})})
     if step in ("approved", "declined") and t.state == "quote":
-        # back to the owner: to the lab when the device is there, else «משויכת» — the owner chooses the next step
-        in_lab = (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == t.id, SvcLabJob.step != "returned"))).scalars().first()
-        await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state="lab" if in_lab else "assigned", state_since=_now(),
-                                                                               version=SvcTicket.version + 1))
+        job = await open_lab_job(db, t.id)
+        if step == "approved":
+            # owner 2026-11-23: an approved quote goes to the lab by itself — to be prepared as it says
+            if job is None:
+                job = SvcLabJob(ticket_id=t.id, step="received", how_arrived="לפי הצעת מחיר", complaint=q.description, received_by=user.id,
+                                step_since=_now(), quote_id=q.id)
+                db.add(job)
+                _event(db, t, user, "lab", {"how": "לפי הצעת מחיר" + (f" {q.prio_number}" if q.prio_number else "")})
+            else:
+                job.quote_id = q.id
+            state = "lab"
+            if q.prio_number and not await has_pdf(db, q):
+                if await prio_files.cprof_blocked(db):     # Priority closed the quotes screen — no paid call (owner 2026-11-24)
+                    q.pdf_state, q.pdf_error, q.pdf_by, q.pdf_at = "unavailable", prio_files.CPROF_BLOCKED, user.id, None   # no pdf_at: does not prolong the block
+                else:
+                    ask_pdf(q, user)
+        else:
+            # declined: back to the lab when the device is there (to be returned), else back to the queue
+            state = "lab" if job else ("assigned" if t.owner_id else "unassigned")
+        await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state=state, state_since=_now(), version=SvcTicket.version + 1))
+        await db.refresh(t)
+        if rules is not None:
+            await _enqueue(db, t, user, cfg.call_type_for(rules, state), None)
     await db.commit()
     return q
 
@@ -298,21 +481,21 @@ async def to_lab(db: AsyncSession, t: SvcTicket, user: User, version: int, rules
 
 
 async def lab_step(db: AsyncSession, jid: int, user: User, step: str, f: dict) -> SvcLabJob:
-    if step not in cfg.LAB_STEPS:
+    if step not in cfg.LAB_STEPS or step == "out":
         raise ActionError(422, "שלב לא מוכר")
     j = await db.get(SvcLabJob, jid)
     if not j:
         raise ActionError(404, "העבודה לא נמצאה")
-    if j.step == "returned":
-        raise ActionError(409, "המכשיר כבר הוחזר ללקוח")
+    if j.step in cfg.LAB_DONE:
+        raise ActionError(409, f"המכשיר כבר «{cfg.LAB_STEPS[j.step]}»")
     t = await db.get(SvcTicket, j.ticket_id)
     if step == "waiting_parts":
         if not _s(f.get("part"), 2000):
-            raise ActionError(422, "איזה חלק?")
+            raise need("איזה חלק")
         j.part, j.part_eta = _s(f.get("part"), 2000), f.get("part_eta")
     if step == "returned":
         if not _s(f.get("returned_to"), 120):
-            raise ActionError(422, "למי הוחזר?")
+            raise need("למי הוחזר")
         j.returned_to, j.return_how, j.returned_at = _s(f.get("returned_to"), 120), _s(f.get("return_how"), 40), _now()
     j.step, j.step_since = step, _now()
     _event(db, t, user, "lab_step", {"after": cfg.LAB_STEPS[step], **({"part": j.part} if step == "waiting_parts" else {})})
@@ -321,7 +504,59 @@ async def lab_step(db: AsyncSession, jid: int, user: User, step: str, f: dict) -
 
 
 async def open_lab_job(db: AsyncSession, ticket_id: int) -> Optional[SvcLabJob]:
-    return (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == ticket_id, SvcLabJob.step != "returned"))).scalars().first()
+    return (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == ticket_id, SvcLabJob.step.not_in(cfg.LAB_DONE)))).scalars().first()
+
+
+LAB_FIELDS = {"received_items": "מה התקבל איתו", "condition": "מצב חיצוני", "complaint": "התקלה", "how_arrived": "איך הגיע"}
+ASSET_FIELDS = {"kind": "סוג המכשיר", "model": "יצרן / דגם", "serial": "מספר סידורי", "name": "שם המחשב"}
+
+
+async def edit_lab(db: AsyncSession, jid: int, user: User, f: dict) -> SvcLabJob:
+    j = await db.get(SvcLabJob, jid)
+    if not j:
+        raise ActionError(404, "העבודה לא נמצאה")
+    if j.step in cfg.LAB_DONE:
+        raise ActionError(409, f"המכשיר כבר «{cfg.LAB_STEPS[j.step]}» — אין מה לערוך")
+    t = await db.get(SvcTicket, j.ticket_id)
+    changed = _changed(j, {"received_items": _s(f.get("received_items"), 2000), "condition": _s(f.get("condition"), 2000),
+                           "complaint": _s(f.get("complaint"), 2000), "how_arrived": _s(f.get("how_arrived"), 40)}, LAB_FIELDS)
+    dev = {"kind": _s(f.get("kind"), 40), "model": _s(f.get("model"), 120), "serial": _s(f.get("serial"), 80), "name": _s(f.get("name"), 120)}
+    asset = await db.get(SvcAsset, j.asset_id) if j.asset_id else None
+    if asset is not None:
+        changed += _changed(asset, dev, ASSET_FIELDS)
+    elif any(dev.values()):
+        asset = SvcAsset(company_id=t.company_id, **dev)
+        db.add(asset)
+        await db.flush()
+        j.asset_id = asset.id
+        changed += [ASSET_FIELDS[k] for k, v in dev.items() if v]
+    if changed:
+        _event(db, t, user, "lab_edited", {"fields": ", ".join(changed)})
+    await db.commit()
+    return j
+
+
+async def path_of(db: AsyncSession, ticket_ids) -> dict:
+    """The way each ticket went through the routes, in order (owner 2026-11-23: «came from the quote and the lab», without clutter):
+    ticket id → ["quote", "lab", "onsite"]; a cancelled visit / quote is left out, repeats are one."""
+    ids = set(ticket_ids)
+    if not ids:
+        return {}
+    marks: dict = {}
+    for tid, at in (await db.execute(select(SvcQuote.ticket_id, SvcQuote.created_at).where(SvcQuote.ticket_id.in_(ids), SvcQuote.step != "cancelled"))).all():
+        marks.setdefault(tid, []).append((at, "quote"))
+    for tid, at in (await db.execute(select(SvcLabJob.ticket_id, SvcLabJob.received_at).where(SvcLabJob.ticket_id.in_(ids)))).all():
+        marks.setdefault(tid, []).append((at, "lab"))
+    for tid, at in (await db.execute(select(SvcVisit.ticket_id, SvcVisit.created_at).where(SvcVisit.ticket_id.in_(ids), SvcVisit.status != "cancelled"))).all():
+        marks.setdefault(tid, []).append((at, "onsite"))
+    out = {}
+    for tid, rows in marks.items():
+        seq: list[str] = []
+        for _, kind in sorted(rows, key=lambda r: r[0]):
+            if not seq or seq[-1] != kind:
+                seq.append(kind)
+        out[tid] = seq
+    return out
 
 
 def today_il() -> date:

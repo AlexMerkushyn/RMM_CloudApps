@@ -239,9 +239,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('svc-take').click();
             await page.getByTestId('svc-outbox').waitFor();
             await page.getByTestId('svc-outbox-toggle').click();          // one status line; the list opens on a click (redesign 2026-11-22)
-            await page.getByTestId('svc-outbox').getByText('סטטוס ← לביצוע').waitFor();
+            // since 2.46.0 the portal writes «סוג קריאה» (+ the technician), never the status
+            await page.getByTestId('svc-outbox').getByText(/סוג קריאה ←|טכנאי ←/).first().waitFor();
             const out = await page.getByTestId('svc-outbox').innerText();
-            check('take: the write waits («ממתין», writing to Priority is off)', out.includes('ממתין') && out.includes('סטטוס ← לביצוע') && out.includes('הכתיבה ל-Priority כבויה'), out.slice(0, 120).replace(/\n/g, ' '));
+            check('take: the write waits («ממתין», writing to Priority is off)', out.includes('ממתין') && /סוג קריאה ←|טכנאי ←/.test(out) && !out.includes('סטטוס ←') && out.includes('הכתיבה ל-Priority כבויה'), out.slice(0, 120).replace(/\n/g, ' '));
             await page.getByTestId('svc-move-in_progress').click();
             await page.getByTestId('svc-card').getByText('בטיפול', { exact: true }).first().waitFor();
             // «תחילת טיפול» starts my timer: «השעון שלי» in the header, «רץ עכשיו» in «זמנים»
@@ -261,14 +262,15 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('svc-reply-send').click();
             await page.getByTestId('svc-msg-reply').first().waitFor();
             check('reply: shown as «טכנאי», «ממתין»', (await page.getByTestId('svc-msg-reply').last().innerText()).includes('ממתין'));
-            // owner 2026-11-22: a conversation — oldest first (our new reply is the last bubble), ours on the left, the reply box under it
+            // owner 2026-11-22: a conversation — oldest first (our new reply is the last bubble), the reply box under it;
+            // owner 2026-11-23: ours on the RIGHT (the customer on the left, as in Priority)
             const bubbles = page.getByTestId('svc-chat').locator('[data-testid^="svc-msg-"]');
             const lastKind = await bubbles.last().getAttribute('data-testid');
             const chatBox = await page.getByTestId('svc-chat').boundingBox();
             const replyBox = await page.getByTestId('svc-msg-reply').last().boundingBox();
             const composerBox = await page.getByTestId('svc-reply-text').boundingBox();
-            check('chat: the newest at the bottom, ours on the left, the reply box under the messages',
-                lastKind === 'svc-msg-reply' && replyBox && chatBox && replyBox.x - chatBox.x < 40 && composerBox && composerBox.y > replyBox.y
+            check('chat: the newest at the bottom, ours on the right, the reply box under the messages',
+                lastKind === 'svc-msg-reply' && replyBox && chatBox && (chatBox.x + chatBox.width) - (replyBox.x + replyBox.width) < 40 && composerBox && composerBox.y > replyBox.y
                 && (await page.getByTestId('svc-chat-count').innerText()).length > 0, `${lastKind}`);
             await page.getByRole('tab', { name: /^פנימי/ }).click();
             await page.getByTestId('svc-note-text').fill('לבדוק ספק כוח');
@@ -309,20 +311,36 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('svc-take').click();
             await page.getByTestId('svc-more-actions').click();          // the special routes are under «⋯ עוד»
             await page.getByTestId('svc-to-onsite').click();
-            await page.getByLabel('כתובת').fill('הרצל 1, חולון');
-            await page.getByTestId('svc-onsite-what').fill('בדיקת e2e');
+            await page.getByTestId('svc-f-address').fill('הרצל 1, חולון');
+            // owner 2026-11-23: the required field is marked, and an empty one is named in Hebrew before anything is sent
+            await page.getByTestId('svc-f-what').fill('');
+            await page.getByTestId('svc-route-save').click();
+            await page.getByText('חסר שדה חובה: «מה לעשות במקום»').waitFor({ timeout: 5000 });
+            check('onsite form: the empty required field is named in Hebrew', (await page.getByTestId('svc-routes').innerText()).includes('* שדה חובה'));
+            await page.getByTestId('svc-f-what').fill('בדיקת e2e');
             await page.getByTestId('svc-route-save').click();
             await page.getByTestId('svc-route-panels').getByText('ממתינה ליציאה').waitFor();
             check('onsite: the ticket waits for a trip', (await page.getByTestId('svc-card').innerText()).includes('הגעה ללקוח'));
             await page.goto(`${BASE}/service-calls/boards`);
             await page.getByTestId('svc-field').waitFor();
             const item = page.getByTestId('svc-pool-item').filter({ hasText: 'SVE2E00002' });
+            // owner 2026-11-23: the ticket opens in the side panel on the same page
+            await item.getByTestId('svc-board-open').click();
+            await page.getByTestId('svc-peek').waitFor({ timeout: 15000 });
+            check('«יציאות לשטח»: the ticket opens beside the board', page.url().includes('/service-calls/boards') && page.url().includes('t=SVE2E00002'));
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-peek').waitFor({ state: 'detached', timeout: 10000 });
             await item.getByRole('checkbox').check();
             await page.getByTestId('svc-plan').click();
             await page.getByText(/תוכננו 1 ביקורים/).waitFor();
             await page.getByRole('tab', { name: 'היציאה שלי', exact: true }).click();
             const my = page.getByTestId('svc-my-day');
             await my.getByText('SVE2E00002').waitFor();
+            await my.getByTestId('svc-board-open').first().click();
+            await page.getByTestId('svc-peek').waitFor({ timeout: 15000 });
+            check('«היציאה שלי»: the ticket opens beside the list', page.url().includes('tab=my'));
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-peek').waitFor({ state: 'detached', timeout: 10000 });
             check('«היציאה שלי»: the visit with navigation', (await my.innerText()).includes('ניווט'));
             await my.getByRole('button', { name: 'הגעתי' }).first().click();
             await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
