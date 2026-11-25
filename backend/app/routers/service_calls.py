@@ -691,7 +691,7 @@ def _visit_row(v: SvcVisit, names: dict, can_edit: bool = False, files: Optional
             "window": v.window, "due_date": _d(v.due_date), "trip_date": _d(v.trip_date), "technician": names.get(v.technician_id),
             "technician_id": str(v.technician_id) if v.technician_id else None, "order_no": v.order_no, "arrived_at": _iso(v.arrived_at),
             "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note,
-            "delivery": bool(v.lab_job_id)}
+            "delivery": bool(v.lab_job_id), "notes": v.notes}
 
 
 async def _names(db: AsyncSession) -> dict:
@@ -796,7 +796,7 @@ def _quote_row(q: SvcQuote, names: dict, can_edit: bool = False, blocked: bool =
             "prio_number": q.prio_number, "valid_until": _d(q.valid_until), "sent_at": _iso(q.sent_at), "answered_at": _iso(q.answered_at),
             "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set())),
             "open": q.step in cfg.QUOTE_OPEN, "pdf_state": q.pdf_state, "pdf_label": QUOTE_PDF.get(q.pdf_state or "", ""), "pdf_error": prio_files.quote_pdf_error(q.pdf_error),
-            "can_edit": can_edit, "pdf_blocked": blocked}
+            "can_edit": can_edit, "pdf_blocked": blocked, "notes": q.notes}
 
 
 async def _quote_of(db: AsyncSession, tid: int, me: Optional[User] = None) -> Optional[dict]:
@@ -819,7 +819,7 @@ def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict, quote: Optional[d
             "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
             "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
             "received_by": names.get(j.received_by), "received_at": _iso(j.received_at), "part": j.part, "part_eta": _d(j.part_eta),
-            "return_how": j.return_how, "returned_to": j.returned_to, "returned_at": _iso(j.returned_at)}
+            "return_how": j.return_how, "returned_to": j.returned_to, "returned_at": _iso(j.returned_at), "notes": j.notes}
 
 
 async def _lab_quote(db: AsyncSession, j: SvcLabJob, me: User, names: dict) -> Optional[dict]:
@@ -851,6 +851,7 @@ class OnsiteIn(BaseModel):
     duration_min: Optional[int | str] = Field(None)             # checked by routes._minutes (a Hebrew message)
     window: Optional[str] = Field(None, max_length=200)
     due_date: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=4000)         # «הערות» (owner 2026-11-25) — optional, also later
 
 
 class QuoteIn(BaseModel):
@@ -859,6 +860,7 @@ class QuoteIn(BaseModel):
     amount: Optional[str] = Field(None, max_length=20)
     preparer_id: Optional[UUID] = None
     due_date: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=4000)         # «הערות» (owner 2026-11-25) — optional, also later
 
 
 class LabIn(BaseModel):
@@ -871,6 +873,7 @@ class LabIn(BaseModel):
     condition: Optional[str] = Field(None, max_length=2000)
     complaint: Optional[str] = Field(None, max_length=2000)
     how_arrived: Optional[str] = Field(None, max_length=40)
+    notes: Optional[str] = Field(None, max_length=4000)         # «הערות» (owner 2026-11-25) — optional, also later
 
 
 async def _route(db: AsyncSession, docno: str, me: User, fn, body: BaseModel):
@@ -981,6 +984,7 @@ class VisitEditIn(BaseModel):
     duration_min: Optional[int | str] = Field(None)
     window: Optional[str] = Field(None, max_length=200)
     due_date: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=4000)         # «הערות» (owner 2026-11-25) — optional, also later
 
 
 @router.put("/visits/{vid}")
@@ -992,7 +996,7 @@ async def visit_edit(vid: int, body: VisitEditIn, db: AsyncSession = Depends(get
     if not await _visit_can_edit(db, v, await db.get(SvcTicket, v.ticket_id), me):
         raise HTTPException(status_code=403, detail="עריכת היציאה — בהרשאה «יציאות לשטח», או הטכנאי של היציאה / המטפל בקריאה")
     try:
-        v = await routes.edit_visit(db, vid, me, body.model_dump())
+        v = await routes.edit_visit(db, vid, me, body.model_dump(exclude_unset=True))
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await _visit_full(db, v, me, True)
@@ -1123,13 +1127,14 @@ class LabEditIn(BaseModel):
     condition: Optional[str] = Field(None, max_length=2000)
     complaint: Optional[str] = Field(None, max_length=2000)
     how_arrived: Optional[str] = Field(None, max_length=40)
+    notes: Optional[str] = Field(None, max_length=4000)         # «הערות» (owner 2026-11-25) — optional, also later
 
 
 @router.put("/lab/{jid}")
 async def lab_edit(jid: int, body: LabEditIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     await _need_on(db, me, "lab", await _ticket_of(db, SvcLabJob, jid))
     try:
-        j = await routes.edit_lab(db, jid, me, body.model_dump())
+        j = await routes.edit_lab(db, jid, me, body.model_dump(exclude_unset=True))
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db), can_edit=True)
@@ -1180,13 +1185,14 @@ class QuoteEditIn(BaseModel):
     due_date: Optional[date] = None
     prio_number: Optional[str] = Field(None, max_length=32)
     valid_until: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=4000)         # «הערות» (owner 2026-11-25) — optional, also later
 
 
 @router.put("/quotes/{qid}")
 async def quote_edit(qid: int, body: QuoteEditIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     await _need_on(db, me, "quote", await _ticket_of(db, SvcQuote, qid))
     try:
-        q = await routes.edit_quote(db, qid, me, body.model_dump())
+        q = await routes.edit_quote(db, qid, me, body.model_dump(exclude_unset=True))
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return _quote_row(q, await _names(db), True, await prio_files.cprof_blocked(db))

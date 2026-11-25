@@ -15,7 +15,7 @@ import type { SvcTicketBrief } from '../../types/serviceCalls';
 import { LabSteps, MoveMenu, QuoteSteps, RouteEditDialog } from './SvcRoutes';
 import { ReceiptButton } from './SvcReceipt';
 import { DocLink } from './SvcDocLink';
-import { BoardCard, BulkStrip, Column, Pill } from './SvcBoardUi';
+import { BoardCard, BulkStrip, Column, NoteLine, Pill } from './SvcBoardUi';
 import { BOARD, LAB_COLS, LAB_DOT, QUOTE_COLS, type LabData, type QuotesData, type RouteSel, cameFrom, daysSince, days, dm, matches, todayIso } from './svcBoards';
 import { SVC } from './svcStyle';
 import type { RouteKind } from './svcTicketUtil';
@@ -47,6 +47,7 @@ const GRID = (n: number) => ({ flex: 1, minHeight: 0, display: 'grid', gap: 1.5,
 export const LabBoard: React.FC<{ data: LabData; q: string; sel: RouteSel | null; onOpen: (s: RouteSel) => void; onTicket: (d: string) => void; reload: () => void }> = ({ data, q, sel, onOpen, onTicket, reload }) => {
     const [pick, setPick] = useState<number[]>([]);
     const [edit, setEdit] = useState<LabData['jobs'][number] | null>(null);
+    const [notes, setNotes] = useState<LabData['jobs'][number] | null>(null);
     const back = useBack('lab', reload);
     const jobs = data.jobs.filter(j => matches(q, j.ticket?.docno, j.ticket?.company, j.device?.kind, j.device?.model, j.device?.serial, j.complaint));
     const ids = pick.filter(id => data.jobs.some(j => j.id === id));
@@ -71,6 +72,7 @@ export const LabBoard: React.FC<{ data: LabData; q: string; sel: RouteSel | null
                                         <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{dev || '—'}</Typography>
                                         {j.complaint && <Typography sx={{ fontSize: 12.5, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>{j.complaint}</Typography>}
                                         {j.ticket?.company && <Typography noWrap sx={{ fontSize: 12, color: SVC.hint }}>{j.ticket.company}</Typography>}
+                                        <NoteLine text={j.notes} />
                                         {(j.part || j.quote || from) && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
                                             {j.part && <Pill tone="amber">חלק: {j.part}{j.part_eta ? ` · צפי ${dm(j.part_eta)}` : ''}</Pill>}
                                             {j.quote && <Pill tone="green">הצעה{j.quote.prio_number ? ` ${j.quote.prio_number}` : ''} · {j.quote.step_label}</Pill>}
@@ -80,7 +82,7 @@ export const LabBoard: React.FC<{ data: LabData; q: string; sel: RouteSel | null
                                             {data.can_write && <LabSteps j={j} steps={data.steps} ticket={j.ticket} onDone={reload} next />}
                                             <Box sx={{ flex: 1 }} />
                                             <ReceiptButton jobId={j.id} icon />
-                                            <MoveMenu from="lab" id={j.id} ticket={j.ticket} onDone={reload} canMove={data.can_write} actions={data.can_write ? [{ label: 'עריכה…', testid: 'svc-board-edit', onClick: () => setEdit(j) }] : []} />
+                                            <MoveMenu from="lab" id={j.id} ticket={j.ticket} onDone={reload} canMove={data.can_write} actions={data.can_write ? [{ label: j.notes ? 'הערות…' : 'הוספת הערה…', testid: 'svc-board-notes-open', onClick: () => setNotes(j) }, { label: 'עריכה…', testid: 'svc-board-edit', onClick: () => setEdit(j) }] : []} />
                                         </Box>
                                     </BoardCard>
                                 );
@@ -90,6 +92,7 @@ export const LabBoard: React.FC<{ data: LabData; q: string; sel: RouteSel | null
                 })}
             </Box>
             <RouteEditDialog kind="lab" rec={edit} onClose={() => setEdit(null)} onSaved={reload} />
+            <RouteEditDialog kind="lab" rec={notes} notesOnly onClose={() => setNotes(null)} onSaved={reload} />
         </Box>
     );
 };
@@ -97,6 +100,7 @@ export const LabBoard: React.FC<{ data: LabData; q: string; sel: RouteSel | null
 export const QuotesBoard: React.FC<{ data: QuotesData; q: string; sel: RouteSel | null; onOpen: (s: RouteSel) => void; onTicket: (d: string) => void; reload: () => void }> = ({ data, q, sel, onOpen, onTicket, reload }) => {
     const [pick, setPick] = useState<number[]>([]);
     const [edit, setEdit] = useState<QuotesData['quotes'][number] | null>(null);
+    const [notes, setNotes] = useState<QuotesData['quotes'][number] | null>(null);
     const back = useBack('quote', reload);
     const today = todayIso();
     const quotes = data.quotes.filter(x => matches(q, x.ticket?.docno, x.ticket?.company, x.description, x.prio_number));
@@ -124,12 +128,13 @@ export const QuotesBoard: React.FC<{ data: QuotesData; q: string; sel: RouteSel 
                                             end={x.amount != null ? <Typography sx={{ fontSize: 16, fontWeight: 700 }}>₪{x.amount.toLocaleString('he-IL')}</Typography> : undefined} />
                                         <Typography sx={{ fontSize: 14, fontWeight: 600, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>{x.description || '—'}</Typography>
                                         {x.ticket?.company && <Typography noWrap sx={{ fontSize: 12, color: SVC.hint }}>{x.ticket.company}</Typography>}
+                                        <NoteLine text={x.notes} />
                                         <Typography sx={{ fontSize: 12, color: late ? SVC.bad : BOARD.sub, fontWeight: late ? 600 : 400 }}>{meta}{x.prio_number && x.step !== 'prepare' ? ` · ${x.prio_number}` : ''}</Typography>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 0.25 }} onClick={e => e.stopPropagation()}>
                                             {pdf && <Box component="span" sx={{ px: 0.75, py: 0.125, borderRadius: '4px', bgcolor: '#D32F2F', color: '#fff', fontSize: 11, fontWeight: 700 }}>PDF</Box>}
                                             {data.can_write && <QuoteSteps q={x} steps={data.steps} onDone={reload} inline />}
                                             <Box sx={{ flex: 1 }} />
-                                            <MoveMenu from="quote" id={x.id} ticket={x.ticket} onDone={reload} canMove={data.can_write} actions={data.can_write ? [{ label: 'עריכה…', testid: 'svc-board-edit', onClick: () => setEdit(x) }] : []} />
+                                            <MoveMenu from="quote" id={x.id} ticket={x.ticket} onDone={reload} canMove={data.can_write} actions={data.can_write ? [{ label: x.notes ? 'הערות…' : 'הוספת הערה…', testid: 'svc-board-notes-open', onClick: () => setNotes(x) }, { label: 'עריכה…', testid: 'svc-board-edit', onClick: () => setEdit(x) }] : []} />
                                         </Box>
                                     </BoardCard>
                                 );
@@ -139,6 +144,7 @@ export const QuotesBoard: React.FC<{ data: QuotesData; q: string; sel: RouteSel 
                 })}
             </Box>
             <RouteEditDialog kind="quote" rec={edit} onClose={() => setEdit(null)} onSaved={reload} />
+            <RouteEditDialog kind="quote" rec={notes} notesOnly onClose={() => setNotes(null)} onSaved={reload} />
         </Box>
     );
 };

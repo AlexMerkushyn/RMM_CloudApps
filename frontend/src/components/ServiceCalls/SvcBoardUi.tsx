@@ -83,3 +83,8 @@ export const BulkStrip: React.FC<{ n: number; kind: string; text: string; onBack
         <Button size="small" color="inherit" onClick={onClear}>ביטול בחירה</Button>
     </Box>
 ) : null);
+
+/** «הערות» of a record on a board card / row (owner 2026-11-25) — one line, the whole text in the side panel */
+export const NoteLine: React.FC<{ text?: string | null }> = ({ text }) => (text ? (
+    <Typography noWrap title={text} data-testid="svc-board-notes" sx={{ fontSize: 12.5, color: '#8A5A00', minWidth: 0 }}>הערות: {text}</Typography>
+) : null);

@@ -221,6 +221,7 @@ class SvcVisit(Base):
     left_at = Column(DateTime(timezone=True), nullable=True)
     outcome = Column(String(16), nullable=True)               # settings.VISIT_OUTCOMES
     outcome_note = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)                       # «הערות» — before or after the technician is chosen (owner 2026-11-25)
     # «החזרה ללקוח» from the lab (owner 2026-11-24): the visit takes the device of this lab job back to the customer
     lab_job_id = Column(BigInteger, ForeignKey("svc_lab_jobs.id", ondelete="SET NULL"), nullable=True)
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -245,6 +246,7 @@ class SvcQuote(Base):
     answer_by = Column(String(120), nullable=True)
     answer_how = Column(String(60), nullable=True)
     decline_reason = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)                       # «הערות» (owner 2026-11-25)
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     # the PDF read from Priority (CPROF attachments, owner 2026-11-23): pending / ready / none / unavailable / failed
@@ -276,6 +278,7 @@ class SvcLabJob(Base):
     returned_at = Column(DateTime(timezone=True), nullable=True)
     step_since = Column(DateTime(timezone=True), nullable=True)
     quote_id = Column(BigInteger, ForeignKey("svc_quotes.id", ondelete="SET NULL"), nullable=True)   # «לפי הצעת מחיר» (owner 2026-11-23)
+    notes = Column(Text, nullable=True)                       # «הערות» (owner 2026-11-25)
 
 
 class SvcDuty(Base):

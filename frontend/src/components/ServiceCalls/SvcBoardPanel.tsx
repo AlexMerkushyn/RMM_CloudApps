@@ -62,6 +62,7 @@ export const RouteSidePanel: React.FC<{
 }> = ({ sel, field, my, lab, quotes, pick, setPick, techName, onClose, onTicket, reload }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [edit, setEdit] = useState(false);
+    const [notesOpen, setNotesOpen] = useState(false);
     const today = todayIso();
     const v = sel.kind === 'visit' ? [...(field?.pool || []), ...(field?.planned || []), ...(my?.visits || [])].find(x => x.id === sel.id) as SvcVisit | undefined : undefined;
     const j = sel.kind === 'lab' ? lab?.jobs.find(x => x.id === sel.id) as SvcLab | undefined : undefined;
@@ -156,6 +157,11 @@ export const RouteSidePanel: React.FC<{
                     {actions && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>{actions}</Box>}
                 </Block>
                 <Block last={!hasDocs}><Fields rows={rows} /></Block>
+                {(rec.notes || canEdit) && <Block title="הערות">
+                    {rec.notes ? <Typography sx={{ fontSize: 13.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }} data-testid="svc-route-notes">{rec.notes}</Typography>
+                        : <Typography sx={{ fontSize: 13, color: SVC.hint }}>אין הערות — אפשר להוסיף לפני היציאה / ההכנה או אחריה.</Typography>}
+                    {canEdit && <Box><TextLink onClick={() => setNotesOpen(true)} testid="svc-route-notes-open" sx={{ fontSize: 13.5, fontWeight: 500 }}>{rec.notes ? 'עריכת ההערות' : 'הוספת הערה'}</TextLink></Box>}
+                </Block>}
                 {hasDocs && <Block title="מסמכים" last>{docs}</Block>}
             </Box>
             <Box sx={{ flexShrink: 0, borderTop: 1, borderColor: SVC.border, px: 2, py: 1, display: 'flex', alignItems: 'center', gap: 1.5 }}>
@@ -166,6 +172,7 @@ export const RouteSidePanel: React.FC<{
                 {canBack && <BackButton kind={from} id={rec.id} onDone={() => { reload(); onClose(); }} />}
             </Box>
             <RouteEditDialog kind={from} rec={edit ? rec : null} docno={tk?.docno} onClose={() => setEdit(false)} onSaved={reload} />
+            <RouteEditDialog kind={from} rec={notesOpen ? rec : null} docno={tk?.docno} notesOnly onClose={() => setNotesOpen(false)} onSaved={reload} />
         </Box>
     );
 };

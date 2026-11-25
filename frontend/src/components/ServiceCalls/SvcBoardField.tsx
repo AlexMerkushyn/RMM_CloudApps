@@ -13,9 +13,9 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcVisit } from '../../types/serviceCalls';
-import { MoveMenu } from './SvcRoutes';
+import { MoveMenu, RouteEditDialog } from './SvcRoutes';
 import { DocLink } from './SvcDocLink';
-import { Avatar, PickBox, Pill } from './SvcBoardUi';
+import { Avatar, NoteLine, PickBox, Pill } from './SvcBoardUi';
 import { BOARD, type FieldData, type RouteSel, cameFrom, dm, hours, matches, todayIso } from './svcBoards';
 import { SVC } from './svcStyle';
 
@@ -32,6 +32,7 @@ export const FieldBoard: React.FC<{
     const { enqueueSnackbar } = useSnackbar();
     const [more, setMore] = useState<HTMLElement | null>(null);
     const [busy, setBusy] = useState(false);
+    const [notes, setNotes] = useState<SvcVisit | null>(null);
     const pool = data.pool.filter(v => matches(q, v.address, v.what, v.ticket?.company, v.ticket?.docno, v.ticket?.details));
     const byTech = useMemo(() => {
         const m: Record<string, SvcVisit[]> = {};
@@ -90,6 +91,7 @@ export const FieldBoard: React.FC<{
                                         {v.due_date && <Typography sx={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap', color: late ? SVC.bad : BOARD.sub }}>{late ? `באיחור · עד ${dm(v.due_date)}` : `עד ${dm(v.due_date)}`}</Typography>}
                                     </Box>
                                     {v.what && <Typography noWrap sx={{ fontSize: 13.5 }}>{v.what}</Typography>}
+                                    <NoteLine text={v.notes} />
                                     <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center', fontSize: 12, color: BOARD.sub }}>
                                         {v.ticket && <DocLink docno={v.ticket.docno} onOpen={onTicket} testid="svc-board-open" />}
                                         {v.ticket?.company && <span>· {v.ticket.company}</span>}
@@ -102,7 +104,8 @@ export const FieldBoard: React.FC<{
                                     </Box>
                                 </Box>
                                 <Box onClick={e => e.stopPropagation()} sx={{ flexShrink: 0, mt: -0.5 }}>
-                                    <MoveMenu from="onsite" id={v.id} ticket={v.ticket} onDone={reload} canMove={data.can_write} />
+                                    <MoveMenu from="onsite" id={v.id} ticket={v.ticket} onDone={reload} canMove={data.can_write}
+                                        actions={v.can_edit ? [{ label: v.notes ? 'הערות…' : 'הוספת הערה…', testid: 'svc-board-notes-open', onClick: () => setNotes(v) }] : []} />
                                 </Box>
                             </Box>
                         );
@@ -194,6 +197,7 @@ export const FieldBoard: React.FC<{
                     </Box>
                 )}
             </Panel>
+            <RouteEditDialog kind="onsite" rec={notes} notesOnly onClose={() => setNotes(null)} onSaved={reload} />
         </Box>
     );
 };
