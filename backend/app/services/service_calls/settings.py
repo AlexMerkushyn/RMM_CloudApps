@@ -80,8 +80,12 @@ VISIT_OUTCOMES = {"solved": "נפתר במקום", "again": "נדרשת הגעה
 QUOTE_STEPS = {"prepare": "להכנה", "sent": "נשלחה", "approved": "אושרה", "declined": "נדחתה", "expired": "פג תוקף",
                "cancelled": "בוטלה"}
 QUOTE_OPEN = ("prepare", "sent", "expired")              # a quote still on the board («בוטלה» — the ticket went elsewhere, owner 2026-11-23)
-LAB_STEPS = {"received": "התקבל", "diagnosis": "באבחון", "waiting_parts": "ממתין לחלקים", "repair": "בתיקון", "ready": "מוכן להחזרה",
-             "returned": "הוחזר ללקוח", "out": "יצא מהמעבדה"}
+# owner 2026-11-25: «התקבל» → «הכנה / תיקון» (the main step, the work itself; who moves the device there takes the ticket — «בטיפול»)
+# → optionally «ממתין לחלקים / ספק» or «מעבדה חיצונית» → «מוכן להחזרה». «בתיקון» (repair) is gone — its jobs are «הכנה / תיקון».
+LAB_STEPS = {"received": "התקבל", "diagnosis": "הכנה / תיקון", "waiting_parts": "ממתין לחלקים / ספק", "external": "מעבדה חיצונית",
+             "ready": "מוכן להחזרה", "returned": "הוחזר ללקוח", "out": "יצא מהמעבדה"}
+LAB_WAITING_OLD = "ממתין לחלקים"                         # the label of «waiting_parts» in the step events before 2026-11-25 (sla.lab_held)
+QUOTE_VALID_DAYS = 7                                     # «בתוקף עד» when nothing else is chosen at «נשלחה» (owner 2026-11-25)
 LAB_DONE = ("returned", "out")                           # «יצא מהמעבדה» — to a visit or back to the queue (owner 2026-11-23)
 VISIT_OPEN = ("pool", "planned")
 ROUTES = ("onsite", "quote", "lab")

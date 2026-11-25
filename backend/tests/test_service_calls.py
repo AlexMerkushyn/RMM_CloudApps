@@ -965,7 +965,8 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert "הצעת מחיר לא נשלחה: SVT26000072" in bell("worker")
     assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "approved"}).status_code == 422
     assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent"}).status_code == 422
-    assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ26000123"}).json()["step"] == "sent"
+    r = c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ26000123"}).json()
+    assert r["step"] == "sent" and r["valid_until"] == (routes.today_il() + timedelta(days=7)).isoformat()   # a week unless chosen (2026-11-25)
     async def sent_long_ago():
         from app.models.service_calls import SvcQuote
         async with AsyncSessionLocal() as db:
@@ -1207,8 +1208,9 @@ def test_lab_delivery_and_every_stage(env, monkeypatch):
     card = c.post("/api/service-calls/tickets/SVT26000321/lab", headers=h["other"], json={"version": get("SVT26000321")["version"], "kind": "מחשב נייד",
                   "model": "Dell 5420", "serial": "SVT-321", "received_items": "מטען"}).json()
     jid = card["lab"]["id"]
-    for step in ("repair", "diagnosis", "ready", "received", "ready"):
+    for step in ("external", "ready", "received", "ready"):
         assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": step}).json()["step"] == step
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "repair"}).status_code == 422   # gone 2026-11-25
     # who writes on the lab board sends it on (the ticket is not theirs); others — no
     assert get("SVT26000321")["can_route"] is True and get("SVT26000321", "fieldro")["can_route"] is False
     assert c.post("/api/service-calls/tickets/SVT26000321/quote", headers=h["worker"], json={"version": get("SVT26000321")["version"], "description": "x"}).status_code == 403
@@ -2502,9 +2504,10 @@ def test_vip_factor_manager_close_and_lab_parts(env, monkeypatch):
             t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000225"))).scalars().first()
             n = datetime.now(timezone.utc)
             if not (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == t.id))).scalars().first():
-                db.add(SvcLabJob(ticket_id=t.id, step="repair", received_at=n - timedelta(days=5), step_since=n - timedelta(days=1)))
-                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=4), data={"after": cfg.LAB_STEPS["waiting_parts"]}))
-                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=1), data={"after": cfg.LAB_STEPS["repair"]}))
+                db.add(SvcLabJob(ticket_id=t.id, step="external", received_at=n - timedelta(days=5), step_since=n - timedelta(days=1)))
+                # an event of before 2026-11-25 (the old label, no key) still counts as «ממתין לחלקים»
+                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=4), data={"after": cfg.LAB_WAITING_OLD}))
+                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=1), data={"after": cfg.LAB_STEPS["external"], "step": "external"}))
             from sqlalchemy import null
             t.state, t.sla, t.sla_status = "lab", null(), null()          # SQL NULL (None would store JSON null)
             await db.commit()
@@ -3320,3 +3323,56 @@ def test_owner_follows_priority_technician(env, monkeypatch):
     r = c.post("/api/service-calls/bulk", headers=h["bulker"], json={**body, "dry_run": False}).json()
     got = card("SVT26000063")
     assert r["ok"] == 1 and got["state"] == "waiting" and got["owner"] is None, (r, got["state"], got["events"][:3])
+
+
+def test_quote_declined_again_and_lab_take(env, monkeypatch):
+    """Owner 2026-11-25: the move to «הצעת מחיר» asks only what is offered; «נשלחה» — the amount, «בתוקף עד» a week unless chosen;
+    «נדחתה» → a new quote «להכנה» (the declined one stays in the history); the lab's steps «הכנה / תיקון» / «ממתין לחלקים / ספק» /
+    «מעבדה חיצונית» («בתיקון» is gone); who moves the device to «הכנה / תיקון» takes the ticket — «בטיפול» in Priority, still «מעבדה»."""
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    monkeypatch.setattr(router, "_queue_files", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("341", "342"):
+        fake.put(f"SVT26000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+    c.post("/api/service-calls/tickets/SVT26000341/take", headers=h["worker"], json={"version": get("SVT26000341")["version"]})
+
+    # the move: only «מה מציעים»; «נשלחה» with the amount and a chosen «בתוקף עד»
+    card = c.post("/api/service-calls/tickets/SVT26000341/quote", headers=h["worker"], json={"version": get("SVT26000341")["version"], "description": "מחשב חדש"}).json()
+    q = card["quote"]
+    assert card["state"] == "quote" and q["amount"] is None and q["due_date"] is None and card["route_history"] == []
+    until = (routes.today_il() + timedelta(days=30)).isoformat()
+    r = c.post(f"/api/service-calls/quotes/{q['id']}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ1", "amount": "4,200", "valid_until": until}).json()
+    assert r["amount"] == 4200.0 and r["valid_until"] == until
+    # declined → a new quote «להכנה» with the reason in its notes; the ticket stays on the quotes board
+    r = c.post(f"/api/service-calls/quotes/{q['id']}", headers=h["worker"], json={"step": "declined", "decline_reason": "יקר מדי", "answer_by": "דנה"})
+    assert r.status_code == 200 and r.json()["step"] == "declined"
+    card = get("SVT26000341")
+    assert card["state"] == "quote" and card["quote"]["id"] != q["id"] and card["quote"]["step"] == "prepare"
+    assert card["quote"]["description"] == "מחשב חדש" and "יקר מדי" in card["quote"]["notes"] and "PQ1" in card["quote"]["notes"]
+    assert [(x["kind"], x["step"]) for x in card["route_history"]] == [("quote", "נדחתה")] and "יקר מדי" in card["route_history"][0]["text"]
+    assert any(x["ticket"]["docno"] == "SVT26000341" and x["step"] == "prepare" for x in c.get("/api/service-calls/quotes", headers=h["fieldro"]).json()["quotes"])
+    assert "ההצעה נדחתה — הצעה חדשה ב«להכנה»" in [e["text"] for e in card["events"]]
+
+    # the lab: the steps by their new names; «הכנה / תיקון» takes the ticket (nobody had it)
+    labels = c.get("/api/service-calls/lab", headers=h["fieldrw"]).json()["steps"]
+    assert labels["diagnosis"] == "הכנה / תיקון" and labels["waiting_parts"] == "ממתין לחלקים / ספק" and labels["external"] == "מעבדה חיצונית" and "repair" not in labels
+    c.put(f"/api/service-calls/technicians/{env.users['fieldrw']}", headers=h["admin"], json={"priority_login": "svtf"})
+    card = get("SVT26000342")
+    assert card["owner"] is None
+    jid = c.post("/api/service-calls/tickets/SVT26000342/lab", headers=h["worker"], json={"version": card["version"], "kind": "מחשב"}).json()["lab"]["id"]
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "diagnosis"}).json()["step"] == "diagnosis"
+    card = get("SVT26000342")
+    assert card["state"] == "lab" and card["owner"] == f"{PREFIX}_fieldrw"
+    assert {"CALLTYPECODE": "בטיפול", "TECHNICIANLOGIN": "svtf"}.items() <= card["outbox"][0]["payload"].items()
+    assert "נלקחה לטיפול" in [e["text"] for e in card["events"]]
+    assert any(j["id"] == jid for j in c.get("/api/service-calls/lab", headers=h["fieldrw"]).json()["jobs"])   # still on the lab board
+    # an optional step and back — the owner stays; another lab writer takes it at «הכנה / תיקון»
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "external"}).json()["step_label"] == "מעבדה חיצונית"
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "diagnosis"}).status_code == 200
+    assert get("SVT26000342")["owner"] == f"{PREFIX}_fieldrw"

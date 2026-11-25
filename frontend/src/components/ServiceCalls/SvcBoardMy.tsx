@@ -11,7 +11,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcVisit } from '../../types/serviceCalls';
-import { DeliveryNote, MoveMenu, RouteEditDialog } from './SvcRoutes';
+import { DeliveryNote, MoveMenu, RouteDetailsDialog, RouteEditDialog } from './SvcRoutes';
 import { SvcActionDialog } from './SvcActionDialog';
 import { DocLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
@@ -29,6 +29,7 @@ export const MyBoard: React.FC<{ data: MyData; reload: () => void; onTicket: (do
     const [busy, setBusy] = useState(false);
     const [edit, setEdit] = useState<SvcVisit | null>(null);
     const [notes, setNotes] = useState<SvcVisit | null>(null);
+    const [details, setDetails] = useState<string | null>(null);
     const act = async (fn: () => Promise<unknown>) => {
         try { await fn(); reload(); window.dispatchEvent(new Event('svc-timer')); return true; }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); return false; }
@@ -79,7 +80,9 @@ export const MyBoard: React.FC<{ data: MyData; reload: () => void; onTicket: (do
                                 </Box>
                                 {v.delivery && <Pill tone="amber" testid="svc-delivery">החזרת מכשיר</Pill>}
                                 <Box component="span" sx={{ height: 24, px: 1.125, borderRadius: '12px', fontSize: 12, fontWeight: 500, display: 'flex', alignItems: 'center', bgcolor: stBg, color: stFg, whiteSpace: 'nowrap' }}>{stLabel}</Box>
-                                {v.can_edit && <MoveMenu from="onsite" id={v.id} ticket={v.ticket} onDone={reload} canMove={false} actions={[{ label: v.notes ? 'הערות…' : 'הוספת הערה…', testid: 'svc-board-notes-open', onClick: () => setNotes(v) }, { label: 'עריכה…', testid: 'svc-board-edit', onClick: () => setEdit(v) }]} />}
+                                {v.ticket && <MoveMenu from="onsite" id={v.id} ticket={v.ticket} onDone={reload} canMove={false} actions={[
+                                    { label: 'פרטים…', testid: 'svc-board-details', onClick: () => setDetails(v.ticket!.docno) },
+                                    ...(v.can_edit ? [{ label: v.notes ? 'הערות…' : 'הוספת הערה…', testid: 'svc-board-notes-open', onClick: () => setNotes(v) }, { label: 'עריכה…', testid: 'svc-board-edit', onClick: () => setEdit(v) }] : [])]} />}
                             </Box>
                             <Box sx={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '8px 12px', alignItems: 'center', fontSize: 13.5 }}>
                                 <Typography sx={{ fontSize: 13.5 }}>{v.address || '—'}{v.window ? <Box component="span" sx={{ color: SVC.hint }}> · {v.window}</Box> : null}</Typography>
@@ -146,6 +149,7 @@ export const MyBoard: React.FC<{ data: MyData; reload: () => void; onTicket: (do
             </SvcActionDialog>
             <RouteEditDialog kind="onsite" rec={edit} onClose={() => setEdit(null)} onSaved={reload} />
             <RouteEditDialog kind="onsite" rec={notes} notesOnly onClose={() => setNotes(null)} onSaved={reload} />
+            <RouteDetailsDialog docno={details} onClose={() => setDetails(null)} onChanged={reload} />
         </Box>
     );
 };

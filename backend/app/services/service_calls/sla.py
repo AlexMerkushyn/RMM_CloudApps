@@ -254,10 +254,11 @@ async def lab_held(db: AsyncSession, ticket_ids: list[int]) -> dict:
     out: dict = {}
     for e in (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id.in_(ticket_ids), SvcEvent.kind == "lab_step").order_by(SvcEvent.at))).scalars():
         lst = out.setdefault(e.ticket_id, [])
-        after = (e.data or {}).get("after")
-        if lst and lst[-1][1] is None and after != waiting:
+        data = e.data or {}
+        held = data.get("step") == "waiting_parts" or data.get("after") in (waiting, cfg.LAB_WAITING_OLD)   # the key since 2026-11-25
+        if lst and lst[-1][1] is None and not held:
             lst[-1] = (lst[-1][0], e.at)
-        if after == waiting and not (lst and lst[-1][1] is None):
+        if held and not (lst and lst[-1][1] is None):
             lst.append((e.at, None))
     return out
 

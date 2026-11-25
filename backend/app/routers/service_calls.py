@@ -357,6 +357,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "work_kinds": cfg.WORK_KINDS,
         "visit": await _visit_of(db, t, me), "quote": await _quote_of(db, t.id, me), "lab": await _lab_of(db, t.id, me),
         "can_route": await routes.can_route(db, t, me), "route_path": (await routes.path_of(db, [t.id])).get(t.id, []),
+        "route_history": await _route_history(db, t.id),
         "visit_outcomes": cfg.VISIT_OUTCOMES, "quote_steps": cfg.QUOTE_STEPS, "lab_steps": cfg.LAB_STEPS,
         "default_address": await routes.default_address(db, t.company_id) if t.state in cfg.ROUTE_FROM else None,
         "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
@@ -834,6 +835,32 @@ async def _lab_quote(db: AsyncSession, j: SvcLabJob, me: User, names: dict) -> O
             "pdf_blocked": await prio_files.cprof_blocked(db), "files": await _files_of(db, me, quote_id=q.id)}
 
 
+VISIT_STATUS = {"pool": "ממתינה ליציאה", "planned": "מתוכננת", "done": "בוצעה", "cancelled": "בוטלה"}
+
+
+async def _route_history(db: AsyncSession, tid: int) -> list[dict]:
+    """The earlier route records of a ticket (owner 2026-11-25: «פרטים» shows the ticket's history) — every visit, quote and lab job
+    but the latest of each kind (those are `visit` / `quote` / `lab`), newest first; one line each."""
+    names = await _names(db)
+    out: list[dict] = []
+    visits = (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == tid).order_by(SvcVisit.id.desc()))).scalars().all()
+    cur = next((v.id for v in visits if v.status != "cancelled"), None)
+    for v in visits:
+        if v.id != cur:
+            out.append({"kind": "onsite", "id": v.id, "at": _iso(v.created_at), "step": cfg.VISIT_OUTCOMES.get(v.outcome or "") or VISIT_STATUS.get(v.status, v.status),
+                        "text": " · ".join(x for x in (v.what, names.get(v.technician_id), v.trip_date and v.trip_date.strftime("%d.%m.%Y"), v.outcome_note) if x)})
+    for i, q in enumerate((await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == tid).order_by(SvcQuote.id.desc()))).scalars().all()):
+        if i:
+            out.append({"kind": "quote", "id": q.id, "at": _iso(q.created_at), "step": cfg.QUOTE_STEPS.get(q.step, q.step),
+                        "text": " · ".join(x for x in (q.description, q.prio_number, f"₪{float(q.amount):,.0f}" if q.amount is not None else None,
+                                                       f"סיבת דחייה: {q.decline_reason}" if q.decline_reason else None) if x)})
+    for i, j in enumerate((await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == tid).order_by(SvcLabJob.id.desc()))).scalars().all()):
+        if i:
+            out.append({"kind": "lab", "id": j.id, "at": _iso(j.received_at), "step": cfg.LAB_STEPS.get(j.step, j.step),
+                        "text": " · ".join(x for x in (j.complaint, j.returned_to and f"הוחזר ל{j.returned_to}") if x)})
+    return sorted(out, key=lambda r: r["at"] or "", reverse=True)
+
+
 async def _lab_of(db: AsyncSession, tid: int, me: User) -> Optional[dict]:
     j = (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == tid).order_by(SvcLabJob.id.desc()).limit(1))).scalars().first()
     if not j:
@@ -1111,10 +1138,13 @@ class LabStepIn(BaseModel):
 @router.post("/lab/{jid}/step")
 async def lab_step(jid: int, body: LabStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     await _need_on(db, me, "lab", await _ticket_of(db, SvcLabJob, jid))
+    srow = await sync.get_or_create(db)
     try:
-        j = await routes.lab_step(db, jid, me, body.step, body.model_dump())
+        j = await routes.lab_step(db, jid, me, body.step, body.model_dump(), cfg.normalize_rules(srow.rules))
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
+    if srow.writes_enabled:
+        _queue_push()
     return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db), can_edit=True)
 
 
@@ -1159,6 +1189,7 @@ class QuoteStepIn(BaseModel):
     step: str = Field(..., max_length=12)
     prio_number: Optional[str] = Field(None, max_length=32)
     valid_until: Optional[date] = None
+    amount: Optional[float | str] = None                        # «נשלחה»: the amount before VAT (owner 2026-11-25 — not asked at the move)
     answer_by: Optional[str] = Field(None, max_length=120)
     answer_how: Optional[str] = Field(None, max_length=60)
     decline_reason: Optional[str] = Field(None, max_length=2000)

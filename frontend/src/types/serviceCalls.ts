@@ -78,6 +78,8 @@ export interface SvcTicketCard extends SvcTicketRow {
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
     /** owner 2026-11-23: may send it on a route (its owner, anybody while nobody has it, the manager); the way it went */
     can_route: boolean; route_path: string[];
+    /** the earlier route records, newest first (owner 2026-11-25: «פרטים» shows the ticket's history) */
+    route_history?: { kind: 'onsite' | 'quote' | 'lab'; id: number; at: string | null; step: string; text: string }[];
     visit_outcomes: Record<string, string>; quote_steps: Record<string, string>; lab_steps: Record<string, string>;
     work_kinds: Record<string, string>; time: SvcTimeRow[]; time_total_min: number; employee: { id: string; name: string } | null;
     body_read_at: string | null; last_customer_at: string | null; last_tech_at: string | null; full_text: string | null; messages: SvcMessage[];

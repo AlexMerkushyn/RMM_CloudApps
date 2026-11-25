@@ -16,8 +16,10 @@ export type QuotesData = Awaited<ReturnType<typeof api.svcQuotes>>;
 /** the record of the boards' side panel (`?r=visit:12`) */
 export type RouteSel = { kind: 'visit' | 'lab' | 'quote'; id: number };
 
-export const LAB_COLS = ['received', 'diagnosis', 'waiting_parts', 'repair', 'ready'];
-export const LAB_DOT: Record<string, string> = { received: '#90A4AE', diagnosis: '#4FC3F7', waiting_parts: '#FFB300', repair: '#0277BD', ready: '#00C853' };
+/** owner 2026-11-25: «התקבל» → «הכנה / תיקון» (the work) → optionally «ממתין לחלקים / ספק» or «מעבדה חיצונית» → «מוכן להחזרה» */
+export const LAB_COLS = ['received', 'diagnosis', 'waiting_parts', 'external', 'ready'];
+export const LAB_OPTIONAL = ['waiting_parts', 'external'];
+export const LAB_DOT: Record<string, string> = { received: '#90A4AE', diagnosis: '#0277BD', waiting_parts: '#FFB300', external: '#7E57C2', ready: '#00C853' };
 export const QUOTE_COLS = ['prepare', 'sent', 'expired'];
 export const PATH_LABEL: Record<string, string> = { quote: 'הצעת מחיר', lab: 'מעבדה', onsite: 'יציאה' };
 /** the colours of the boards page (the handoff's values) */

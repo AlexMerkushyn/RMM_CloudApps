@@ -428,10 +428,13 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await sd.getByTestId('svc-step-pdf').waitFor();
             await sd.getByTestId('svc-step-pdf-input').setInputFiles({ name: 'quote-e2e.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%e2e\n') });
             check('«סימון כנשלחה»: the Priority number and the PDF in one dialog', await sd.getByTestId('svc-step-prio_number').count() === 1 && (await sd.getByTestId('svc-step-pdf-name').innerText()).includes('quote-e2e.pdf'));
+            // owner 2026-11-25: the amount is asked here (not at the move), «בתוקף עד» is a week ahead unless changed
+            const week = new Date(Date.now() + 7 * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+            check('«סימון כנשלחה»: the amount, «בתוקף עד» a week ahead', (await sd.getByTestId('svc-step-amount').inputValue()) === '100' && (await sd.getByTestId('svc-step-valid_until').inputValue()) === week);
             await sd.getByRole('button', { name: 'ביטול' }).click();
             await sd.waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
             await page.unroute('**/api/service-calls/quotes');
-            check('boards «מעבדה» and «הצעות מחיר»: a column per step', ['התקבל', 'באבחון', 'מוכן להחזרה'].every(x => labText.includes(x)) && ['להכנה', 'נשלחה', 'פג תוקף'].every(x => quotesText.includes(x)));
+            check('boards «מעבדה» and «הצעות מחיר»: a column per step', ['התקבל', 'הכנה / תיקון', 'מעבדה חיצונית', 'מוכן להחזרה'].every(x => labText.includes(x)) && ['להכנה', 'נשלחה', 'פג תוקף'].every(x => quotesText.includes(x)));
             await shot('boards');
             writes.length = 0;
         }
