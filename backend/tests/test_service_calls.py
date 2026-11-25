@@ -904,7 +904,8 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert r.status_code == 422
     assert c.post("/api/service-calls/tickets/SVT26000071/state", headers=h["worker"], json={"version": card["version"], "state": "onsite"}).status_code == 422
     card = c.post("/api/service-calls/tickets/SVT26000071/onsite", headers=h["worker"], json={"version": card["version"], "what": "החלפת ספק כוח",
-                  "address": "הרצל 1, חולון", "duration_min": 60, "bring": "ספק כוח"}).json()
+                  "address": "הרצל 1, חולון", "duration_min": 60, "bring": "ספק כוח", "notes": "  לתאם עם דנה מראש  "}).json()
+    assert card["visit"]["notes"] == "לתאם עם דנה מראש"     # «הערות» at the move (owner 2026-11-25)
     assert card["state"] == "onsite" and card["visit"]["status"] == "pool" and card["outbox"] == [o for o in card["outbox"] if o["payload"].get("CALLTYPECODE") != ""]
     # owner 2026-11-23: «יציאות לשטח» has its own permission — read: the board; write: planning (for anyone)
     assert c.get("/api/service-calls/field", headers=h["worker"]).status_code == 403
@@ -917,6 +918,12 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert c.post("/api/service-calls/field/plan", headers=h["lead"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid]}).json() == {"planned": 1}
     card = c.get("/api/service-calls/tickets/SVT26000071", headers=h["other"]).json()
     assert card["owner"] == f"{PREFIX}_other" and card["visit"]["status"] == "planned" and card["visit"]["order_no"] == 1
+    # «הערות» after the technician is chosen — by him; an edit without them keeps them
+    v = card["visit"]
+    keep = {k: v[k] for k in ("address", "what", "bring", "duration_min", "window", "due_date")}
+    assert c.put(f"/api/service-calls/visits/{vid}", headers=h["other"], json={**keep, "notes": "הלקוח ביקש אחרי 10"}).json()["notes"] == "הלקוח ביקש אחרי 10"
+    assert c.put(f"/api/service-calls/visits/{vid}", headers=h["other"], json=keep).json()["notes"] == "הלקוח ביקש אחרי 10"
+    assert [x["notes"] for x in c.get("/api/service-calls/field/my", headers=h["other"]).json()["visits"] if x["id"] == vid] == ["הלקוח ביקש אחרי 10"]
     my = c.get("/api/service-calls/field/my", headers=h["other"]).json()
     assert [v["id"] for v in my["visits"]] == [vid] and my["visits"][0]["ticket"]["docno"] == "SVT26000071"
     assert c.post(f"/api/service-calls/visits/{vid}/arrive", headers=h["worker"]).status_code == 403
@@ -951,8 +958,8 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     card = get("SVT26000072")
     assert c.post("/api/service-calls/tickets/SVT26000072/quote", headers=h["worker"], json={"version": card["version"], "description": "SSD", "amount": "abc"}).status_code == 422
     card = c.post("/api/service-calls/tickets/SVT26000072/quote", headers=h["worker"], json={"version": card["version"], "description": "החלפת SSD 1TB",
-                  "amount": "850", "due_date": (routes.today_il() - timedelta(days=1)).isoformat()}).json()
-    assert card["state"] == "quote" and card["quote"]["step"] == "prepare" and card["quote"]["amount"] == 850.0
+                  "amount": "850", "due_date": (routes.today_il() - timedelta(days=1)).isoformat(), "notes": "מחיר מיוחד"}).json()
+    assert card["state"] == "quote" and card["quote"]["step"] == "prepare" and card["quote"]["amount"] == 850.0 and card["quote"]["notes"] == "מחיר מיוחד"
     qid = card["quote"]["id"]
     bell = lambda who: [i["title"] for i in c.get("/api/notifications", headers=h[who]).json()["items"] if i["kind"] == "service_calls" and "SVT26000072" in i["title"]]
     assert "הצעת מחיר לא נשלחה: SVT26000072" in bell("worker")
@@ -981,9 +988,12 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     # ---- «מעבדה»
     card = get("SVT26000073")
     card = c.post("/api/service-calls/tickets/SVT26000073/lab", headers=h["worker"], json={"version": card["version"], "kind": "מחשב נייד",
-                  "model": "Lenovo T14", "serial": "SVT-SN-1", "received_items": "מטען", "how_arrived": "הלקוח הביא"}).json()
+                  "model": "Lenovo T14", "serial": "SVT-SN-1", "received_items": "מטען", "how_arrived": "הלקוח הביא", "notes": "סיסמה אצל דנה"}).json()
     assert card["state"] == "lab" and card["lab"]["step"] == "received" and card["lab"]["device"]["serial"] == "SVT-SN-1"
     jid = card["lab"]["id"]
+    assert card["lab"]["notes"] == "סיסמה אצל דנה"
+    assert c.put(f"/api/service-calls/lab/{jid}", headers=h["worker"], json={"notes": "  "}).json()["notes"] is None   # cleared on purpose
+    assert c.put(f"/api/service-calls/lab/{jid}", headers=h["worker"], json={"notes": "סיסמה אצל דנה"}).json()["notes"] == "סיסמה אצל דנה"
     assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "waiting_parts"}).status_code == 422
     eta = routes.today_il().isoformat()
     assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "waiting_parts", "part": "מסך 14", "part_eta": eta}).json()["part"] == "מסך 14"
@@ -2806,6 +2816,19 @@ def test_trip_assigns_and_delivery_note(env, monkeypatch, tmp_path):
     c.post(f"/api/service-calls/visits/{vid}/unplan", headers=h["fieldrw"])
     c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid]})
     assert len([e for e in get("other")["events"] if e["kind"] == "trip_assigned"]) == 1
+    # a visit added later the same day goes to the end of his lane (owner 2026-11-24: the order goes on, it does not start at 1 again)
+    async def second_visit():
+        from app.models.service_calls import SvcTicket as T, SvcVisit as V
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(T).where(T.docno == "SVT26000261"))).scalars().first()
+            v = V(ticket_id=t.id, status="pool", address="הרצל 2", what="עוד ביקור")
+            db.add(v)
+            await db.commit()
+            return v.id
+    vid2 = c.portal.call(second_visit)
+    c.post("/api/service-calls/field/plan", headers=h["fieldrw"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
+    orders = {v["id"]: v["order_no"] for v in c.get("/api/service-calls/field/my", headers=h["other"]).json()["visits"]}
+    assert orders[vid] == 1 and orders[vid2] == 2
 
 
 def test_ai_assist_option(env, monkeypatch):

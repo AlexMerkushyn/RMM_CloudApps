@@ -338,6 +338,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByText('חסר שדה חובה: «מה לעשות במקום»').waitFor({ timeout: 5000 });
             check('onsite form: the empty required field is named in Hebrew', (await page.getByTestId('svc-routes').innerText()).includes('* שדה חובה'));
             await page.getByTestId('svc-f-what').fill('בדיקת e2e');
+            await page.getByTestId('svc-f-notes').fill('לתאם מראש e2e');      // «הערות» at the move (owner 2026-11-25)
             await page.getByTestId('svc-route-save').click();
             await page.getByTestId('svc-route-panels').getByText('ממתינה ליציאה').waitFor();
             check('onsite: the ticket waits for a trip', (await page.getByTestId('svc-card').innerText()).includes('הגעה ללקוח'));
@@ -356,7 +357,22 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('«יציאות לשטח»: «העברה ל…» — הצעת מחיר / מעבדה / תור', await page.getByTestId('svc-move-to-quote').count() === 1 && await page.getByTestId('svc-move-to-lab').count() === 1 && await page.getByTestId('svc-move-to-onsite').count() === 0);
             await page.keyboard.press('Escape');
             await page.getByTestId('svc-move-to-queue').waitFor({ state: 'detached', timeout: 10000 });
+            // «Service Calls Boards» (owner 2026-11-24): the segmented control with counts; a row opens its record beside the board —
+            // the stepper and the fields; «פתיחת הקריאה» opens the ticket, Esc goes back to the record, Esc again closes it
+            check('boards: the four boards as a segmented control with counts', /יציאות לשטח\s*\d+/.test(await page.getByTestId('svc-board-seg').innerText()));
+            await item.locator('p').first().click();
+            await page.getByTestId('svc-route-panel').waitFor({ timeout: 10000 });
+            check('a pool row opens its record: the stepper, the fields', await page.getByTestId('svc-route-stepper').count() === 1 && (await page.getByTestId('svc-route-fields').innerText()).includes('הרצל 1'));
+            check('the record shows the notes typed at the move', (await page.getByTestId('svc-route-notes').innerText()).includes('לתאם מראש e2e'));
+            await page.getByTestId('svc-route-open-ticket').click();
+            await page.getByTestId('svc-peek').waitFor({ timeout: 15000 });
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-route-panel').waitFor({ timeout: 10000 });
+            await page.keyboard.press('Escape');
+            await page.getByTestId('svc-route-panel').waitFor({ state: 'detached', timeout: 10000 });
+            check('«פתיחת הקריאה» → the ticket; Esc back to the record, Esc closes', true);
             await item.getByRole('checkbox').check();
+            check('the picked visit is a dashed draft in the chosen technician\'s lane', await page.getByTestId('svc-plan-draft').count() === 1);
             await page.getByTestId('svc-plan').click();
             await page.getByText(/תוכננו 1 ביקורים/).waitFor();
             await page.getByRole('tab', { name: 'היציאה שלי', exact: true }).click();
@@ -368,6 +384,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.keyboard.press('Escape');
             await page.getByTestId('svc-peek').waitFor({ state: 'detached', timeout: 10000 });
             check('«היציאה שלי»: the visit with navigation', (await my.innerText()).includes('ניווט'));
+            // «הערות» after the technician is chosen (owner 2026-11-25): only the notes are sent
+            const visitN = my.getByTestId('svc-my-visit').filter({ hasText: 'SVE2E00002' });
+            await visitN.getByTestId('svc-move-onsite').click();
+            await page.getByTestId('svc-board-notes-open').click();
+            await page.getByTestId('svc-notes-dialog').waitFor();
+            check('«הערות…» opens only the notes', await page.getByTestId('svc-notes-dialog').getByTestId('svc-f-what').count() === 0);
+            await page.getByTestId('svc-notes-dialog').getByTestId('svc-f-notes').fill('לתאם מראש e2e · אחרי השיבוץ');
+            await page.getByTestId('svc-notes-save').click();
+            await visitN.getByText('אחרי השיבוץ').first().waitFor({ timeout: 10000 });
+            check('«היציאה שלי»: the notes added after the assignment are on the visit', (await visitN.innerText()).includes('הרצל 1'));
             await my.getByRole('button', { name: 'הגעתי' }).first().click();
             await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
             // owner 2026-11-24: the technician chosen to go out uploads the signed delivery note («תעודת משלוח חתומה») — a fake e2e ticket
@@ -375,7 +401,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await visit.getByTestId('svc-delivery-upload-input').setInputFiles({ name: 'delivery-e2e.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%e2e\n') });
             await visit.getByText('delivery-e2e.pdf').first().waitFor({ timeout: 10000 });
             check('«היציאה שלי»: the signed delivery note is kept with the visit', true);
-            await visit.getByRole('button', { name: 'סיכום הביקור…' }).click();
+            await visit.getByRole('button', { name: 'סיכום הביקור', exact: true }).click();
             // owner 2026-11-24: «נפתר במקום» closes the ticket — the button says so; the summary is a dialog («Service Calls v3» look)
             await page.getByTestId('svc-outcome-dialog').waitFor();
             check('the visit summary dialog says it closes the ticket', (await page.getByTestId('svc-outcome-dialog-ok').innerText()).includes('סגירת הקריאה'));
@@ -389,6 +415,22 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByRole('tab', { name: 'הצעות מחיר', exact: true }).click();
             await page.getByTestId('svc-quotes').waitFor();
             const quotesText = await page.getByTestId('svc-quotes').innerText();
+            // «סימון כנשלחה» (owner 2026-11-25): the dialog takes the Priority number and a PDF — on a mocked quote, cancelled, nothing saved
+            await page.route('**/api/service-calls/quotes', r => r.request().method() === 'GET' ? r.fulfill({ json: { steps: { prepare: 'להכנה', sent: 'נשלחה', approved: 'אושרה', declined: 'נדחתה', expired: 'פג תוקף' }, can_write: true,
+                quotes: [{ id: 999999901, step: 'prepare', step_label: 'להכנה', description: 'הצעת e2e', amount: 100, preparer: 'e2e', due_date: null, prio_number: null, valid_until: null, sent_at: null, answered_at: null,
+                    answer_by: null, answer_how: null, decline_reason: null, next: ['sent'], open: true, can_edit: true, files: [], notes: 'הערת e2e', ticket: { docno: 'SVE2E09999', company: 'e2e', details: 'e2e', vip: false, state: 'quote', path: ['quote'], version: 1 } }] } }) : r.continue());
+            await page.goto(`${BASE}/service-calls/boards?tab=quotes`);
+            const mq = page.getByTestId('svc-quote-item').filter({ hasText: 'SVE2E09999' });
+            await mq.waitFor({ timeout: 10000 });
+            check('a quote card shows its notes', (await mq.getByTestId('svc-board-notes').innerText()).includes('הערת e2e'));
+            await mq.getByTestId('svc-quote-step-sent').click();
+            const sd = page.getByTestId('svc-quote-step-dialog');
+            await sd.getByTestId('svc-step-pdf').waitFor();
+            await sd.getByTestId('svc-step-pdf-input').setInputFiles({ name: 'quote-e2e.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%e2e\n') });
+            check('«סימון כנשלחה»: the Priority number and the PDF in one dialog', await sd.getByTestId('svc-step-prio_number').count() === 1 && (await sd.getByTestId('svc-step-pdf-name').innerText()).includes('quote-e2e.pdf'));
+            await sd.getByRole('button', { name: 'ביטול' }).click();
+            await sd.waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
+            await page.unroute('**/api/service-calls/quotes');
             check('boards «מעבדה» and «הצעות מחיר»: a column per step', ['התקבל', 'באבחון', 'מוכן להחזרה'].every(x => labText.includes(x)) && ['להכנה', 'נשלחה', 'פג תוקף'].every(x => quotesText.includes(x)));
             await shot('boards');
             writes.length = 0;

@@ -14,7 +14,7 @@
 import React, { useState } from 'react';
 import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, ListSubheader, Menu, MenuItem, TextField, Tooltip, Typography } from '@mui/material';
 import { useSnackbar } from 'notistack';
-import { Build as LabIcon, DirectionsCar as CarIcon, MoreVert as MoreIcon, RequestQuote as QuoteIcon } from '@mui/icons-material';
+import { AttachFile as AttachFileIcon, Build as LabIcon, Close as CloseIcon, DirectionsCar as CarIcon, MoreVert as MoreIcon, PictureAsPdf as PdfIcon, RequestQuote as QuoteIcon } from '@mui/icons-material';
 import { SVC, V3 } from './svcStyle';
 import { FileList, UploadButton } from './SvcFiles';
 import { DELIVERY_ACCEPT, QUOTE_OK_ACCEPT } from './svcFileTypes';
@@ -32,6 +32,8 @@ const d = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL') : 
 
 /** one field of a route form; `required` — marked with * and checked before sending (owner 2026-11-23) */
 export interface RouteField { k: string; label: string; required?: boolean; full?: boolean; multiline?: boolean; type?: 'number' | 'date'; ltr?: boolean; placeholder?: string; hint?: string }
+/** «הערות» (owner 2026-11-25): free notes of the record — at the move or any time after, also after the technician is chosen */
+const NOTES_FIELD: RouteField = { k: 'notes', label: 'הערות', full: true, multiline: true, hint: 'לא חובה — אפשר להוסיף ולשנות גם אחר כך' };
 const ROUTE_FIELDS: Record<RouteKind, RouteField[]> = {
     onsite: [
         { k: 'address', label: 'כתובת', required: true, full: true, hint: 'לאן נוסעים — נלקחת מ«דף הבית» של הלקוח, אפשר לשנות' },
@@ -40,11 +42,13 @@ const ROUTE_FIELDS: Record<RouteKind, RouteField[]> = {
         { k: 'duration_min', label: 'משך משוער (דקות)', type: 'number' },
         { k: 'window', label: 'מתי הלקוח במקום', placeholder: 'א׳–ה׳ 9:00–13:00' },
         { k: 'due_date', label: 'עד תאריך', type: 'date' },
+        NOTES_FIELD,
     ],
     quote: [
         { k: 'description', label: 'מה מציעים', required: true, full: true, multiline: true, hint: 'מה ההצעה כוללת — כך גם המעבדה יודעת מה להכין' },
         { k: 'amount', label: 'סכום לפני מע״מ (לדוחות)', ltr: true },
         { k: 'due_date', label: 'לשלוח עד', type: 'date' },
+        NOTES_FIELD,
     ],
     lab: [
         { k: 'kind', label: 'סוג המכשיר', placeholder: 'מחשב נייד' },
@@ -55,6 +59,7 @@ const ROUTE_FIELDS: Record<RouteKind, RouteField[]> = {
         { k: 'how_arrived', label: 'איך הגיע', placeholder: 'הלקוח הביא' },
         { k: 'condition', label: 'מצב חיצוני', full: true },
         { k: 'complaint', label: 'התקלה', full: true },
+        NOTES_FIELD,
     ],
 };
 const QUOTE_SENT_FIELDS: RouteField[] = [
@@ -98,9 +103,11 @@ const FormDialog: React.FC<{ title: string; docno?: string; testid: string; busy
 );
 
 /** «עריכה» of a visit / a quote / a lab job (owner 2026-11-23: what was typed, also the address) */
-export const RouteEditDialog: React.FC<{ kind: RouteKind; rec: SvcVisit | SvcQuote | SvcLab | null; docno?: string; onClose: () => void; onSaved: () => void }> = ({ kind, rec, docno, onClose, onSaved }) => {
+export const RouteEditDialog: React.FC<{ kind: RouteKind; rec: SvcVisit | SvcQuote | SvcLab | null; docno?: string; onClose: () => void; onSaved: () => void; notesOnly?: boolean }> = ({ kind, rec, docno, onClose, onSaved, notesOnly }) => {
     const { enqueueSnackbar } = useSnackbar();
-    const defs = kind === 'quote' && rec && (rec as SvcQuote).step !== 'prepare' ? [...ROUTE_FIELDS.quote, ...QUOTE_SENT_FIELDS] : ROUTE_FIELDS[kind];
+    // «הערות…» (owner 2026-11-25): only the notes — the server changes only the fields sent
+    const defs = notesOnly ? [{ ...NOTES_FIELD, hint: undefined, label: 'הערות', placeholder: 'מה חשוב לדעת — לטכנאי, למעבדה, למי שמכין את ההצעה' }]
+        : kind === 'quote' && rec && (rec as SvcQuote).step !== 'prepare' ? [...ROUTE_FIELDS.quote, ...QUOTE_SENT_FIELDS] : ROUTE_FIELDS[kind];
     const start = () => {
         if (!rec) return {};
         if (kind !== 'lab') return values(rec, defs);
@@ -126,9 +133,9 @@ export const RouteEditDialog: React.FC<{ kind: RouteKind; rec: SvcVisit | SvcQuo
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); } finally { setBusy(false); }
     };
     return (
-        <FormDialog title={kind === 'onsite' ? 'עריכת היציאה' : kind === 'quote' ? 'עריכת הצעת המחיר' : 'עריכת פרטי המעבדה'} docno={docno || (rec as { ticket?: SvcTicketBrief }).ticket?.docno}
-            testid="svc-route-edit" busy={busy} onClose={onClose} onSave={save} saveTestid="svc-route-edit-save">
-            <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 1.5 }}>השינוי נרשם ב«ציר זמן» של הקריאה; ב-Priority לא משתנה דבר.</Typography>
+        <FormDialog title={notesOnly ? 'הערות' : kind === 'onsite' ? 'עריכת היציאה' : kind === 'quote' ? 'עריכת הצעת המחיר' : 'עריכת פרטי המעבדה'} docno={docno || (rec as { ticket?: SvcTicketBrief }).ticket?.docno}
+            testid={notesOnly ? 'svc-notes-dialog' : 'svc-route-edit'} busy={busy} onClose={onClose} onSave={save} saveTestid={notesOnly ? 'svc-notes-save' : 'svc-route-edit-save'}>
+            <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 1.5 }}>{notesOnly ? 'ההערות נשמרות ברשומה ונראות בלוח ובקריאה; ' : 'השינוי נרשם ב«ציר זמן» של הקריאה; '}ב-Priority לא משתנה דבר.</Typography>
             <RouteFields defs={defs} f={f} setF={setF} tried={tried} />
         </FormDialog>
     );
@@ -351,7 +358,7 @@ export const RouteCard: React.FC<{ t: SvcTicketCard; onDetails: () => void; relo
 
 /** what the next step of a quote / a lab job does (the step keys of the API) — the description of its dialog */
 const STEP_HINT: Record<string, string> = {
-    sent: 'ההצעה נשלחה ללקוח מ-Priority — רושמים את מספר ההצעה ב-Priority ועד מתי היא בתוקף.',
+    sent: 'ההצעה נשלחה ללקוח מ-Priority — רושמים את מספר ההצעה ב-Priority ועד מתי היא בתוקף, ואפשר לצרף כאן את ה-PDF שלה.',
     approved: 'הקריאה עוברת למעבדה לבד, להכנה לפי ההצעה, וה-PDF נקרא מ-Priority.',
     declined: 'הקריאה חוזרת לתור — או נשארת במעבדה, אם המכשיר שם.',
     expired: 'ההצעה עוברת ל«פג תוקף»; אפשר לשלוח אותה שוב.',
@@ -393,35 +400,86 @@ const StepFields: React.FC<{ step: string; f: Record<string, string>; setF: (f: 
     return null;
 };
 
-/** the next steps of a quote — a button each; one that asks for details opens its dialog */
-export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; onDone: () => void }> = ({ q, steps, onDone }) => {
+/** «PDF ההצעה» inside «ההצעה נשלחה ללקוח» (owner 2026-11-25): the file is chosen here and attached after the step is saved */
+const QuotePdfPick: React.FC<{ q: SvcQuote; file: File | null; setFile: (f: File | null) => void }> = ({ q, file, setFile }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const ref = React.useRef<HTMLInputElement>(null);
+    const has = (q.files || []).filter(f => f.kind === 'quote');
+    const pick = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (!f) return;
+        if (!/\.pdf$/i.test(f.name)) { enqueueSnackbar('רק קובץ PDF', { variant: 'warning' }); return; }
+        if (f.size > 25 * 1024 * 1024) { enqueueSnackbar('הקובץ גדול מדי (עד 25MB)', { variant: 'error' }); return; }
+        setFile(f);
+    };
+    return (
+        <Box sx={{ border: '1px dashed #CFD8DC', borderRadius: '8px', p: 1.25, display: 'flex', flexDirection: 'column', gap: 0.75 }} data-testid="svc-step-pdf">
+            <Typography sx={{ fontSize: 13, fontWeight: 600 }}>PDF ההצעה</Typography>
+            {has.length > 0 && <Typography sx={{ fontSize: 12.5, color: SVC.ok }}>כבר מצורף: {has.map(f => f.name).join(', ')}</Typography>}
+            <input ref={ref} type="file" hidden accept=".pdf,application/pdf" onChange={pick} data-testid="svc-step-pdf-input" />
+            {file ? (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                    <PdfIcon sx={{ fontSize: 18, color: '#D32F2F' }} />
+                    <Typography noWrap sx={{ fontSize: 13.5, flex: 1, minWidth: 0 }} data-testid="svc-step-pdf-name"><bdi>{file.name}</bdi></Typography>
+                    <Typography sx={{ fontSize: 12, color: SVC.hint, whiteSpace: 'nowrap' }}>{Math.max(1, Math.round(file.size / 1024))} KB</Typography>
+                    <Tooltip title="הסרה"><IconButton size="small" aria-label="הסרת הקובץ" onClick={() => setFile(null)}><CloseIcon fontSize="small" /></IconButton></Tooltip>
+                </Box>
+            ) : (
+                <Box><Button size="small" variant="outlined" color="inherit" startIcon={<AttachFileIcon />} onClick={() => ref.current?.click()} data-testid="svc-step-pdf-pick">
+                    {has.length ? 'צירוף PDF נוסף' : 'צירוף PDF'}</Button></Box>
+            )}
+            <Typography sx={{ fontSize: 12, color: SVC.hint }}>לא חובה — הקובץ נשמר בפורטל עם ההצעה (ל-Priority וללקוח לא נשלח דבר); אפשר לצרף גם אחר כך.</Typography>
+        </Box>
+    );
+};
+
+/** the next steps of a quote — a button each; one that asks for details opens its dialog.
+ *  `inline` (a board card, «Service Calls Boards» §12d): only the column's main steps — «סימון כנשלחה» / «אושרה» + «נדחתה» / «שליחה מחדש» */
+const INLINE_STEPS: Record<string, string[]> = { prepare: ['sent'], sent: ['approved', 'declined'], expired: ['sent'] };
+const INLINE_LABEL: Record<string, Record<string, string>> = { prepare: { sent: 'סימון כנשלחה' }, expired: { sent: 'שליחה מחדש' } };
+const STEP_DONE: Record<string, string> = { sent: 'סומנה כנשלחה', approved: 'אושרה · הקריאה עברה למעבדה', declined: 'נדחתה', expired: 'פג תוקף', prepare: 'חזרה ל«להכנה»' };
+export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; onDone: () => void; inline?: boolean }> = ({ q, steps, onDone, inline }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [step, setStep] = useState('');
     const [f, setF] = useState<Record<string, string>>({});
     const [tried, setTried] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [pdf, setPdf] = useState<File | null>(null);
     if (!q.next.length) return null;
-    const open = (s: string) => { setStep(s); setF(s === 'sent' && q.prio_number ? { prio_number: q.prio_number } : {}); setTried(false); };
+    const open = (s: string) => { setStep(s); setF(s === 'sent' && q.prio_number ? { prio_number: q.prio_number } : {}); setTried(false); setPdf(null); };
     const save = async () => {
         setTried(true);
         const miss = stepMissing(step, f);
         if (miss.length) { enqueueSnackbar(`חסר שדה חובה: «${miss.join('», «')}»`, { variant: 'warning' }); return; }
         setBusy(true);
-        try { await api.svcQuoteStep(q.id, { step, ...f }); setStep(''); onDone(); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+        try { await api.svcQuoteStep(q.id, { step, ...f }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); setBusy(false); return; }
+        let attached = false;
+        if (step === 'sent' && pdf) {      // the step is saved first; a failed upload says so and leaves the quote «נשלחה»
+            try { await api.svcQuoteFileUpload(q.id, 'quote', pdf); attached = true; }
+            catch (e) { enqueueSnackbar(`ההצעה סומנה כנשלחה, אבל ה-PDF לא צורף: ${apiErrorText(e, 'ההעלאה נכשלה')}`, { variant: 'warning', autoHideDuration: 10000 }); }
+        }
+        enqueueSnackbar(`${STEP_DONE[step] || 'נשמר'}${attached ? ' · ה-PDF צורף' : ''}`, { variant: 'success' });
+        setStep(''); setPdf(null); setBusy(false); onDone();
     };
-    const order = [...q.next].sort((a, b) => Number(b === QUOTE_MAIN[q.step]) - Number(a === QUOTE_MAIN[q.step]));
+    const order = inline ? q.next.filter(s => (INLINE_STEPS[q.step] || []).includes(s))
+        : [...q.next].sort((a, b) => Number(b === QUOTE_MAIN[q.step]) - Number(a === QUOTE_MAIN[q.step]));
+    const look = (s: string) => (s === 'approved' ? { variant: 'contained' as const, color: 'success' as const }
+        : s === 'declined' ? { variant: 'outlined' as const, color: 'error' as const }
+            : s === QUOTE_MAIN[q.step] ? { variant: inline ? 'outlined' as const : 'contained' as const, color: 'primary' as const } : { variant: 'outlined' as const, color: 'inherit' as const });
     return (
         <>
-            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
                 {order.map(s => (
-                    <Button key={s} size="small" variant={s === QUOTE_MAIN[q.step] ? 'contained' : 'outlined'} color={s === 'declined' || s === 'expired' || s === 'prepare' ? 'inherit' : 'primary'}
-                        onClick={() => open(s)} data-testid={`svc-quote-step-${s}`}>{steps[s]}</Button>
+                    <Button key={s} size="small" {...look(s)} onClick={() => open(s)} data-testid={`svc-quote-step-${s}`}
+                        sx={inline ? { borderRadius: '14px', minHeight: 28, py: 0, px: 1.5, fontSize: 12.5 } : undefined}>{(INLINE_LABEL[q.step] || {})[s] || steps[s]}</Button>
                 ))}
             </Box>
             <SvcActionDialog open={!!step} title={STEP_TITLE[step] || steps[step] || ''} docno={q.ticket?.docno} description={STEP_HINT[step]} confirm="שמירה"
                 tone={step === 'approved' ? 'success' : 'primary'} busy={busy} onConfirm={save} onClose={() => setStep('')} testid="svc-quote-step-dialog">
                 <StepFields step={step} f={f} setF={setF} tried={tried} />
+                {step === 'sent' && <QuotePdfPick q={q} file={pdf} setFile={setPdf} />}
             </SvcActionDialog>
         </>
     );
@@ -430,8 +488,9 @@ export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; 
 const LAB_OPEN = ['received', 'diagnosis', 'waiting_parts', 'repair', 'ready'];
 
 /** the lab job's step — any step, also back (owner 2026-11-24); «החזרה ללקוח…» → «יציאות לשטח»; «נאסף / נשלח…» — no technician.
- *  `compact` (a board card): «החזרה ללקוח…» only when the device is ready — before that it is in the card's «עוד» */
-export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; ticket?: { docno: string; version?: number }; onDone: () => void; compact?: boolean }> = ({ j, steps, ticket, onDone, compact }) => {
+ *  `compact`: «החזרה ללקוח…» only when the device is ready — before that it is in «עוד».
+ *  `next` (a board card, «Service Calls Boards» §12c): only the small pill «← {the next step}» (on «מוכן להחזרה» — «החזרה ללקוח…») */
+export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; ticket?: { docno: string; version?: number }; onDone: () => void; compact?: boolean; next?: boolean }> = ({ j, steps, ticket, onDone, compact, next }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [step, setStep] = useState('');
     const [f, setF] = useState<Record<string, string>>({});
@@ -448,6 +507,27 @@ export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; tick
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
     };
     const open = (s: string) => { setStep(s); setTried(false); setF({}); };
+    const dialogs = <>
+        <SvcActionDialog open={!!step} title={STEP_TITLE[step] || ''} docno={ticket?.docno || j.ticket?.docno} description={STEP_HINT[step]} confirm="שמירה"
+            busy={busy} onConfirm={() => go(step, f)} onClose={() => setStep('')} testid="svc-lab-step-dialog">
+            <StepFields step={step} f={f} setF={setF} tried={tried} />
+        </SvcActionDialog>
+        {ticket && <MoveDialog to={deliver ? 'onsite' : null} docno={ticket.docno} version={ticket.version} title="החזרה ללקוח — יציאה לשטח"
+            prefill={{ what: `${DELIVERY_WHAT}${j.quote?.prio_number ? ` (לפי הצעת מחיר ${j.quote.prio_number})` : ''}` }}
+            onClose={() => setDeliver(false)} onDone={onDone} />}
+    </>;
+    if (next) {
+        const at = LAB_OPEN.indexOf(j.step);
+        const nx = at >= 0 && at < LAB_OPEN.length - 1 ? LAB_OPEN[at + 1] : '';
+        const pill = { borderRadius: '14px', minHeight: 26, py: 0, px: 1.25, fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap' };
+        return (
+            <Box onClick={e => e.stopPropagation()} sx={{ display: 'flex' }}>
+                {nx ? <Button size="small" variant="outlined" sx={pill} data-testid="svc-lab-next" onClick={() => (nx === 'waiting_parts' ? open(nx) : go(nx))}>← {steps[nx] || nx}</Button>
+                    : ticket ? <Button size="small" variant="contained" sx={pill} data-testid="svc-lab-deliver" onClick={() => setDeliver(true)}>החזרה ללקוח…</Button> : null}
+                {dialogs}
+            </Box>
+        );
+    }
     return (
         <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center' }}>
             <TextField select size="small" label="שלב" value={LAB_OPEN.includes(j.step) ? j.step : ''} sx={{ minWidth: 130, '& .MuiSelect-select': { py: 0.75, fontSize: 13.5 } }}
@@ -457,13 +537,7 @@ export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; tick
             </TextField>
             {ticket && (!compact || j.step === 'ready') && <Button size="small" variant={j.step === 'ready' ? 'contained' : 'outlined'} onClick={() => setDeliver(true)} data-testid="svc-lab-deliver">החזרה ללקוח…</Button>}
             <Button size="small" color="inherit" onClick={() => open('returned')} data-testid="svc-lab-returned">נאסף / נשלח…</Button>
-            <SvcActionDialog open={!!step} title={STEP_TITLE[step] || ''} docno={ticket?.docno || j.ticket?.docno} description={STEP_HINT[step]} confirm="שמירה"
-                busy={busy} onConfirm={() => go(step, f)} onClose={() => setStep('')} testid="svc-lab-step-dialog">
-                <StepFields step={step} f={f} setF={setF} tried={tried} />
-            </SvcActionDialog>
-            {ticket && <MoveDialog to={deliver ? 'onsite' : null} docno={ticket.docno} version={ticket.version} title="החזרה ללקוח — יציאה לשטח"
-                prefill={{ what: `${DELIVERY_WHAT}${j.quote?.prio_number ? ` (לפי הצעת מחיר ${j.quote.prio_number})` : ''}` }}
-                onClose={() => setDeliver(false)} onDone={onDone} />}
+            {dialogs}
         </Box>
     );
 };
@@ -513,13 +587,13 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
             {v && <RecordBox icon={<CarIcon sx={{ fontSize: 16 }} />} title="הגעה ללקוח" chip={v.status === 'pool' ? 'ממתינה ליציאה' : v.status === 'planned' ? `מתוכננת ${d(v.trip_date)}` : v.outcome_label || 'בוצעה'}
                 extra={v.delivery ? <Chip size="small" variant="outlined" color="warning" label="החזרת מכשיר" /> : undefined}
                 actions={(v.can_edit || visitBack) ? <>{v.can_edit && editBtn('onsite', v)}{visitBack && <BackButton kind="onsite" id={v.id} onDone={reload} />}</> : undefined}>
-                <Facts rows={[['כתובת', v.address], ['מה לעשות', v.what], ['מה לקחת', v.bring], ['טכנאי', v.technician], ['סיכום', v.outcome_note]]} />
+                <Facts rows={[['כתובת', v.address], ['מה לעשות', v.what], ['מה לקחת', v.bring], ['טכנאי', v.technician], ['סיכום', v.outcome_note], ['הערות', v.notes]]} />
                 <DeliveryNote v={v} onDone={reload} />
             </RecordBox>}
             {q && <RecordBox icon={<QuoteIcon sx={{ fontSize: 16 }} />} title="הצעת מחיר" chip={q.step_label}
                 actions={q.can_edit && q.open ? <>{editBtn('quote', q)}{t.state === 'quote' && <BackButton kind="quote" id={q.id} onDone={reload} />}</> : undefined}>
                 <Facts rows={[['מה מציעים', q.description], ['סכום', q.amount != null ? `₪${q.amount.toLocaleString('he-IL')}` : null], ['מספר ב-Priority', q.prio_number],
-                    ['בתוקף עד', q.valid_until && d(q.valid_until)], ['תשובה', q.answer_by && `${q.answer_by}${q.answer_how ? ` (${q.answer_how})` : ''}`], ['סיבת דחייה', q.decline_reason]]} />
+                    ['בתוקף עד', q.valid_until && d(q.valid_until)], ['תשובה', q.answer_by && `${q.answer_by}${q.answer_how ? ` (${q.answer_how})` : ''}`], ['סיבת דחייה', q.decline_reason], ['הערות', q.notes]]} />
                 <FileList files={q.files || []} onChanged={reload} showKind />
                 {q.can_edit && q.step !== 'prepare' && q.step !== 'cancelled' && <QuotePdf q={q} canWork={!!q.can_edit} onDone={reload} />}
                 {q.can_edit && q.step === 'approved' && <Box><UploadButton label="אישור הלקוח" accept={QUOTE_OK_ACCEPT} upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote_ok', f); reload(); }} /></Box>}
@@ -529,7 +603,7 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
                 actions={j.can_edit && j.open ? <>{editBtn('lab', j)}{t.state === 'lab' && <BackButton kind="lab" id={j.id} onDone={reload} />}</> : undefined}>
                 <Facts rows={[['מכשיר', j.device && [j.device.kind, j.device.model, j.device.serial].filter(Boolean).join(' · ')],
                     ['התקבל', `${d(j.received_at)}${j.received_items ? ` · ${j.received_items}` : ''}`], ['התקלה', j.complaint],
-                    ['חלק', j.part && `${j.part}${j.part_eta ? ` · צפי ${d(j.part_eta)}` : ''}`], ['הוחזר', j.returned_at && `${d(j.returned_at)} · ${j.returned_to || ''}`]]} />
+                    ['חלק', j.part && `${j.part}${j.part_eta ? ` · צפי ${d(j.part_eta)}` : ''}`], ['הוחזר', j.returned_at && `${d(j.returned_at)} · ${j.returned_to || ''}`], ['הערות', j.notes]]} />
                 <LabQuoteBox j={j} canWork={!!j.can_edit} onDone={reload} />
                 {j.can_edit && <LabSteps j={j} steps={t.lab_steps} ticket={t.state === 'lab' ? { docno: t.docno, version: t.version } : undefined} onDone={reload} />}
             </RecordBox>}

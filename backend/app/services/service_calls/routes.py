@@ -35,7 +35,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcAsset, SvcEvent, SvcLabJob, SvcQuote, SvcTicket, SvcVisit
@@ -199,7 +199,7 @@ async def to_onsite(db: AsyncSession, t: SvcTicket, user: User, version: int, ru
         bring = await device_text(db, job)
     await _enter(db, t, user, version, "onsite", rules)
     v = SvcVisit(ticket_id=t.id, status="pool", address=address, what=_s(f.get("what"), 2000), bring=bring,
-                 duration_min=minutes, window=_s(f.get("window"), 200), due_date=f.get("due_date"), created_by=user.id,
+                 duration_min=minutes, window=_s(f.get("window"), 200), due_date=f.get("due_date"), notes=_s(f.get("notes"), 4000), created_by=user.id,
                  lab_job_id=job.id if job is not None else None)
     if job is not None:
         job.return_how = DELIVERY
@@ -269,7 +269,11 @@ async def plan_trip(db: AsyncSession, planner: User, day: date, tech: User, visi
     login = await login_of(db, tech.id)
     from app.services.service_calls import timer
     from app.services.service_calls.transfers import cancel_open
-    for n, vid in enumerate(visit_ids, start=1):
+    # the order goes on after what this technician already has that day (owner 2026-11-24, «Service Calls Boards»: the new ones are added
+    # at the end of his lane) — the chosen visits themselves do not count
+    base = (await db.execute(select(func.max(SvcVisit.order_no)).where(SvcVisit.technician_id == tech.id, SvcVisit.trip_date == day,
+                                                                       SvcVisit.status.in_(("planned", "done")), SvcVisit.id.not_in(visit_ids)))).scalar() or 0
+    for n, vid in enumerate(visit_ids, start=base + 1):
         v = visits.get(vid)
         if v is None or v.status not in ("pool", "planned"):
             raise ActionError(409, "אחד הביקורים כבר לא ברשימה — רעננו")
@@ -389,7 +393,12 @@ async def return_stale_visits(db: AsyncSession, today: date) -> int:
 
 
 VISIT_FIELDS = {"address": "כתובת", "what": "מה לעשות במקום", "bring": "מה לקחת", "duration_min": "משך משוער", "window": "מתי הלקוח במקום",
-                "due_date": "עד תאריך"}
+                "due_date": "עד תאריך", "notes": "הערות"}
+
+
+def _sent(values: dict, f: dict) -> dict:
+    """An edit changes only the fields it sends (owner 2026-11-25: «הערות» may be added alone, before or after the technician is chosen)."""
+    return {k: v for k, v in values.items() if k in f}
 
 
 def _changed(obj, values: dict, labels: dict) -> list[str]:
@@ -409,10 +418,12 @@ async def edit_visit(db: AsyncSession, vid: int, user: User, f: dict) -> SvcVisi
     if v.status not in cfg.VISIT_OPEN:
         raise ActionError(409, "הביקור כבר סוכם או בוטל — אין מה לערוך")
     values = {"address": _s(f.get("address"), 300), "what": _s(f.get("what"), 2000), "bring": _s(f.get("bring"), 2000),
-              "duration_min": _minutes(f.get("duration_min")), "window": _s(f.get("window"), 200), "due_date": f.get("due_date") or None}
-    if not values["address"]:
+              "duration_min": _minutes(f.get("duration_min")), "window": _s(f.get("window"), 200), "due_date": f.get("due_date") or None,
+              "notes": _s(f.get("notes"), 4000)}
+    values = _sent(values, f)
+    if "address" in values and not values["address"]:
         raise need("כתובת")
-    if not values["what"]:
+    if "what" in values and not values["what"]:
         raise need("מה לעשות במקום")
     changed = _changed(v, values, VISIT_FIELDS)
     if changed:
@@ -442,7 +453,7 @@ async def to_quote(db: AsyncSession, t: SvcTicket, user: User, version: int, rul
     preparer = f.get("preparer_id") or user.id
     await _enter(db, t, user, version, "quote", rules)
     q = SvcQuote(ticket_id=t.id, step="prepare", description=_s(f.get("description"), 4000), amount=amount, preparer_id=preparer,
-                 due_date=f.get("due_date"), created_by=user.id)
+                 due_date=f.get("due_date"), notes=_s(f.get("notes"), 4000), created_by=user.id)
     db.add(q)
     _event(db, t, user, "quote", {})
     await db.commit()
@@ -452,7 +463,7 @@ async def to_quote(db: AsyncSession, t: SvcTicket, user: User, version: int, rul
 # owner 2026-11-24: also back — a sent / expired quote to «להכנה» again
 QUOTE_NEXT = {"prepare": {"sent"}, "sent": {"approved", "declined", "expired", "prepare"}, "expired": {"sent", "prepare"}}
 QUOTE_FIELDS = {"description": "מה מציעים", "amount": "סכום", "due_date": "לשלוח עד", "prio_number": "מספר ההצעה ב-Priority",
-                "valid_until": "בתוקף עד"}
+                "valid_until": "בתוקף עד", "notes": "הערות"}
 
 
 async def edit_quote(db: AsyncSession, qid: int, user: User, f: dict) -> SvcQuote:
@@ -461,13 +472,15 @@ async def edit_quote(db: AsyncSession, qid: int, user: User, f: dict) -> SvcQuot
         raise ActionError(404, "ההצעה לא נמצאה")
     if q.step not in cfg.QUOTE_OPEN:
         raise ActionError(409, f"ההצעה «{cfg.QUOTE_STEPS.get(q.step, q.step)}» — אין מה לערוך")
-    values = {"description": _s(f.get("description"), 4000), "amount": _amount(f.get("amount")), "due_date": f.get("due_date") or None}
-    if not values["description"]:
-        raise need("מה מציעים")
+    values = {"description": _s(f.get("description"), 4000), "amount": _amount(f.get("amount")), "due_date": f.get("due_date") or None,
+              "notes": _s(f.get("notes"), 4000)}
     if q.step != "prepare":
         values.update(prio_number=_s(f.get("prio_number"), 32), valid_until=f.get("valid_until") or None)
-        if not values["prio_number"]:
-            raise need("מספר ההצעה ב-Priority")
+    values = _sent(values, f)
+    if "description" in values and not values["description"]:
+        raise need("מה מציעים")
+    if "prio_number" in values and not values["prio_number"]:
+        raise need("מספר ההצעה ב-Priority")
     changed = _changed(q, values, QUOTE_FIELDS)
     if "מספר ההצעה ב-Priority" in changed:
         q.pdf_state, q.pdf_error = None, None
@@ -553,7 +566,7 @@ async def to_lab(db: AsyncSession, t: SvcTicket, user: User, version: int, rules
         await db.flush()
     job = SvcLabJob(ticket_id=t.id, asset_id=asset.id if asset else None, step="received", received_items=_s(f.get("received_items"), 2000),
                     condition=_s(f.get("condition"), 2000), complaint=_s(f.get("complaint"), 2000) or t.details, how_arrived=_s(f.get("how_arrived"), 40),
-                    received_by=user.id, step_since=_now())
+                    notes=_s(f.get("notes"), 4000), received_by=user.id, step_since=_now())
     db.add(job)
     if asset is not None:                 # the device is tied to the ticket (stage 4b) — its history gathers by itself
         from app.models.service_calls import SvcTicketAsset
@@ -593,7 +606,7 @@ async def open_lab_job(db: AsyncSession, ticket_id: int) -> Optional[SvcLabJob]:
     return (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == ticket_id, SvcLabJob.step.not_in(cfg.LAB_DONE)))).scalars().first()
 
 
-LAB_FIELDS = {"received_items": "מה התקבל איתו", "condition": "מצב חיצוני", "complaint": "התקלה", "how_arrived": "איך הגיע"}
+LAB_FIELDS = {"received_items": "מה התקבל איתו", "condition": "מצב חיצוני", "complaint": "התקלה", "how_arrived": "איך הגיע", "notes": "הערות"}
 ASSET_FIELDS = {"kind": "סוג המכשיר", "model": "יצרן / דגם", "serial": "מספר סידורי", "name": "שם המחשב"}
 
 
@@ -604,9 +617,10 @@ async def edit_lab(db: AsyncSession, jid: int, user: User, f: dict) -> SvcLabJob
     if j.step in cfg.LAB_DONE:
         raise ActionError(409, f"המכשיר כבר «{cfg.LAB_STEPS[j.step]}» — אין מה לערוך")
     t = await db.get(SvcTicket, j.ticket_id)
-    changed = _changed(j, {"received_items": _s(f.get("received_items"), 2000), "condition": _s(f.get("condition"), 2000),
-                           "complaint": _s(f.get("complaint"), 2000), "how_arrived": _s(f.get("how_arrived"), 40)}, LAB_FIELDS)
-    dev = {"kind": _s(f.get("kind"), 40), "model": _s(f.get("model"), 120), "serial": _s(f.get("serial"), 80), "name": _s(f.get("name"), 120)}
+    changed = _changed(j, _sent({"received_items": _s(f.get("received_items"), 2000), "condition": _s(f.get("condition"), 2000),
+                                 "complaint": _s(f.get("complaint"), 2000), "how_arrived": _s(f.get("how_arrived"), 40),
+                                 "notes": _s(f.get("notes"), 4000)}, f), LAB_FIELDS)
+    dev = _sent({"kind": _s(f.get("kind"), 40), "model": _s(f.get("model"), 120), "serial": _s(f.get("serial"), 80), "name": _s(f.get("name"), 120)}, f)
     asset = await db.get(SvcAsset, j.asset_id) if j.asset_id else None
     if asset is not None:
         changed += _changed(asset, dev, ASSET_FIELDS)

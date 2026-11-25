@@ -99,8 +99,33 @@ Create `SvcActionDialog.tsx`: an MUI `Dialog`, maxWidth 460, radius 12, title 17
 - Disabled send: `#B3DDF0`.
 - Incident strip: bg `#FFF5F5`, border `#FFCDD2`, badge `#D32F2F`.
 
+---
+
+## 12. Boards page — «יציאות, מעבדה והצעות»
+Files: `frontend/src/pages/ServiceCallsBoardsPage.tsx`, `frontend/src/components/ServiceCalls/SvcRoutes.tsx`. Backend: `backend/app/services/service_calls/routes.py` (do not change). Reference: `Service Calls Boards.dc.html` (prop `startTab`: field / my / lab / quotes).
+
+**Layout.** The same module header and `SvcModuleNav` as the other pages. Under them, one toolbar row: a **segmented control** for the 4 boards (bg `#EEF2F7`, radius 10, the active segment white with a shadow, a count next to each label), then a search field (hidden on «היציאה שלי»), then a one-line grey hint at the end. The content fills the height; each column scrolls on its own. One shared side panel on the right (440px, the same docked pattern as the queue).
+
+**a. יציאות לשטח (dispatcher).** A two-column grid `1.5fr / minmax(300px,1fr)`:
+- Left: «ממתינות להגעה» (count; sort caption «VIP ראשונות, אחר כך לפי «עד תאריך»»). Each row: a 24px pick box that becomes a numbered circle (1, 2, 3…) in pick order, address (600) + city, «עד {date}» at the end (red «באיחור · עד …» when late), the task line, then mono docno · company + small grey meta pills (duration, time window, «לקחת: …», «מ{route}» when it came from the lab or a quote). A click on the row opens the panel; a click on the box only picks.
+- Right: «תכנון יציאה» — a date input + technician chips (avatar, name, presence dot). Below, one lane per technician: avatar, name, «N ביקורים · ~h:mm ש׳», a vertical rail with the planned visits (numbered, solid) and, for the active technician, the picked visits as **dashed draft rows** («טיוטה»). A sticky footer: summary («3 ביקורים לדניאל · ~3:30 ש׳ · 25.11») + a «תכנון (N)» button (disabled until something is picked). This replaces the current form with checkboxes + selects.
+
+**b. היציאה שלי (technician, mobile-first).** A centered 560px column. A top card: «היציאה שלי · היום», «N ביקורים · M הושלמו», a segmented progress bar (green done, amber on site, light pending). One card per visit: a numbered circle (✓ when done), company + docno · subject (opens the ticket), status pill, address + window with a «ניווט» button, contact + phone with a «חיוג» button, a grey box with the task and «לקחת: …». **One big 44px action per state:** planned → «הגעתי»; on site → amber «באתר מ-14:10» + «סיכום הביקור» + «יצאתי»; left → «סיכום הביקור»; done → a green line «✓ {outcome} · {time}». The current card is highlighted (blue border + shadow); done cards are dimmed.
+- «סיכום הביקור» is a dialog with 5 radio rows (outcome + what happens next on the left: «הקריאה נסגרת», «חוזרת ליציאות», «עוברת למעבדה», «עוברת להצעות»). The note is required for «נדרשת הגעה נוספת» and «לא בוצע» (amber border until it's filled).
+
+**c. מעבדה.** A kanban with 5 columns by lab step (התקבל, באבחון, ממתין לחלקים, בתיקון, מוכן להחזרה); column bg `#F1F4F8`, a colored dot + count. Card: checkbox · mono docno · VIP · «N ימים» (red after 7 days, and a red border on the card), device (600), complaint, company, small chips (part + ETA amber, approved quote green, «אחרי: יציאה» navy-grey), and a small «← {next step}» pill to move it forward. No drag-and-drop needed in v1. Empty columns show a dashed «ריק».
+
+**d. הצעות מחיר.** A kanban with 3 columns: להכנה / נשלחה / פג תוקף; the column header shows the count and the **sum** (₪). Card: checkbox · docno · VIP · the amount (16/700), description, company, a meta line (preparer + due / sent date + days without a reply; red and bold when late or ≥3 days), a PDF badge, and the inline actions by column: «סימון כנשלחה» / «אושרה» (green) + «נדחתה» (red outline) / «שליחה מחדש». Approved → toast «אושרה · הקריאה עברה למעבדה» (the existing route logic).
+
+**Side panel (all boards).** Header: a kind badge (יציאה ללקוח / מעבדה / הצעת מחיר), docno, VIP, close. Title (the subject, or the device for the lab), a company link, and «הגיעה מ:» pills when the route came from another board. Body: a **horizontal stepper** of the route steps (done = filled with ✓, current = outlined + bold label; the connecting line is clipped so it never overflows the panel), a red alert line when late, the primary actions for the current step, a 2-column field grid, and «מסמכים» (PDF rows) when present. Footer: «פתיחת הקריאה» (opens the ticket side panel), «עריכה», and «החזרה לתור» on the left.
+
+**Bulk.** Selected lab or quote cards show a light-blue strip: «N נבחרו» · «החזרה לתור» · a one-line explanation of what happens · «ביטול בחירה».
+
+Keep every existing testid in `ServiceCallsBoardsPage.tsx` / `SvcRoutes.tsx`; move them to the new elements.
+
 ## Files
 - `Service Calls v3.dc.html` — the design (with `support.js` next to it).
+- `Service Calls Boards.dc.html` — the boards page («יציאות, מעבדה והצעות»).
 - `frontend/src/assets/logo.png` — only used by the design file.
 
 ## Suggested order (one step per session, run the tests after each)
@@ -110,3 +135,5 @@ Create `SvcActionDialog.tsx`: an MUI `Dialog`, maxWidth 460, radius 12, title 17
 4. «פרטי הקריאה» + the «קשור» tab (§6), the route card in the work zone (§3.3).
 5. The URL filters + dashboard links (§8), one way to open a ticket (§7).
 6. The merged team table + incident strip (§9), small things (§11).
+7. Boards: the toolbar + side panel + lab/quotes kanban (§12 c, d).
+8. Boards: the dispatcher planning (§12 a) and «היציאה שלי» + the visit summary dialog (§12 b).
