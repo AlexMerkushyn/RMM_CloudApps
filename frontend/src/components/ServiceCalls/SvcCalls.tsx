@@ -121,7 +121,8 @@ export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void; round?
         api.svcDialOptions(t.docno).then(r => { if (alive) setOpts(r.can ? r.numbers : []); }).catch(() => { if (alive) setOpts([]); });
         return () => { alive = false; };
     }, [t.docno]);
-    const tel = t.contact_phone ? `tel:${t.contact_phone.replace(/[^\d+]/g, '')}` : null;
+    const phone = t.contact_mobile || t.contact_phone;      // the mobile first (owner 2026-11-25)
+    const tel = phone ? `tel:${phone.replace(/[^\d+]/g, '')}` : null;
     if (!opts) return null;
     // owner 2026-11-24 («Service Calls v3»): in the ticket's header a small round green button (an icon — it keeps its hover text)
     const roundSx = { width: 26, height: 26, bgcolor: '#00C853', color: '#fff', '&:hover': { bgcolor: '#00A844' }, '&.Mui-disabled': { bgcolor: '#A5D6A7', color: '#fff' } };

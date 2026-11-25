@@ -71,6 +71,8 @@ EVENT_TEXT = {
     "time_manual": "נרשם זמן ידנית",
     "time_edit": "רשומת זמן תוקנה",
     "time_delete": "רשומת זמן נמחקה",
+    "close_resent": "הסגירה נשלחה שוב ל-Priority",
+    "urgency": "הדחיפות השתנתה",
 }
 MAX_TEXT = 8000
 
@@ -249,6 +251,39 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     return out
 
 
+async def close_resend_refusal(db: AsyncSession, t: SvcTicket, rules: dict, close_code: Optional[str] = None) -> Optional[str]:
+    """Owner 2026-11-25: a ticket closed in the portal whose close never reached Priority (it is still open there — «כתיבה ל-Priority»
+    was off, a write of the old kind was cancelled as `LEGACY`, it failed) gets its close call type queued again by «נסגרה» of the
+    mass change. None = it can be queued; otherwise why not (the preview's text)."""
+    if t.state != "closed" or not t.prio_active:
+        return "סגורה"
+    rows = (await db.execute(select(SvcOutbox.state).where(SvcOutbox.ticket_id == t.id, SvcOutbox.action == "status",
+                                                           SvcOutbox.state.in_(("pending", "failed", "conflict"))))).scalars().all()
+    if "failed" in rows or "conflict" in rows:
+        return "נסגרה בפורטל; עדכון קודם שלה לא עבר ב-Priority — «שוב» או «ביטול» עליו בכרטיס"
+    if "pending" in rows:
+        return "נסגרה בפורטל; הסגירה כבר ממתינה לכתיבה ל-Priority"
+    call_type = cfg.call_type_for(rules, "closed", None, t.close_code or close_code)
+    if not call_type:
+        return "נסגרה בפורטל; בהגדרות אין «סוג קריאה» לסגירה — סוגרים ב-Priority"
+    if call_type == (t.call_type or ""):
+        return f"נסגרה בפורטל; ב-Priority כבר «{call_type}» והסטטוס שם «{t.prio_status or '—'}» — הסגירה עצמה ב-Priority"
+    return None
+
+
+async def resend_close(db: AsyncSession, t: SvcTicket, user: User, rules: dict, close_code: Optional[str] = None) -> Optional[SvcOutbox]:
+    """Queue the close call type again for a ticket closed only in the portal (`close_resend_refusal` first). The ticket, its owner
+    and Priority's technician stay; the write goes through the outbox like every other (only while «כתיבה ל-Priority» is on)."""
+    why = await close_resend_refusal(db, t, rules, close_code)
+    if why:
+        raise ActionError(409, why)
+    call_type = cfg.call_type_for(rules, "closed", None, t.close_code or close_code)
+    out = await _enqueue(db, t, user, call_type, None)
+    _event(db, t, user, "close_resent", {"call_type": call_type, "status": t.prio_status})
+    await db.commit()
+    return out
+
+
 def display_name(user: User) -> str:
     return (user.full_name or user.username or "").strip()[:60]
 
@@ -293,6 +328,51 @@ async def append_reply(db: AsyncSession, t: SvcTicket, user: User, text: str, ev
     if commit:
         await db.commit()
     return msg
+
+
+async def reply_with_files(db: AsyncSession, t: SvcTicket, user: User, text: str, uploads: list[tuple[str, bytes]]) -> SvcMessage:
+    """A reply to the customer with files (owner 2026-11-25): the text (optional when there are files) is APPENDed as `reply` does;
+    each file is kept (`svc_files` kind «reply», tied to the message) and queued for the ticket's attachments in Priority — one
+    outbox row «file» per file, after the text. Every file is checked before anything is kept. Only the ticket's owner."""
+    from app.services.service_calls import files as fl
+    text = (text or "").strip()
+    if t.owner_id != user.id:
+        raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
+    if not t.prio_active:
+        raise ActionError(409, "הקריאה לא פעילה ב-Priority")
+    if not uploads:
+        return await reply(db, t, user, text)
+    if len(uploads) > fl.REPLY_MAX_FILES:
+        raise ActionError(422, f"עד {fl.REPLY_MAX_FILES} קבצים בתשובה אחת")
+    for name, data in uploads:                       # all or nothing
+        fl.check("reply", fl.clean_name(name), data)
+    if len(text) > MAX_TEXT:
+        raise ActionError(422, f"התשובה ארוכה מדי (עד {MAX_TEXT} תווים)")
+    if text:
+        msg = await append_reply(db, t, user, text, commit=False)
+        await db.flush()
+    else:
+        now = datetime.now(timezone.utc)
+        msg = SvcMessage(ticket_id=t.id, kind="reply", source="portal", author=display_name(user), text="", user_id=user.id, at=now)
+        db.add(msg)
+        t.last_tech_at = now
+        _event(db, t, user, "reply", {"files": len(uploads)})
+        await db.flush()
+    first = None
+    for name, data in uploads:
+        f = await fl.save(db, user, "reply", name, data, ticket_id=t.id, message_id=msg.id, commit=False)
+        row = SvcOutbox(ticket_id=t.id, action="file", payload={"file_id": f.id, "des": f.filename[:FILE_DES_MAX]}, expect_status=None,
+                        idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
+        db.add(row)
+        await db.flush()
+        first = first or row
+    if msg.outbox_id is None and first is not None:
+        msg.outbox_id = first.id
+    await db.commit()
+    return msg
+
+
+FILE_DES_MAX = 80        # Priority's EXTFILEDES
 
 
 async def note(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMessage:

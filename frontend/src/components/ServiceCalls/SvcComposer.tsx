@@ -1,5 +1,6 @@
 /**
- * The one box for writing in a ticket (owner 2026-11-24, the «Service Calls v3» handoff §5): two text tabs — «תשובה ללקוח» (blue) and
+ * The one box for writing in a ticket (owner 2026-11-24; files with a reply — owner 2026-11-25, `POST …/reply-files`, they go to
+ * the ticket's attachments in Priority) (owner 2026-11-24, the «Service Calls v3» handoff §5): two text tabs — «תשובה ללקוח» (blue) and
  * «הערה פנימית» (amber) — one framed text area, the bar (Claude's draft and the template for a reply; @ mention and an internal file for
  * a note; the send button at the end) and one hint line under it saying what happens. Sticky at the bottom of the side panel, under the
  * tabs on the ticket page. The same API as before: a reply is `POST …/reply` (written to Priority through the outbox), a note `POST
@@ -7,15 +8,16 @@
  * Who may: a reply — only the ticket's owner while it is open in Priority (otherwise a grey line says why, with «קח אליי» when nobody has
  * it); a note — everyone who works on tickets.
  */
-import React, { useState } from 'react';
-import { Box, Button, ButtonBase, Chip, InputBase, Menu, MenuItem, TextField, Typography } from '@mui/material';
+import React, { useRef, useState } from 'react';
+import { Box, Button, ButtonBase, Chip, InputBase, Menu, MenuItem, TextField, Tooltip, Typography } from '@mui/material';
+import { AttachFile as AttachIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { DraftButton } from './SvcAssist';
 import { UploadButton } from './SvcFiles';
-import { INTERNAL_ACCEPT } from './svcFileTypes';
+import { INTERNAL_ACCEPT, REPLY_ACCEPT, REPLY_MAX_FILES, REPLY_MAX_MB } from './svcFileTypes';
 import { localInput } from './svcTicketUtil';
 import { SVC, V3 } from './svcStyle';
 import type { ComposeMode } from './useSvcTicket';
@@ -34,6 +36,8 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
     const [people, setPeople] = useState<{ id: string; name: string }[] | null>(null);
     const [at, setAt] = useState<HTMLElement | null>(null);
     const [busy, setBusy] = useState(false);
+    const [files, setFiles] = useState<File[]>([]);          // attached to the reply → the ticket's attachments in Priority (owner 2026-11-25)
+    const pick = useRef<HTMLInputElement>(null);
     if (!t.can_work) return null;
     const closed = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
     const canReply = t.mine && t.prio_active;
@@ -46,6 +50,10 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
             if (note) {
                 onCard(await api.svcNote(t.docno, value.trim(), ms.map(m => ({ user_id: m.user_id, kind: m.kind, due_at: m.kind === 'answer' ? new Date(m.due).toISOString() : undefined }))));
                 setMs([]); enqueueSnackbar('ההערה נשמרה', { variant: 'success' });
+            } else if (files.length) {
+                onCard(await api.svcReplyFiles(t.docno, value.trim(), files));
+                setFiles([]);
+                enqueueSnackbar(value.trim() ? 'התשובה והקבצים יישלחו ל-Priority' : 'הקבצים יצורפו לקריאה ב-Priority', { variant: 'success' });
             } else {
                 onCard(await api.svcReply(t.docno, value.trim()));
                 enqueueSnackbar('התשובה תישלח ל-Priority', { variant: 'success' });
@@ -57,6 +65,15 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
         setBusy(true);
         try { onCard(await api.svcTake(t.docno, t.version)); enqueueSnackbar('הקריאה אצלך', { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); } finally { setBusy(false); }
+    };
+    const addFiles = (list: FileList | null) => {
+        const got = Array.from(list || []);
+        const big = got.filter(f => f.size > REPLY_MAX_MB * 1024 * 1024);
+        if (big.length) enqueueSnackbar(`גדול מדי (עד ${REPLY_MAX_MB}MB): ${big.map(f => f.name).join(', ')}`, { variant: 'warning' });
+        const next = [...files, ...got.filter(f => f.size <= REPLY_MAX_MB * 1024 * 1024)];
+        if (next.length > REPLY_MAX_FILES) enqueueSnackbar(`עד ${REPLY_MAX_FILES} קבצים בתשובה אחת`, { variant: 'warning' });
+        setFiles(next.slice(0, REPLY_MAX_FILES));
+        if (pick.current) pick.current.value = '';
     };
     const pickPeople = async (el: HTMLElement) => {
         setAt(el);
@@ -92,6 +109,9 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
                         placeholder={note ? 'הערה פנימית — רק לצוות' : 'תשובה ללקוח…'}
                         inputProps={{ 'data-testid': note ? 'svc-note-text' : 'svc-reply-text', maxLength: 8000, 'aria-label': note ? 'הערה פנימית' : 'תשובה ללקוח' }}
                         sx={{ px: 1.5, pt: 1, pb: 0.5, fontSize: 14, '& textarea': { minHeight: 44 } }} />
+                    {!note && files.length > 0 && <Box sx={{ px: 1.25, pb: 0.75, display: 'flex', gap: 0.75, flexWrap: 'wrap' }} data-testid="svc-reply-files">
+                        {files.map((f, i) => <Chip key={`${f.name}-${i}`} size="small" icon={<AttachIcon />} label={f.name} onDelete={() => setFiles(files.filter((_, k) => k !== i))} />)}
+                    </Box>}
                     {note && ms.length > 0 && <Box sx={{ px: 1.25, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
                         {ms.map((m, i) => (
                             <Box key={m.user_id} sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -113,15 +133,22 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
                                 {t.templates.map(tp => <MenuItem key={tp.id} value={String(tp.id)}>{tp.title}</MenuItem>)}
                             </TextField>
                         )}
+                        {!note && <>
+                            <input ref={pick} type="file" hidden multiple accept={REPLY_ACCEPT} data-testid="svc-reply-file-input" onChange={e => addFiles(e.target.files)} />
+                            <Tooltip title={`צירוף קבצים לתשובה — יצורפו לקריאה ב-Priority (עד ${REPLY_MAX_FILES}, ${REPLY_MAX_MB}MB כל אחד)`}>
+                                <Button size="small" onClick={() => pick.current?.click()} startIcon={<AttachIcon sx={{ fontSize: 16 }} />} data-testid="svc-reply-attach"
+                                    sx={{ minWidth: 0, px: 0.75, fontSize: 13, color: 'text.secondary' }}>קובץ</Button>
+                            </Tooltip>
+                        </>}
                         {note && <Button size="small" onClick={e => pickPeople(e.currentTarget)} data-testid="svc-mention-add" sx={{ minWidth: 0, px: 0.75, fontSize: 13 }}>@ אזכור</Button>}
                         {note && <UploadButton icon label="קובץ פנימי (נשאר בפורטל)" accept={INTERNAL_ACCEPT} testId="svc-compose-file" upload={async f => onCard(await api.svcFileUpload(t.docno, f))} />}
                         <Box sx={{ flex: 1 }} />
-                        <Button size="small" variant="contained" color={note ? 'warning' : 'primary'} disabled={busy || !value.trim() || (note && ms.some(m => m.kind === 'answer' && !m.due))}
+                        <Button size="small" variant="contained" color={note ? 'warning' : 'primary'} disabled={busy || (!value.trim() && (note || !files.length)) || (note && ms.some(m => m.kind === 'answer' && !m.due))}
                             onClick={send} data-testid={note ? 'svc-note-send' : 'svc-reply-send'}
                             sx={{ '&.Mui-disabled': { bgcolor: note ? '#FFE9A8' : V3.sendOff, color: '#fff' } }}>{note ? 'שמירת הערה' : 'שליחה ללקוח'}</Button>
                     </Box>
                 </Box>
-                <Typography sx={{ fontSize: 11.5, color: SVC.hint, mt: 0.5 }}>{HINT[mode]}</Typography>
+                <Typography sx={{ fontSize: 11.5, color: SVC.hint, mt: 0.5 }}>{HINT[mode]}{!note && files.length > 0 ? ' · הקבצים יצורפו לקריאה ב-Priority' : ''}</Typography>
             </>}
             <Menu anchorEl={at} open={!!at} onClose={() => setAt(null)}>
                 {(people || []).filter(p => !ms.some(m => m.user_id === p.id)).map(p => (

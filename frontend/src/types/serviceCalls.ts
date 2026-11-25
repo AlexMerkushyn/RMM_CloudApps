@@ -52,6 +52,8 @@ export interface SvcTechnicians {
     users: { id: string; username: string; full_name: string | null; priority_login: string | null }[];
     logins_seen: { login: string; tickets: number; linked: boolean; means_unassigned: boolean }[];
 }
+/** «דחיפות» (owner 2026-11-25, services/service_calls/urgency.py): 1 green, 2 yellow, 3 red */
+export interface SvcUrgency { level: 1 | 2 | 3; label: string; auto: 1 | 2 | 3; manual: boolean; why: string[]; by?: string }
 export interface SvcTicketRow {
     docno: string; company_id: string | null; company: string | null; custname: string | null; cust_des: string | null;
     contact_name: string | null; details: string | null; started_at: string | null; prio_status: string | null;
@@ -59,8 +61,10 @@ export interface SvcTicketRow {
     prio_priority: number | null; state: string; state_label: string; state_since: string | null; owner: string | null;
     vip: boolean; synced_at: string | null; owner_id: string | null; version: number; replied: boolean;
     sla: SvcSlaBrief | null; tags: string[]; due_at: string | null;
+    prio_open?: boolean;      // closed in the portal, still open in Priority
+    urgency?: SvcUrgency | null;
 }
-export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null }
+export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null; files?: { id: number; name: string; size: number; send_state: string | null; send_error: string | null }[] }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
 export interface SvcTicketList {
     total: number; page: number; page_size: number; rows: SvcTicketRow[]; by_state: Record<string, number>;
@@ -68,7 +72,7 @@ export interface SvcTicketList {
     close_codes: Record<string, string>; wait_reasons: Record<string, string>;
 }
 export interface SvcTicketCard extends SvcTicketRow {
-    contact_phone: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
+    contact_phone: string | null; contact_mobile?: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
@@ -79,6 +83,8 @@ export interface SvcTicketCard extends SvcTicketRow {
     /** owner 2026-11-23: may send it on a route (its owner, anybody while nobody has it, the manager); the way it went */
     can_route: boolean; route_path: string[];
     /** the earlier route records, newest first (owner 2026-11-25: «פרטים» shows the ticket's history) */
+    close_resend?: { why: string | null; can: boolean } | null;
+    can_urgency?: boolean;
     route_history?: { kind: 'onsite' | 'quote' | 'lab'; id: number; at: string | null; step: string; text: string }[];
     visit_outcomes: Record<string, string>; quote_steps: Record<string, string>; lab_steps: Record<string, string>;
     work_kinds: Record<string, string>; time: SvcTimeRow[]; time_total_min: number; employee: { id: string; name: string } | null;
@@ -91,7 +97,7 @@ export interface SvcTicketCard extends SvcTicketRow {
                         answer: string | null; late: boolean; to_me: boolean; at: string }[] };
 }
 export interface SvcTimeRow { id: number; user: string; mine: boolean; started_at: string; ended_at: string | null; minutes: number; kind: string; kind_label: string; description: string | null; source: string; edit_reason: string | null; running: boolean }
-export interface SvcTicketBrief { docno: string; company: string | null; details: string | null; contact_name: string | null; contact_phone: string | null; vip: boolean; state: string; started_at: string | null;
+export interface SvcTicketBrief { docno: string; company: string | null; details: string | null; contact_name: string | null; contact_phone: string | null; contact_mobile?: string | null; vip: boolean; state: string; started_at: string | null;
     /** owner 2026-11-23: the way the ticket went through the routes, in order («quote» / «lab» / «onsite») */
     path?: string[]; state_label?: string; active?: boolean; owner_id?: string | null; version?: number }
 export interface SvcVisit { id: number; notes?: string | null; status: string; can_edit?: boolean; address: string | null; what: string | null; bring: string | null; duration_min: number | null; window: string | null; due_date: string | null; trip_date: string | null; technician: string | null; technician_id: string | null; order_no: number | null; arrived_at: string | null; left_at: string | null; outcome: string | null; outcome_label: string | null; outcome_note: string | null;
@@ -99,7 +105,8 @@ export interface SvcVisit { id: number; notes?: string | null; status: string; c
     delivery?: boolean; ticket?: SvcTicketBrief;
     /** owner 2026-11-24: «תעודת משלוח חתומה» — the visit's files, and whether this user uploads one (its technician, the owner, «יציאות לשטח») */
     files?: SvcFile[]; can_upload?: boolean }
-export interface SvcOptions { ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string } }
+export interface SvcOptions { ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
+    urgency?: { yellow_hours: number; red_hours: number; sla: boolean; vip: boolean } }
 export interface SvcNotify {
     enabled: boolean; can_send: boolean;
     notices: { id: number; to: string; subject: string; state: 'sent' | 'failed'; error: string | null; survey: boolean; at: string | null }[];

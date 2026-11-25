@@ -5,8 +5,8 @@
  * portal: «נמסר — סגירת הקריאה…» of a device delivery, the signed delivery note (`DeliveryNote`), «עריכה…». The same API.
  */
 import React, { useState } from 'react';
-import { Box, Button, ButtonBase, TextField, Typography } from '@mui/material';
-import { Navigation as NavIcon, Phone as PhoneIcon } from '@mui/icons-material';
+import { Box, Button, ButtonBase, IconButton, TextField, Tooltip, Typography } from '@mui/material';
+import { ChevronLeft as NextIcon, ChevronRight as PrevIcon, Navigation as NavIcon, Phone as PhoneIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -15,15 +15,31 @@ import { DeliveryNote, MoveMenu, RouteDetailsDialog, RouteEditDialog } from './S
 import { SvcActionDialog } from './SvcActionDialog';
 import { DocLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
-import { BOARD, type MyData, hhmm } from './svcBoards';
+import { BOARD, type MyData, hhmm, todayIso } from './svcBoards';
 import { SVC } from './svcStyle';
 
 const OUTCOME_NEXT: Record<string, string> = { solved: 'הקריאה נסגרת', again: 'חוזרת ליציאות', lab: 'עוברת למעבדה', quote: 'עוברת להצעות', not_done: 'חוזרת ליציאות' };
 const NEED_NOTE = ['again', 'not_done'];
 const DELIVERED = 'המכשיר נמסר ללקוח.';
 const BIG = { height: 44, borderRadius: '10px', fontSize: 15, fontWeight: 600, whiteSpace: 'nowrap' };
+/** the contact's mobile from «עובדים» first, then the ticket's own phone (owner 2026-11-25: it showed the office number) */
+const phoneOf = (v: SvcVisit): string => v.ticket?.contact_mobile || v.ticket?.contact_phone || '';
 
-export const MyBoard: React.FC<{ data: MyData; reload: () => void; onTicket: (docno: string) => void }> = ({ data, reload, onTicket }) => {
+/** a day before / after a yyyy-mm-dd date (calendar arithmetic, no time zone) */
+const shiftDay = (iso: string, n: number): string => {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+const dayTitle = (iso: string, today: string): string => {
+    if (iso === today) return 'היום';
+    if (iso === shiftDay(today, -1)) return 'אתמול';
+    if (iso === shiftDay(today, 1)) return 'מחר';
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'UTC' });
+};
+
+/** «היציאה שלי» (owner 2026-11-25: a calendar like «יציאות לשטח» — the date shows every visit I had on that day, kept forever). */
+export const MyBoard: React.FC<{ data: MyData; day: string; setDay: (d: string) => void; reload: () => void; onTicket: (docno: string) => void }> = ({ data, day, setDay, reload, onTicket }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [form, setForm] = useState<{ id: number; outcome: string; note: string } | null>(null);
     const [busy, setBusy] = useState(false);
@@ -34,9 +50,13 @@ export const MyBoard: React.FC<{ data: MyData; reload: () => void; onTicket: (do
         try { await fn(); reload(); window.dispatchEvent(new Event('svc-timer')); return true; }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); return false; }
     };
-    const visits = data.visits;
+    const all = data.visits;
+    const visits = all.filter(v => v.status !== 'cancelled');
     const done = visits.filter(v => v.status === 'done').length;
     const current = visits.find(v => v.status !== 'done');
+    const today = data.today || todayIso();
+    const shown = day || data.day;
+    const title = dayTitle(shown, today);
     const fv = form ? visits.find(v => v.id === form.id) : undefined;
     const need = !!form && NEED_NOTE.includes(form.outcome) && !form.note.trim();
     const save = async () => {
@@ -51,16 +71,35 @@ export const MyBoard: React.FC<{ data: MyData; reload: () => void; onTicket: (do
         <Box data-testid="svc-my-day" sx={{ height: '100%', overflowY: 'auto' }}>
             <Box sx={{ maxWidth: 560, mx: 'auto', display: 'flex', flexDirection: 'column', gap: 1.5, pb: 1.5 }}>
                 <Box sx={{ bgcolor: '#fff', border: 1, borderColor: SVC.border, borderRadius: '12px', px: 2, py: 1.75, display: 'flex', flexDirection: 'column', gap: 1.25 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.25 }}>
-                        <Typography sx={{ fontSize: 16, fontWeight: 600 }}>היציאה שלי · היום</Typography>
-                        <Typography sx={{ fontSize: 13, color: BOARD.sub }}>{visits.length} ביקורים · {done} הושלמו</Typography>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.25, flex: 1, minWidth: 0 }}>
+                            <Typography sx={{ fontSize: 16, fontWeight: 600 }} data-testid="svc-my-title">היציאה שלי · {title}</Typography>
+                            <Typography sx={{ fontSize: 13, color: BOARD.sub }}>{visits.length} ביקורים · {done} הושלמו</Typography>
+                        </Box>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25 }}>
+                            <Tooltip title="יום קודם"><IconButton size="small" aria-label="יום קודם" data-testid="svc-my-prev" onClick={() => setDay(shiftDay(shown, -1))}><PrevIcon /></IconButton></Tooltip>
+                            <TextField type="date" size="small" value={shown} onChange={e => e.target.value && setDay(e.target.value)} inputProps={{ 'aria-label': 'תאריך', 'data-testid': 'svc-my-day-pick' }}
+                                sx={{ width: 150, '& input': { py: 0.75, fontSize: 13 } }} />
+                            <Tooltip title="יום הבא"><IconButton size="small" aria-label="יום הבא" data-testid="svc-my-next" onClick={() => setDay(shiftDay(shown, 1))}><NextIcon /></IconButton></Tooltip>
+                            {shown !== today && <Button size="small" onClick={() => setDay('')} data-testid="svc-my-today">היום</Button>}
+                        </Box>
                     </Box>
                     {visits.length > 0 && <Box sx={{ display: 'flex', gap: 0.5 }}>
                         {visits.map(v => <Box key={v.id} sx={{ flex: 1, height: 6, borderRadius: '3px', bgcolor: v.status === 'done' ? '#00C853' : v.arrived_at && !v.left_at ? '#FFB300' : SVC.border }} />)}
                     </Box>}
-                    {visits.length === 0 && <Typography sx={{ fontSize: 13.5, color: SVC.hint }}>אין לך יציאות מתוכננות להיום.</Typography>}
+                    {visits.length === 0 && <Typography sx={{ fontSize: 13.5, color: SVC.hint }}>{shown === today ? 'אין לך יציאות מתוכננות להיום.' : shown < today ? 'לא היו לך יציאות ביום הזה.' : 'אין לך יציאות מתוכננות ליום הזה.'}</Typography>}
                 </Box>
-                {visits.map(v => {
+                {all.map(v => {
+                    if (v.status === 'cancelled') return (
+                        <Box key={v.id} data-testid="svc-my-visit-cancelled" sx={{ bgcolor: '#fff', borderRadius: '12px', px: 2, py: 1.25, border: `1px dashed ${SVC.border}`, display: 'flex', alignItems: 'center', gap: 1.25, opacity: 0.75 }}>
+                            <Box sx={{ flex: 1, minWidth: 0, lineHeight: 1.3 }}>
+                                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{v.ticket?.company || '—'}</Typography>
+                                {v.ticket && <Typography noWrap sx={{ fontSize: 12, color: '#0277BD' }}><DocLink docno={v.ticket.docno} onOpen={onTicket} testid="svc-board-open" />{v.ticket.details ? ` · ${v.ticket.details}` : ''}</Typography>}
+                            </Box>
+                            <Tooltip describeChild title="היציאה בוטלה — הקריאה עברה למקום אחר"><Box component="span" sx={{ height: 24, px: 1.125, borderRadius: '12px', fontSize: 12, fontWeight: 500, display: 'flex', alignItems: 'center', bgcolor: '#ECEFF1', color: '#455A64' }}>בוטלה</Box></Tooltip>
+                            {v.ticket && <MoveMenu from="onsite" id={v.id} ticket={v.ticket} onDone={reload} canMove={false} actions={[{ label: 'פרטים…', testid: 'svc-board-details', onClick: () => setDetails(v.ticket!.docno) }]} />}
+                        </Box>
+                    );
                     const isDone = v.status === 'done';
                     const there = !!v.arrived_at && !v.left_at && !isDone;
                     const left = !!v.left_at && !isDone;
@@ -88,9 +127,9 @@ export const MyBoard: React.FC<{ data: MyData; reload: () => void; onTicket: (do
                                 <Typography sx={{ fontSize: 13.5 }}>{v.address || '—'}{v.window ? <Box component="span" sx={{ color: SVC.hint }}> · {v.window}</Box> : null}</Typography>
                                 {v.address ? <Button size="small" startIcon={<NavIcon sx={{ fontSize: 16 }} />} href={`https://waze.com/ul?q=${encodeURIComponent(v.address)}`} target="_blank" rel="noopener noreferrer"
                                     sx={{ height: 32, borderRadius: '8px', bgcolor: SVC.sky, color: '#0277BD', '&:hover': { bgcolor: '#B3E5FC' } }}>ניווט</Button> : <span />}
-                                {(v.ticket?.contact_name || v.ticket?.contact_phone) && <>
-                                    <Typography sx={{ fontSize: 13.5 }}>{v.ticket?.contact_name || 'איש קשר'}{v.ticket?.contact_phone ? <> · <bdi dir="ltr">{v.ticket.contact_phone}</bdi></> : null}</Typography>
-                                    {v.ticket?.contact_phone ? <Button size="small" startIcon={<PhoneIcon sx={{ fontSize: 15 }} />} href={`tel:${v.ticket.contact_phone}`}
+                                {(v.ticket?.contact_name || phoneOf(v)) && <>
+                                    <Typography sx={{ fontSize: 13.5 }}>{v.ticket?.contact_name || 'איש קשר'}{phoneOf(v) ? <> · <bdi dir="ltr">{phoneOf(v)}</bdi></> : null}</Typography>
+                                    {phoneOf(v) ? <Button size="small" startIcon={<PhoneIcon sx={{ fontSize: 15 }} />} href={`tel:${phoneOf(v).replace(/[^\d+]/g, '')}`}
                                         sx={{ height: 32, borderRadius: '8px', bgcolor: '#E3F8EC', color: SVC.ok, '&:hover': { bgcolor: '#C8EED9' } }}>חיוג</Button> : <span />}
                                 </>}
                             </Box>

@@ -17,6 +17,8 @@ export const payloadText = (p: Record<string, string>) => [
     p.CALLTYPECODE && `סוג קריאה ← ${p.CALLTYPECODE}`,
     p.CALLSTATUSCODE && `סטטוס ← ${p.CALLSTATUSCODE}`,          // a write queued before 2026-11-23 (cancelled, kept in the history)
     p.TECHNICIANLOGIN && `טכנאי ← ${p.TECHNICIANLOGIN}`,
+    p.file_id && `קובץ ← ${p.des || ''}`,                       // a file of a reply → the ticket's attachments (owner 2026-11-25)
+    p.TEXT && 'תשובה ללקוח',
 ].filter(Boolean).join(' · ');
 export const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 

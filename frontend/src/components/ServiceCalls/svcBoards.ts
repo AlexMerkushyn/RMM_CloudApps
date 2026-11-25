@@ -50,7 +50,7 @@ export const parseSel = (r: string | null): RouteSel | null => {
 };
 
 /** every board this person may see, loaded together (the counts) and again after each change */
-export function useBoards(may: Record<BoardTab, boolean>, day: string) {
+export function useBoards(may: Record<BoardTab, boolean>, day: string, myDay = '') {
     const { enqueueSnackbar } = useSnackbar();
     const [field, setField] = useState<FieldData | null>(null);
     const [my, setMy] = useState<MyData | null>(null);
@@ -60,10 +60,10 @@ export function useBoards(may: Record<BoardTab, boolean>, day: string) {
     const { field: mf, lab: ml, quotes: mq } = may;
     const reload = useCallback(() => Promise.all([
         mf ? api.svcField(day || undefined).then(setField).catch(fail) : null,
-        api.svcMyField().then(setMy).catch(fail),
+        api.svcMyField(myDay || undefined).then(setMy).catch(fail),      // «היציאה שלי» of the chosen day (owner 2026-11-25)
         ml ? api.svcLabBoard().then(setLab).catch(fail) : null,
         mq ? api.svcQuotes().then(setQuotes).catch(fail) : null,
-    ]).then(() => undefined), [mf, ml, mq, day, fail]);
+    ]).then(() => undefined), [mf, ml, mq, day, myDay, fail]);
     useEffect(() => { reload(); }, [reload]);
     return { field, my, lab, quotes, reload };
 }

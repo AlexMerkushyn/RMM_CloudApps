@@ -13,6 +13,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcActionTpl, SvcActionTpls, SvcCalendar, SvcChecklistRow, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTechnicians, SvcTemplateRow } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
+import { SVC } from './svcStyle';
 
 const DAYS: [keyof SvcCalendar['days'], string][] = [['sun', 'ראשון'], ['mon', 'שני'], ['tue', 'שלישי'], ['wed', 'רביעי'], ['thu', 'חמישי'], ['fri', 'שישי'], ['sat', 'שבת']];
 const KIND: Record<string, string> = { full: 'רשימה מלאה', delta: 'שינויים' };
@@ -605,6 +606,44 @@ export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
                     if (await save({ auto_rules: { ...ar, ...Object.fromEntries(AUTO_LIMITS.map(([k]) => [k, Number(val(k))])) } })) setNums({});
                 }}>שמירת הזמנים</Button>
             </Box>}
+        </Panel>
+    );
+};
+
+
+/** «דחיפות» in the queue (owner 2026-11-25, services/service_calls/urgency.py): the waiting time's thresholds and whether SLA / VIP raise it */
+export const SvcUrgencyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [form, setForm] = useState<{ yellow: string; red: string } | null>(null);
+    if (!s) return null;
+    const u = s.options.urgency || { yellow_hours: 4, red_hours: 24, sla: true, vip: true };
+    const f = form || { yellow: String(u.yellow_hours), red: String(u.red_hours) };
+    const dirty = f.yellow !== String(u.yellow_hours) || f.red !== String(u.red_hours);
+    const put = (next: Partial<typeof u>) => save({ options: { ...s.options, urgency: { ...u, ...next } } });
+    const dot = (c: string) => <Box component="span" sx={{ display: 'inline-block', width: 10, height: 10, borderRadius: '50%', bgcolor: c, mr: 0.75 }} />;
+    return (
+        <Panel title="דחיפות בתור הקריאות" testid="svc-urgency-settings">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                לכל קריאה פתוחה יש «דחיפות» בשלושה צבעים: ירוקה, צהובה ואדומה. היא נקבעת לבד — הגבוהה מבין ה-SLA וזמן ההמתנה (משעת הפתיחה),
+                ו-VIP מעלה אותה בדרגה אחת. מי שיש לו «קביעת דחיפות» יכול לקבוע אותה ידנית בתור (ולהחזיר ל«אוטומטית»).
+            </Typography>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 1.5 }}>
+                <Typography variant="body2">{dot(SVC.ok)}ירוקה — פתוחה פחות מ-{f.yellow || '…'} שעות</Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography variant="body2" sx={{ minWidth: 150 }}>{dot(SVC.warn)}צהובה — מ-</Typography>
+                    <TextField size="small" type="number" label="שעות" value={f.yellow} disabled={!canWrite} sx={{ width: 110 }}
+                        onChange={e => setForm({ ...f, yellow: e.target.value })} inputProps={{ 'data-testid': 'svc-urgency-yellow', min: 1 }} />
+                </Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography variant="body2" sx={{ minWidth: 150 }}>{dot(SVC.bad)}אדומה — מ-</Typography>
+                    <TextField size="small" type="number" label="שעות" value={f.red} disabled={!canWrite} sx={{ width: 110 }}
+                        onChange={e => setForm({ ...f, red: e.target.value })} inputProps={{ 'data-testid': 'svc-urgency-red', min: 1 }} />
+                </Box>
+                {canWrite && <Box><Button size="small" variant="contained" disabled={!dirty} data-testid="svc-urgency-save" title="שמירת השעות של הצבעים"
+                    onClick={async () => { if (await put({ yellow_hours: Number(f.yellow), red_hours: Number(f.red) })) setForm(null); }}>שמירת השעות</Button></Box>}
+            </Box>
+            <FormControlLabel disabled={!canWrite} title="קריאה בסיכון SLA — צהובה, בחריגה — אדומה" control={<Switch checked={u.sla} onChange={e => put({ sla: e.target.checked })} />} label="SLA משפיע (בסיכון — צהובה, חריגה — אדומה)" />
+            <FormControlLabel disabled={!canWrite} title="קריאת VIP עולה דרגה אחת: ירוקה ← צהובה, צהובה ← אדומה" control={<Switch checked={u.vip} onChange={e => put({ vip: e.target.checked })} />} label="VIP מעלה בדרגה אחת" />
         </Panel>
     );
 };
