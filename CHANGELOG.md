@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.51.0] - 2026-11-25
+
 - **Deploy:** two migrations — `p3s5u7w9y1a3` (data only: open lab jobs «בתיקון» `repair` → «הכנה / תיקון» `diagnosis`) and `q4t6v8x0z2b4` (`svc_tickets.urgency` / `urgency_by` / `urgency_at`, `svc_files.message_id`); `update.sh` runs them. One new permission — «קביעת דחיפות» `service_calls.urgency` (no group has it by default; Creator always). «כתיבה ל-Priority» is not changed. New: files attached to a reply go to the ticket's attachments in Priority (one POST each, only while «כתיבה ל-Priority» is on).
 - **«קריאות שירות» — 7 пунктов владельца** (2026-11-25):
   - **«פתוחות» / «סגורות» и закрытие, не дошедшее до Priority** (пункты 2 и 7). Скриншоты владельца: тикеты «נסגרה» стояли в «פתוחות», а массовое «נסגרה» их пропускало («סגורה»). Причина: переключатель смотрел только на `prio_active` Priority, а закрытие в портале в Priority не дошло: «כתיבה ל-Priority» выключена, или старая запись статуса отменена как `LEGACY`, а портал предлагал «מעבירים את הקריאה שוב», хотя тикет уже закрыт. Теперь:
