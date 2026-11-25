@@ -5,7 +5,7 @@
 import React, { useState } from 'react';
 import { TextLink } from './SvcDocLink';
 import { Alert, Box, Button, Chip, Collapse, Tooltip, Typography } from '@mui/material';
-import { ExpandLess as LessIcon, ExpandMore as ExpandIcon } from '@mui/icons-material';
+import { AttachFile as AttachIcon, ExpandLess as LessIcon, ExpandMore as ExpandIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcMessage, SvcTicketCard } from '../../types/serviceCalls';
@@ -82,6 +82,27 @@ export const OutboxList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
     );
 };
 
+/** Closed in the portal, still open in Priority (owner 2026-11-25): why, and «שליחת הסגירה שוב ל-Priority» when it can be queued again
+ *  (a close that never reached Priority — «כתיבה ל-Priority» was off, a write of the old kind was cancelled). */
+export const PrioOpenNote: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [busy, setBusy] = useState(false);
+    const c = t.close_resend;
+    if (!c) return null;
+    const send = async () => {
+        setBusy(true);
+        try { onCard(await api.svcResendClose(t.docno)); enqueueSnackbar(t.writes_enabled ? 'הסגירה נשלחה שוב ל-Priority' : 'הסגירה ממתינה — «כתיבה ל-Priority» כבויה', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
+        finally { setBusy(false); }
+    };
+    return (
+        <Alert severity="warning" sx={{ mt: 1.5, py: 0.25 }} data-testid="svc-prio-open"
+            action={!c.why && c.can ? <Button size="small" color="inherit" disabled={busy} onClick={send} data-testid="svc-resend-close">שליחת הסגירה שוב ל-Priority</Button> : undefined}>
+            נסגרה בפורטל, אבל ב-Priority היא עוד פתוחה (שם: «{t.prio_status || '—'}»).{c.why ? ` ${c.why.replace(/^נסגרה בפורטל; /, '')}.` : ' הסגירה לא הגיעה ל-Priority.'}
+        </Alert>
+    );
+};
+
 const MSG_STYLE: Record<string, { bg: string; border: string; label: string }> = {
     customer: { bg: '#F5F7FA', border: '#E3E8EF', label: 'לקוח' },
     reply: { bg: '#EAF7FC', border: '#B3E5FC', label: 'טכנאי' },
@@ -114,8 +135,17 @@ export const MessageList: React.FC<{ items: SvcMessage[]; empty: string; chat?: 
                                 {m.send_state && <Chip size="small" label={m.send_state} title={m.send_state === 'נשלח' ? 'התשובה הגיעה ל-Priority' : m.send_state === 'ממתין' ? 'התשובה עוד לא נשלחה ל-Priority' : 'השליחה ל-Priority לא עברה — הסיבה מתחת'} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} sx={{ height: 20, alignSelf: 'center', flexShrink: 0 }} />}
                                 <Typography component="span" sx={{ ml: 'auto', pl: 1, fontSize: 12, color: SVC.hint, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', flexShrink: 0 }}>{dt(m.at)}</Typography>
                             </Box>
-                            <Typography sx={{ fontSize: 14, lineHeight: 1.55, color: '#37474F', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>
+                            {m.text && <Typography sx={{ fontSize: 14, lineHeight: 1.55, color: '#37474F', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>}
                             {m.send_error && <Typography variant="caption" color="error" display="block">{m.send_error}</Typography>}
+                            {!!m.files?.length && <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }} data-testid="svc-msg-files">
+                                {m.files.map(f => (
+                                    <Tooltip key={f.id} describeChild title={f.send_error || (f.send_state === 'נשלח' ? 'צורף לקריאה ב-Priority' : f.send_state === 'ממתין' ? 'עוד לא צורף ב-Priority' : f.send_state || '')}>
+                                        <Chip size="small" icon={<AttachIcon />} label={`${f.name}${f.send_state && f.send_state !== 'נשלח' ? ` · ${f.send_state}` : ''}`} clickable
+                                            color={f.send_state === 'נכשל' || f.send_state === 'התנגשות' ? 'error' : 'default'} variant="outlined"
+                                            onClick={() => api.svcFileDownload(f.id, f.name).catch(() => undefined)} sx={{ maxWidth: 260, bgcolor: '#fff' }} />
+                                    </Tooltip>
+                                ))}
+                            </Box>}
                         </Box>
                     </Box>
                 );

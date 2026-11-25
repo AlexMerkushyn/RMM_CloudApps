@@ -80,8 +80,12 @@ VISIT_OUTCOMES = {"solved": "נפתר במקום", "again": "נדרשת הגעה
 QUOTE_STEPS = {"prepare": "להכנה", "sent": "נשלחה", "approved": "אושרה", "declined": "נדחתה", "expired": "פג תוקף",
                "cancelled": "בוטלה"}
 QUOTE_OPEN = ("prepare", "sent", "expired")              # a quote still on the board («בוטלה» — the ticket went elsewhere, owner 2026-11-23)
-LAB_STEPS = {"received": "התקבל", "diagnosis": "באבחון", "waiting_parts": "ממתין לחלקים", "repair": "בתיקון", "ready": "מוכן להחזרה",
-             "returned": "הוחזר ללקוח", "out": "יצא מהמעבדה"}
+# owner 2026-11-25: «התקבל» → «הכנה / תיקון» (the main step, the work itself; who moves the device there takes the ticket — «בטיפול»)
+# → optionally «ממתין לחלקים / ספק» or «מעבדה חיצונית» → «מוכן להחזרה». «בתיקון» (repair) is gone — its jobs are «הכנה / תיקון».
+LAB_STEPS = {"received": "התקבל", "diagnosis": "הכנה / תיקון", "waiting_parts": "ממתין לחלקים / ספק", "external": "מעבדה חיצונית",
+             "ready": "מוכן להחזרה", "returned": "הוחזר ללקוח", "out": "יצא מהמעבדה"}
+LAB_WAITING_OLD = "ממתין לחלקים"                         # the label of «waiting_parts» in the step events before 2026-11-25 (sla.lab_held)
+QUOTE_VALID_DAYS = 7                                     # «בתוקף עד» when nothing else is chosen at «נשלחה» (owner 2026-11-25)
 LAB_DONE = ("returned", "out")                           # «יצא מהמעבדה» — to a visit or back to the queue (owner 2026-11-23)
 VISIT_OPEN = ("pool", "planned")
 ROUTES = ("onsite", "quote", "lab")
@@ -308,8 +312,12 @@ def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
 AI_MODELS = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5"}
 # notify: «עדכון ללקוח» — an e-mail by hand (owner 2026-11-21: by hand only, e-mail, the technician edits and sends) — notices.py.
 # survey: a satisfaction survey link added to that e-mail for a closed ticket; `public_url` is the https address customers can open.
+# urgency: the queue's «דחיפות» (owner 2026-11-25, urgency.py) — the waiting time's thresholds (hours since opened: from
+# `yellow_hours` yellow, from `red_hours` red, below — green) and whether SLA and VIP raise it. On always (it only shows).
 DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
-                   "survey": {"enabled": False, "days": 14, "public_url": ""}}
+                   "survey": {"enabled": False, "days": 14, "public_url": ""},
+                   "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True}}
+URGENCY_HOURS_MAX = 24 * 60
 
 
 def normalize_options(raw: Any, strict: bool = False) -> dict:
@@ -345,6 +353,26 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
             raise SettingsError("תוקף הסקר: בין 1 ל-60 ימים")
     if "enabled" in sv:
         out["survey"]["enabled"] = bool(sv["enabled"])
+    ug = raw.get("urgency") if isinstance(raw.get("urgency"), dict) else {}
+    for k in ("sla", "vip"):
+        if k in ug:
+            out["urgency"][k] = bool(ug[k])
+    hours = {}
+    for k, label in (("yellow_hours", "צהוב מ-"), ("red_hours", "אדום מ-")):
+        if k in ug:
+            try:
+                n = int(ug[k])
+            except (TypeError, ValueError):
+                n = 0
+            if 1 <= n <= URGENCY_HOURS_MAX:
+                hours[k] = n
+            elif strict:
+                raise SettingsError(f"דחיפות — {label}: בין 1 ל-{URGENCY_HOURS_MAX} שעות")
+    y, r = hours.get("yellow_hours", out["urgency"]["yellow_hours"]), hours.get("red_hours", out["urgency"]["red_hours"])
+    if y < r:
+        out["urgency"].update(yellow_hours=y, red_hours=r)
+    elif strict:
+        raise SettingsError("דחיפות: השעות של «אדום» צריכות להיות יותר מאלה של «צהוב»")
     if strict and out["survey"]["enabled"] and not out["survey"]["public_url"]:
         raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
     if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:

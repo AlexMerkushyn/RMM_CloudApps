@@ -54,7 +54,8 @@ const ServiceCallsBoardsPage: React.FC = () => {
     const [tech, setTech] = useState(user?.id || '');
     const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
     const [here, setHere] = useState<Record<string, boolean>>({});
-    const b = useBoards(may, day);
+    const [myDay, setMyDay] = useState('');       // «היציאה שלי»'s own date ('' = today), apart from the planning date
+    const b = useBoards(may, day, myDay);
     useEffect(() => {
         api.svcPeople().then(setPeople).catch(() => undefined);
         api.svcPresence().then(r => setHere(Object.fromEntries(r.team.map(p => [p.user_id, p.on_shift])))).catch(() => undefined);
@@ -80,7 +81,7 @@ const ServiceCallsBoardsPage: React.FC = () => {
         window.addEventListener('keydown', h);
         return () => window.removeEventListener('keydown', h);
     }, [open, t, docked, closeT, closeR]);
-    const counts: Record<BoardTab, number | undefined> = { field: b.field?.pool.length, my: b.my?.visits.length, lab: b.lab?.jobs.length, quotes: b.quotes?.quotes.length };
+    const counts: Record<BoardTab, number | undefined> = { field: b.field?.pool.length, my: b.my?.visits.filter(v => v.status !== 'cancelled').length, lab: b.lab?.jobs.length, quotes: b.quotes?.quotes.length };
     const tabs = (Object.keys(LABEL) as BoardTab[]).filter(k => may[k]).map(k => ({ key: k, label: LABEL[k], count: counts[k] }));
     const techName = people.find(p => p.id === tech)?.name || '';
     const panel = t ? <TicketPeek docked={docked} docno={t} onClose={closeT} onChanged={b.reload} />
@@ -88,7 +89,7 @@ const ServiceCallsBoardsPage: React.FC = () => {
             onClose={closeR} onTicket={openTicket} reload={b.reload} /> : null;
     const board = tab === 'field' ? (b.field ? <FieldBoard data={b.field} q={q} day={day} setDay={setDay} pick={pick} setPick={setPick} tech={tech} setTech={setTech}
         people={people} here={here} sel={sel} onOpen={openSel} onTicket={openTicket} reload={b.reload} /> : <Loading />)
-        : tab === 'my' ? (b.my ? <MyBoard data={b.my} reload={b.reload} onTicket={openTicket} /> : <Loading />)
+        : tab === 'my' ? (b.my ? <MyBoard data={b.my} day={myDay} setDay={setMyDay} reload={b.reload} onTicket={openTicket} /> : <Loading />)
             : tab === 'lab' ? (b.lab ? <LabBoard data={b.lab} q={q} sel={sel} onOpen={openSel} onTicket={openTicket} reload={b.reload} /> : <Loading />)
                 : (b.quotes ? <QuotesBoard data={b.quotes} q={q} sel={sel} onOpen={openSel} onTicket={openTicket} reload={b.reload} /> : <Loading />);
     return (

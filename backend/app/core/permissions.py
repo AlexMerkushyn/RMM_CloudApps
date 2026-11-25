@@ -73,6 +73,9 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "בתור הקריאות: מסמנים כמה קריאות ומשנים להן את המצב בבת אחת — «נסגרה» (עם איך נסגרה) או «ממתינה» (סיבה ועד מתי), "
                             "גם לקריאות של אחרים ולקריאות בלי מטפל. קודם תצוגה מקדימה; כל קריאה עוברת כמו מהכרטיס שלה ונכתבת ל-Priority. "
                             "דורשת גם «עבודה על קריאות» בעריכה. המנהל התורן לא מקבל אותה ליום שלו"},
+            {"key": "service_calls.urgency", "label": "קביעת דחיפות", "module": "service_calls", "levels": ["none", "write"],
+             "description": "בתור הקריאות: קביעה ידנית של «דחיפות» לקריאה — ירוקה, צהובה או אדומה — במקום החישוב האוטומטי "
+                            "(SLA, VIP וזמן ההמתנה), והחזרה לאוטומטית. בלי ההרשאה רואים את הדחיפות ולא משנים"},
             {"key": "service_calls.field", "label": "יציאות לשטח", "module": "service_calls",
              "description": "הלשונית «יציאות לשטח»: צפייה — הקריאות שמחכות ליציאה והיציאות שתוכננו; עריכה — תכנון יציאה ושיבוץ טכנאי, "
                             "עריכת פרטי היציאה (גם הכתובת) ו«החזרה לתור». «היציאה שלי» (הביקורים שלי) לא צריכה את ההרשאה. "
@@ -477,6 +480,7 @@ _LEGACY_SOURCES = {
     "service_calls.work": None,
     "service_calls.assign": None,
     "service_calls.bulk_state": None,     # 2026-11-22: only groups that are given it (Creator always)
+    "service_calls.urgency": None,        # 2026-11-25: only groups that are given it (Creator always) — owner: «only who has the right»
     "service_calls.field": None,          # 2026-11-23: only groups that are given it (Creator always) — owner: «only who has the right»
     "service_calls.lab": None,            # 2026-11-24: as «יציאות לשטח» — only groups that are given it (Creator always)
     "service_calls.quotes": None,         # 2026-11-24: as «יציאות לשטח»

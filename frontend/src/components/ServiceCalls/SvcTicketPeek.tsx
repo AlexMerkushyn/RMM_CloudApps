@@ -11,7 +11,7 @@
  * «היום שלי»: one way to open a ticket everywhere, owner 2026-11-24).
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useLocation } from 'react-router-dom';
 import { Alert, Box, CircularProgress, Collapse, Drawer, IconButton, Paper, Tooltip, Typography, useMediaQuery, useTheme } from '@mui/material';
 import { Close as CloseIcon, ExpandLess as LessIcon, ExpandMore as ExpandIcon, OpenInFull as OpenIcon } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
@@ -29,6 +29,7 @@ const ICON = { width: 32, height: 32 } as const;
 
 export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChanged: () => void; docked?: boolean }> = ({ docno, onClose, onChanged, docked }) => {
     const { user } = useAuth();
+    const here = useLocation();        // «דף מלא» → its «חזרה» comes back here (owner 2026-11-25)
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
     const [details, setDetails] = useState(false);
     const body = useRef<HTMLDivElement>(null);
@@ -42,7 +43,7 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
                     {ready ? <TicketBadges t={t} /> : <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}><bdi dir="ltr">{docno}</bdi></Typography>}
                     <Box sx={{ flex: 1 }} />
                     <PriorityRefreshButton docno={docno} onQueued={fast} icon />
-                    <Tooltip title="דף מלא"><IconButton component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(docno)}`} aria-label="דף מלא" data-testid="svc-open-page" sx={ICON}><OpenIcon sx={{ fontSize: 18 }} /></IconButton></Tooltip>
+                    <Tooltip title="דף מלא"><IconButton component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(docno)}`} state={{ from: here.pathname + here.search }} aria-label="דף מלא" data-testid="svc-open-page" sx={ICON}><OpenIcon sx={{ fontSize: 18 }} /></IconButton></Tooltip>
                     <Tooltip title="סגירה (Esc)"><IconButton aria-label="סגירה" onClick={onClose} sx={ICON}><CloseIcon sx={{ fontSize: 20 }} /></IconButton></Tooltip>
                 </Box>
                 {ready && <>

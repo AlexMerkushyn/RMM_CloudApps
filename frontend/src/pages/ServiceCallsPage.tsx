@@ -25,6 +25,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
 import { SlaChip } from '../components/ServiceCalls/SvcSla';
+import { UrgencyChip } from '../components/ServiceCalls/SvcUrgency';
 import { CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
 import { TicketPeek } from '../components/ServiceCalls/SvcTicketPeek';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
@@ -106,6 +107,7 @@ const ServiceCallsPage: React.FC = () => {
     }, [open, docked, closePeek]);
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
+    const canUrgency = canWrite && checkPermission(user, 'service_calls.urgency', 'write');     // «קביעת דחיפות» (owner 2026-11-25)
     const [more, setMore] = useState<HTMLElement | null>(null);
     const [selection, setSelection] = useState<GridRowSelectionModel>(NO_SELECTION);
     const [isManager, setIsManager] = useState(false);
@@ -167,6 +169,10 @@ const ServiceCallsPage: React.FC = () => {
                 {p.row.vip && <Tooltip describeChild title="VIP — תמיד ראשונה בתור"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} aria-label="VIP" /></Tooltip>}
                 {p.row.replied && <Tooltip describeChild title="הלקוח השיב אחרי הפעולה האחרונה של טכנאי"><Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main' }} aria-label="הלקוח השיב" /></Tooltip>}
             </Box>) },
+        { field: 'urgency', headerName: 'דחיפות', width: compact ? 64 : 104, renderCell: p => (
+            <Box sx={{ display: 'flex', alignItems: 'center', height: '100%' }}>
+                <UrgencyChip docno={p.row.docno} u={p.row.urgency} can={canUrgency} onChanged={() => load(true)} compact={compact} />
+            </Box>) },
         { field: 'docno', headerName: 'מספר', width: 118, renderCell: p => (
             <Typography component="span" sx={{ fontFamily: SVC.mono, fontSize: 12.5, color: 'primary.dark' }}><bdi dir="ltr">{p.row.docno}</bdi></Typography>) },
         { field: 'details', headerName: 'לקוח · נושא', flex: 2, minWidth: compact ? 200 : 260, renderCell: p => (
@@ -182,7 +188,10 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'state', headerName: 'מצב', width: compact ? 112 : 150, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-start', gap: 0.25, height: '100%' }}>
                 <StateChip state={p.row.state} label={p.row.state_label} />
-                {!compact && <Typography noWrap sx={{ fontSize: 11.5, color: SVC.hint, maxWidth: '100%' }}>Priority: {p.row.prio_status || '—'}</Typography>}
+                {p.row.prio_open
+                    ? <Tooltip describeChild title={`נסגרה בפורטל, אבל ב-Priority היא עוד פתוחה («${p.row.prio_status || '—'}») — הסגירה לא הגיעה ל-Priority. בכרטיס: «שליחת הסגירה שוב ל-Priority»`}>
+                        <Typography noWrap data-testid="svc-row-prio-open" sx={{ fontSize: 11.5, color: 'warning.dark', fontWeight: 600, maxWidth: '100%' }}>עוד פתוחה ב-Priority</Typography></Tooltip>
+                    : !compact && <Typography noWrap sx={{ fontSize: 11.5, color: SVC.hint, maxWidth: '100%' }}>Priority: {p.row.prio_status || '—'}</Typography>}
             </Box>) },
         { field: 'owner', headerName: 'מטפל', width: compact ? 128 : 150, renderCell: p => (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: '100%', minWidth: 0 }}>
@@ -204,7 +213,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Typography sx={{ fontSize: 13 }}>{day(p.row.started_at)}</Typography>
                 <Typography sx={{ fontSize: 11.5, color: SVC.hint }}>{time(p.row.started_at)}</Typography>
             </Box>) },
-    ], [canWrite, take, compact]);
+    ], [canWrite, canUrgency, take, compact, load]);
 
     const total = data ? Object.values(data.by_state).reduce((a, b) => a + b, 0) : 0;
     const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state || (s === DEFAULT_STATE && active && !mine)) : [];

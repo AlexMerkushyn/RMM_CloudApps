@@ -1,5 +1,7 @@
 """
-Files kept by the portal in «קריאות שירות» (stage 5b-1, CONCEPT.md §6.2 / §11 / §13). Nothing here is ever sent to Priority or the customer.
+Files kept by the portal in «קריאות שירות» (stage 5b-1, CONCEPT.md §6.2 / §11 / §13). Nothing here is ever sent to Priority or the
+customer — except kind «reply» (owner 2026-11-25): a file a technician attaches to a reply to the customer goes to the ticket's
+attachments in Priority, only through the outbox (`actions.reply_with_files` → `outbox._file`), ≤ PRIORITY_MAX_BYTES.
 * KINDS: «internal» — an internal file of a ticket (the «עבודה פנימית» tab, like an internal note); «quote» — the quote's PDF made in
   Priority (step «נשלחה»); «quote_ok» — the customer's approval (step «אושרה»); «agreement» — the signed service agreement;
   «delivery» — the delivery note the customer signed on a visit (owner 2026-11-24: the visit's technician uploads it; `visit_id`).
@@ -28,7 +30,11 @@ from app.services.service_calls.actions import ActionError
 STORE = Path("data/service_calls_files")      # outside data/uploads: nginx serves that folder as /static without a sign-in
 MAX_BYTES = 25 * 1024 * 1024
 KINDS = {"internal": "קובץ פנימי", "quote": "PDF ההצעה", "quote_ok": "אישור הלקוח", "agreement": "ההסכם החתום",
-         "delivery": "תעודת משלוח חתומה"}
+         "delivery": "תעודת משלוח חתומה", "reply": "קובץ בתשובה ללקוח"}
+# a file attached to a reply goes to the ticket's attachments in Priority (owner 2026-11-25) — a smaller limit there (base64 in one
+# request), at most REPLY_MAX_FILES with one reply
+PRIORITY_MAX_BYTES = 10 * 1024 * 1024
+REPLY_MAX_FILES = 5
 
 _PDF, _PNG, _JPG, _GIF, _ZIP, _OLE = b"%PDF-", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", (b"GIF87a", b"GIF89a"), b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 # extension → (served type, accepted first bytes; None = plain text — no NUL byte and no markup)
@@ -53,7 +59,8 @@ ALLOWED: dict[str, tuple[str, Optional[tuple[bytes, ...]]]] = {
 # the agreement and the quote files are documents — no archives / logs there
 FOR_KIND = {"internal": set(ALLOWED), "quote": {"pdf"}, "quote_ok": {"pdf", "png", "jpg", "jpeg", "gif", "webp", "eml", "msg", "docx"},
             "agreement": {"pdf", "png", "jpg", "jpeg", "docx", "doc"},
-            "delivery": {"pdf", "png", "jpg", "jpeg", "gif", "webp"}}          # a scan or a phone photo
+            "delivery": {"pdf", "png", "jpg", "jpeg", "gif", "webp"},          # a scan or a phone photo
+            "reply": {"pdf", "png", "jpg", "jpeg", "gif", "webp", "docx", "xlsx", "doc", "xls", "zip", "txt", "csv", "log", "eml", "msg"}}
 _MARKUP = (b"<html", b"<script", b"<svg", b"<!doctype", b"<?xml", b"<iframe")
 
 
@@ -73,8 +80,9 @@ def check(kind: str, name: str, data: bytes) -> str:
         raise ActionError(422, "סוג קובץ לא מוכר")
     if not data:
         raise ActionError(422, "הקובץ ריק")
-    if len(data) > MAX_BYTES:
-        raise ActionError(413, f"הקובץ גדול מדי (עד {MAX_BYTES // (1024 * 1024)}MB)")
+    limit = PRIORITY_MAX_BYTES if kind == "reply" else MAX_BYTES
+    if len(data) > limit:
+        raise ActionError(413, f"הקובץ גדול מדי (עד {limit // (1024 * 1024)}MB)")
     ext = ext_of(name)
     if ext not in FOR_KIND[kind]:
         raise ActionError(422, "סוג הקובץ לא מותר כאן: " + ", ".join(sorted(FOR_KIND[kind])))
@@ -100,7 +108,8 @@ def _write(stored: str, data: bytes) -> None:
 
 
 async def save(db: AsyncSession, user: User, kind: str, name: str, data: bytes, *, ticket_id: Optional[int] = None,
-               quote_id: Optional[int] = None, agreement_id: Optional[int] = None, visit_id: Optional[int] = None) -> SvcFile:
+               quote_id: Optional[int] = None, agreement_id: Optional[int] = None, visit_id: Optional[int] = None,
+               message_id: Optional[int] = None, commit: bool = True) -> SvcFile:
     """Check, store and record one file (the caller already checked the permission on the object). A ticket file is a timeline event."""
     from app.utils.disk_guard import ensure_free_space
     name = clean_name(name)
@@ -109,12 +118,15 @@ async def save(db: AsyncSession, user: User, kind: str, name: str, data: bytes, 
     ensure_free_space(STORE, len(data))
     stored = f"{uuid.uuid4().hex}.{ext_of(name)}"
     await asyncio.to_thread(_write, stored, data)
-    f = SvcFile(kind=kind, ticket_id=ticket_id, quote_id=quote_id, agreement_id=agreement_id, visit_id=visit_id, filename=name, stored=stored,
-                size=len(data), mime=mime, sha256=hashlib.sha256(data).hexdigest(), uploaded_by=user.id)
+    f = SvcFile(kind=kind, ticket_id=ticket_id, quote_id=quote_id, agreement_id=agreement_id, visit_id=visit_id, message_id=message_id,
+                filename=name, stored=stored, size=len(data), mime=mime, sha256=hashlib.sha256(data).hexdigest(), uploaded_by=user.id)
     db.add(f)
     if ticket_id:
         db.add(SvcEvent(ticket_id=ticket_id, kind="file", source="portal", user_id=user.id, at=datetime.now(timezone.utc),
                         data={"kind": KINDS[kind], "name": name}))
+    if not commit:
+        await db.flush()
+        return f
     await db.commit()
     await db.refresh(f)
     return f

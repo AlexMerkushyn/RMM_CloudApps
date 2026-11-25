@@ -10,7 +10,8 @@ For each waiting row, in order:
    status by the call type (owner 2026-11-23); the status of its answer is kept, the portal's state stays the person's;
 3. 4xx (a business refusal — e.g. the workflow refuses «נסגרה») → «failed» with Priority's own Hebrew text, no retries;
    5xx / network → retried with a growing pause, «failed» after MAX_ATTEMPTS.
-Every call is counted (ops svc_status_get / svc_status). The rows of the old kind (CALLSTATUSCODE / «status_next», before
+Every call is counted (ops svc_status_get / svc_status). A file of a reply (action «file», owner 2026-11-25) is one POST of
+EXTFILES_SUBFORM (op svc_file_put; after a failed attempt a GET of the list first, svc_files_get). The rows of the old kind (CALLSTATUSCODE / «status_next», before
 2026-11-23) are cancelled with `LEGACY`, never sent.
 """
 from __future__ import annotations
@@ -65,6 +66,37 @@ async def _append(db: AsyncSession, client: Any, counter: Callable[[str], None],
     _event(db, row, "priority_written", {"append": True}, now)
 
 
+async def _file(db: AsyncSession, client: Any, counter: Callable[[str], None], row: SvcOutbox, t: SvcTicket, now: datetime) -> None:
+    """A file attached to a reply (owner 2026-11-25) → one POST to the ticket's attachments (EXTFILES_SUBFORM: the bytes as a data:
+    URI in EXTFILENAME, the name in EXTFILEDES). After a failed attempt the list is read first (EXTFILEDES only — never EXTFILENAME,
+    the bytes) and a file of that name already there is not sent twice. A file removed / missing on the disk → «failed»."""
+    import base64
+    from app.models.service_calls import SvcFile
+    from app.services.service_calls import files as fl
+    p = row.payload or {}
+    f = await db.get(SvcFile, p.get("file_id") or 0)
+    if f is None or not fl.path_of(f).exists():
+        row.state, row.error = "failed", "הקובץ לא נמצא בשרת"
+        _event(db, row, "priority_failed", {"error": row.error}, now)
+        return
+    des = (p.get("des") or f.filename)[:80]
+    if row.attempts > 0:
+        counter("svc_files_get")
+        got = client._request("GET", _key(t.docno) + "/EXTFILES_SUBFORM", params={"$select": "EXTFILENUM,EXTFILEDES"}, ok_404=True) or {}
+        if any((x.get("EXTFILEDES") or "") == des for x in got.get("value", [])):
+            row.state, row.sent_at, row.error = "sent", now, None
+            _event(db, row, "priority_written", {"file": des, "found": True}, now)
+            return
+    data = fl.path_of(f).read_bytes()
+    mime = (f.mime or "application/octet-stream").split(";")[0]
+    counter("svc_file_put")
+    # retries=1: the client never repeats a POST by itself — a lost answer is checked by the name on the next attempt
+    client._request("POST", _key(t.docno) + "/EXTFILES_SUBFORM",
+                    body={"EXTFILENAME": f"data:{mime};base64," + base64.b64encode(data).decode(), "EXTFILEDES": des}, retries=1)
+    row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
+    _event(db, row, "priority_written", {"file": des}, now)
+
+
 LEGACY = "בוטל: הפורטל כותב עכשיו את «סוג קריאה» ולא את הסטטוס — מעבירים את הקריאה שוב בפורטל"
 WAITS_FOR_EARLIER = "ממתין: עדכון קודם של הקריאה לא עבר ב-Priority — «שוב» או «ביטול» עליו, ואז זה יישלח"
 
@@ -96,6 +128,10 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
             if row.action == "append":
                 await _append(db, client, counter, row, t, now)
                 counts["sent"] += 1
+                continue
+            if row.action == "file":
+                await _file(db, client, counter, row, t, now)
+                counts["sent" if row.state == "sent" else "failed"] += 1
                 continue
             payload = row.payload or {}
             if row.action != "status" or row.expect_call_type is None or "CALLSTATUSCODE" in payload:

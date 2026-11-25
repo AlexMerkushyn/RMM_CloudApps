@@ -71,6 +71,7 @@ from app.services.service_calls import prio_files
 from app.services.service_calls import assist as svc_assist
 from app.services.service_calls import notices as svc_notices
 from app.services.service_calls import calls as svc_calls
+from app.services.service_calls import urgency as svc_urgency
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
 
@@ -189,9 +190,24 @@ async def set_technician(user_id: UUID, body: TechIn, request: Request, db: Asyn
 
 # ---------- the queue ----------
 
-def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: Optional[str], rules: Optional[dict] = None) -> dict:
+async def _urgency_ctx(db: AsyncSession) -> dict:
+    """What `urgency.of` needs: the settings (options.urgency) and the SLA warning threshold."""
+    row = await sync.get_or_create(db)
+    warn = cfg.normalize_sla(row.sla)["warn_pct"]
+    return {"opts": cfg.normalize_options(row.options)["urgency"], "warn": warn[-1] if warn else 80, "names": {}}
+
+
+async def _urgency_names(db: AsyncSession, ctx: dict, tickets) -> None:
+    ids = {t.urgency_by for t in tickets if t.urgency and t.urgency_by}
+    if ids:
+        ctx["names"].update({u.id: actions.display_name(u) for u in (await db.execute(select(User).where(User.id.in_(ids)))).scalars()})
+
+
+def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: Optional[str], rules: Optional[dict] = None,
+         urg: Optional[dict] = None) -> dict:
     rules = rules or cfg.normalize_rules(None)
     return {
+        **({"urgency": svc_urgency.of(t, urg["opts"], urg["warn"], urg["names"].get(t.urgency_by))} if urg else {}),
         "docno": t.docno, "company_id": str(t.company_id) if t.company_id else None, "company": company,
         "custname": t.custname, "cust_des": t.cust_des, "contact_name": t.contact_name, "details": t.details,
         "started_at": _iso(t.started_at), "prio_status": t.prio_status, "prio_status_at": _iso(t.prio_status_at),
@@ -203,13 +219,22 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
         "sla": sla.brief(t.sla_status),
         "tags": t.tags or [], "due_at": _iso(t.due_at),
+        "prio_open": bool(t.prio_active and t.state in actions.CLOSED),   # closed here, still open in Priority (2026-11-25)
     }
+
+
+def _open_cond(active: bool):
+    """The queue's «פתוחות» / «סגורות» (owner 2026-11-25): closed = closed in the portal OR in Priority — a ticket closed in the
+    portal whose close has not reached Priority yet is under «סגורות» (with `prio_open` on its row), never under «פתוחות»."""
+    if active:
+        return and_(SvcTicket.prio_active.is_(True), SvcTicket.state.not_in(actions.CLOSED))
+    return or_(SvcTicket.prio_active.is_(False), SvcTicket.state.in_(actions.CLOSED))
 
 
 QUEUE_STATE_ORDER = ("unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab", "closed", "final", "cancelled")
 
 
-def _queue_order(sort: Optional[str], direction: str, owner_name) -> list:
+def _queue_order(sort: Optional[str], direction: str, owner_name, urg: Optional[dict] = None) -> list:
     """Owner 2026-11-22: every column of the queue sorts (on the server — the list is paged). No / an unknown key = the old order
     (VIP first, the newest first); a key sorts by it, empty values last, then the newest first."""
     from sqlalchemy import case
@@ -219,6 +244,8 @@ def _queue_order(sort: Optional[str], direction: str, owner_name) -> list:
         col = case({s: i for i, s in enumerate(QUEUE_STATE_ORDER)}, value=SvcTicket.state, else_=len(QUEUE_STATE_ORDER))
     elif sort == "owner":
         col = func.lower(owner_name)
+    elif sort == "urgency":          # the same rules as the column (urgency.sql_level); the most urgent first on «desc»
+        col = svc_urgency.sql_level(urg["opts"], urg["warn"]) if urg else SvcTicket.urgency
     else:
         col = QUEUE_SORTS[sort]
     first = col.asc().nullslast() if direction == "asc" else col.desc().nullslast()
@@ -228,7 +255,7 @@ def _queue_order(sort: Optional[str], direction: str, owner_name) -> list:
 QUEUE_SORTS = {
     "flags": SvcTicket.vip, "docno": SvcTicket.docno,
     "details": func.lower(func.coalesce(Company.name, SvcTicket.cust_des, SvcTicket.custname)),     # the column's first line is the customer
-    "contact_name": func.lower(SvcTicket.contact_name), "state": None, "owner": None,
+    "contact_name": func.lower(SvcTicket.contact_name), "state": None, "owner": None, "urgency": None,
     "sla": SvcTicket.sla_due_at, "started_at": SvcTicket.started_at,
 }
 
@@ -253,7 +280,7 @@ async def tickets(
     db: AsyncSession = Depends(get_db),
     me: User = Depends(work_read),
 ):
-    conds = [SvcTicket.prio_active.is_(active)]
+    conds = [_open_cond(active)]
     if mine:
         conds.append(SvcTicket.owner_id == me.id)
     if replied:   # a new customer message after the last thing a technician did in the portal
@@ -291,13 +318,15 @@ async def tickets(
             .outerjoin(tech, tech.c.priority_login == SvcTicket.prio_technician)
             .where(and_(*conds)))
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
-    rows = (await db.execute(base.order_by(*_queue_order(sort, direction, owner_name))
+    urg = await _urgency_ctx(db)
+    rows = (await db.execute(base.order_by(*_queue_order(sort, direction, owner_name, urg))
                              .offset(page * page_size).limit(page_size))).all()
+    await _urgency_names(db, urg, [r[0] for r in rows])
     # the tabs count what «הקריאות שלי» shows when it is on (owner 2026-11-22: the counts of everyone's tickets misled)
     by_state = dict((await db.execute(select(SvcTicket.state, func.count())
-                                      .where(SvcTicket.prio_active.is_(active), *([SvcTicket.owner_id == me.id] if mine else []))
+                                      .where(_open_cond(active), *([SvcTicket.owner_id == me.id] if mine else []))
                                       .group_by(SvcTicket.state))).all())
-    return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules) for r in rows],
+    return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules, urg) for r in rows],
             "by_state": by_state, "states": cfg.STATES, "close_codes": cfg.CLOSE_CODES, "wait_reasons": cfg.WAIT_REASONS,
             "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
             "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None}
@@ -328,13 +357,17 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
     outbox = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id).order_by(SvcOutbox.id.desc()).limit(50))).scalars().all()
     msgs = (await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id).order_by(SvcMessage.at.desc(), SvcMessage.id.desc()).limit(500))).scalars().all()
     out_state = {o.id: o for o in outbox}
+    msg_files = await _message_files(db, t.id, [m.id for m in msgs])
     snap = await db.get(SvcBodySnapshot, t.id)
     entries = (await db.execute(select(SvcTimeEntry, func.coalesce(func.nullif(User.full_name, ""), User.username)).join(User, User.id == SvcTimeEntry.user_id)
                                 .where(SvcTimeEntry.ticket_id == t.id).order_by(SvcTimeEntry.started_at.desc()))).all()
     events = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.at.desc(), SvcEvent.id.desc()).limit(500))).scalars().all()
+    urg = await _urgency_ctx(db)
+    await _urgency_names(db, urg, [t])
     return {
-        **_row(t, company.name if company else None, actions.display_name(owner) if owner else None, tech, rules),
-        "contact_phone": t.contact_phone, "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
+        **_row(t, company.name if company else None, actions.display_name(owner) if owner else None, tech, rules, urg),
+        "can_urgency": user_can(me, "service_calls.urgency", "write"),
+        "contact_phone": t.contact_phone, "contact_mobile": (await _mobiles(db, [t.employee_id])).get(t.employee_id), "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
         "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
         "vip_source": t.vip_source,
         "wait_reason": t.wait_reason, "wait_reason_label": cfg.WAIT_REASONS.get(t.wait_reason or ""), "follow_up_at": _iso(t.follow_up_at),
@@ -357,13 +390,14 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "work_kinds": cfg.WORK_KINDS,
         "visit": await _visit_of(db, t, me), "quote": await _quote_of(db, t.id, me), "lab": await _lab_of(db, t.id, me),
         "can_route": await routes.can_route(db, t, me), "route_path": (await routes.path_of(db, [t.id])).get(t.id, []),
+        "route_history": await _route_history(db, t.id),
         "visit_outcomes": cfg.VISIT_OUTCOMES, "quote_steps": cfg.QUOTE_STEPS, "lab_steps": cfg.LAB_STEPS,
         "default_address": await routes.default_address(db, t.company_id) if t.state in cfg.ROUTE_FROM else None,
         "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
         "time": [_time_row(e, name, me) for e, name in entries],
         "time_total_min": sum(timer.minutes(e) for e, _ in entries),
         "messages": [{"id": m.id, "kind": m.kind, "source": m.source, "author": m.author, "text": m.text, "at": _iso(m.at), "history": m.history,
-                      "mine": bool(m.user_id and m.user_id == me.id),
+                      "mine": bool(m.user_id and m.user_id == me.id), "files": msg_files.get(m.id, []),
                       "send_state": (OUTBOX_STATE.get(out_state[m.outbox_id].state) if m.outbox_id in out_state else None),
                       "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
         "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
@@ -379,6 +413,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "incident": await incidents.card(db, t),
         "team": await _team_card(db, t, me),
         "can_due": await svc_labels.can_due(db, t, me),
+        "close_resend": await _close_resend_card(db, t, me, rules),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -475,6 +510,72 @@ async def refresh_from_priority(docno: str, db: AsyncSession = Depends(get_db), 
     return {"queued": True, "at": datetime.now(timezone.utc).isoformat()}
 
 
+async def _message_files(db: AsyncSession, tid: int, msg_ids: list) -> dict:
+    """The files of the replies (owner 2026-11-25, kind «reply»): message id → [{id, name, size, send_state, error}] — the state of
+    its own outbox row (action «file»)."""
+    from app.models.service_calls import SvcFile
+    if not msg_ids:
+        return {}
+    rows = (await db.execute(select(SvcFile).where(SvcFile.message_id.in_(msg_ids), SvcFile.kind == "reply").order_by(SvcFile.id))).scalars().all()
+    if not rows:
+        return {}
+    sends = {}
+    for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == tid, SvcOutbox.action == "file"))).scalars().all():
+        sends[(o.payload or {}).get("file_id")] = o
+    out: dict = {}
+    for f in rows:
+        o = sends.get(f.id)
+        out.setdefault(f.message_id, []).append({"id": f.id, "name": f.filename, "size": f.size,
+                                                 "send_state": OUTBOX_STATE.get(o.state) if o else None, "send_error": o.error if o else None})
+    return out
+
+
+async def _close_resend_card(db: AsyncSession, t: SvcTicket, me: User, rules: dict) -> Optional[dict]:
+    """A ticket closed in the portal and still open in Priority (owner 2026-11-25): why, and whether this person may queue the close
+    again — the ticket's owner, the manager or «שינוי מצב לכמה קריאות»."""
+    if not (t.state == "closed" and t.prio_active):
+        return None
+    may = t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.bulk_state", "write")
+    return {"why": await actions.close_resend_refusal(db, t, rules), "can": bool(may and user_can(me, "service_calls.work", "write"))}
+
+
+@router.post("/tickets/{docno}/resend-close")
+async def resend_close(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """«שליחת הסגירה שוב ל-Priority» — `actions.resend_close` (the same rule as the mass «נסגרה» on such a ticket)."""
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    card = await _close_resend_card(db, t, me, rules)
+    if card is None:
+        raise HTTPException(status_code=409, detail="הקריאה לא סגורה בפורטל או כבר סגורה ב-Priority")
+    if not card["can"]:
+        raise HTTPException(status_code=403, detail="רק מי שהקריאה אצלו, המנהל התורן או מי שיש לו «שינוי מצב לכמה קריאות»")
+    await _act(db, actions.resend_close, db, t, me, rules)
+    return await ticket(docno, db, me)
+
+
+class UrgencyIn(BaseModel):
+    level: Optional[int] = Field(None, ge=1, le=3)       # None = back to automatic
+
+
+@router.post("/tickets/{docno}/urgency")
+async def set_urgency(docno: str, body: UrgencyIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """«דחיפות» by hand (owner 2026-11-25) — only with «קביעת דחיפות» (`service_calls.urgency`); the portal's own, never to Priority."""
+    if not user_can(me, "service_calls.urgency", "write"):
+        raise HTTPException(status_code=403, detail="קביעת דחיפות — רק בהרשאה «קביעת דחיפות»")
+    t = await _get(db, docno)
+    if t.state in actions.CLOSED or not t.prio_active:
+        raise HTTPException(status_code=409, detail="הקריאה סגורה")
+    if body.level == t.urgency:
+        return await ticket(docno, db, me)
+    before = svc_urgency.LEVELS.get(t.urgency) if t.urgency else "אוטומטית"
+    t.urgency, t.urgency_by, t.urgency_at = body.level, (me.id if body.level else None), (datetime.now(timezone.utc) if body.level else None)
+    t.version = (t.version or 0) + 1
+    db.add(SvcEvent(ticket_id=t.id, kind="urgency", source="portal", user_id=me.id,
+                    data={"before": before, "after": svc_urgency.LEVELS.get(body.level) if body.level else "אוטומטית"}))
+    await db.commit()
+    return await ticket(docno, db, me)
+
+
 @router.post("/tickets/{docno}/outbox/{oid}/retry")
 async def outbox_retry(docno: str, oid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     o = await _outbox_row(db, docno, oid)
@@ -511,6 +612,28 @@ class TextIn(BaseModel):
 async def reply(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     t = await _get(db, docno)
     await _act(db, actions.reply, db, t, me, body.text)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/reply-files")
+async def reply_files(docno: str, request: Request, text: str = Form("", max_length=8000), files: list[UploadFile] = File(...),
+                      db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """A reply to the customer with files (owner 2026-11-25) — the text as «תשובה ללקוח», every file to the ticket's attachments in
+    Priority (the outbox, while «כתיבה ל-Priority» is on). Only the ticket's owner (`actions.reply_with_files`)."""
+    t = await _get(db, docno)
+    if len(files) > svc_files.REPLY_MAX_FILES:
+        raise HTTPException(status_code=422, detail=f"עד {svc_files.REPLY_MAX_FILES} קבצים בתשובה אחת")
+    uploads = []
+    for f in files:
+        try:
+            data = await f.read(svc_files.PRIORITY_MAX_BYTES + 1)
+        finally:
+            await f.close()
+        uploads.append((f.filename or "", data))
+    msg = await _act(db, actions.reply_with_files, db, t, me, text, uploads)
+    from app.models.service_calls import SvcFile
+    for f in (await db.execute(select(SvcFile).where(SvcFile.message_id == msg.id))).scalars().all():
+        await _file_audit(request, me, "SERVICE_CALLS_REPLY_FILE", f)
     return await ticket(docno, db, me)
 
 
@@ -834,6 +957,32 @@ async def _lab_quote(db: AsyncSession, j: SvcLabJob, me: User, names: dict) -> O
             "pdf_blocked": await prio_files.cprof_blocked(db), "files": await _files_of(db, me, quote_id=q.id)}
 
 
+VISIT_STATUS = {"pool": "ממתינה ליציאה", "planned": "מתוכננת", "done": "בוצעה", "cancelled": "בוטלה"}
+
+
+async def _route_history(db: AsyncSession, tid: int) -> list[dict]:
+    """The earlier route records of a ticket (owner 2026-11-25: «פרטים» shows the ticket's history) — every visit, quote and lab job
+    but the latest of each kind (those are `visit` / `quote` / `lab`), newest first; one line each."""
+    names = await _names(db)
+    out: list[dict] = []
+    visits = (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == tid).order_by(SvcVisit.id.desc()))).scalars().all()
+    cur = next((v.id for v in visits if v.status != "cancelled"), None)
+    for v in visits:
+        if v.id != cur:
+            out.append({"kind": "onsite", "id": v.id, "at": _iso(v.created_at), "step": cfg.VISIT_OUTCOMES.get(v.outcome or "") or VISIT_STATUS.get(v.status, v.status),
+                        "text": " · ".join(x for x in (v.what, names.get(v.technician_id), v.trip_date and v.trip_date.strftime("%d.%m.%Y"), v.outcome_note) if x)})
+    for i, q in enumerate((await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == tid).order_by(SvcQuote.id.desc()))).scalars().all()):
+        if i:
+            out.append({"kind": "quote", "id": q.id, "at": _iso(q.created_at), "step": cfg.QUOTE_STEPS.get(q.step, q.step),
+                        "text": " · ".join(x for x in (q.description, q.prio_number, f"₪{float(q.amount):,.0f}" if q.amount is not None else None,
+                                                       f"סיבת דחייה: {q.decline_reason}" if q.decline_reason else None) if x)})
+    for i, j in enumerate((await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == tid).order_by(SvcLabJob.id.desc()))).scalars().all()):
+        if i:
+            out.append({"kind": "lab", "id": j.id, "at": _iso(j.received_at), "step": cfg.LAB_STEPS.get(j.step, j.step),
+                        "text": " · ".join(x for x in (j.complaint, j.returned_to and f"הוחזר ל{j.returned_to}") if x)})
+    return sorted(out, key=lambda r: r["at"] or "", reverse=True)
+
+
 async def _lab_of(db: AsyncSession, tid: int, me: User) -> Optional[dict]:
     j = (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == tid).order_by(SvcLabJob.id.desc()).limit(1))).scalars().first()
     if not j:
@@ -902,9 +1051,18 @@ async def to_lab(docno: str, body: LabIn, db: AsyncSession = Depends(get_db), me
     return await _route(db, docno, me, routes.to_lab, body)
 
 
-def _ticket_brief(t: SvcTicket, company: Optional[str]) -> dict:
+async def _mobiles(db: AsyncSession, employee_ids) -> dict:
+    """The contact's mobile (owner 2026-11-25: the ticket showed Priority's PHONENUM — mostly the office number): the mobile of the
+    employee the ticket is linked to on «עובדים» (`sync.match_contacts`), by employee id."""
+    ids = {i for i in employee_ids if i}
+    if not ids:
+        return {}
+    return {i: m for i, m in (await db.execute(select(Employee.id, Employee.mobile_phone).where(Employee.id.in_(ids)))).all() if m and m.strip()}
+
+
+def _ticket_brief(t: SvcTicket, company: Optional[str], mobile: Optional[str] = None) -> dict:
     return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "contact_name": t.contact_name,
-            "contact_phone": t.contact_phone, "vip": t.vip, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+            "contact_phone": t.contact_phone, "contact_mobile": mobile, "vip": t.vip, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
             "active": bool(t.prio_active), "started_at": _iso(t.started_at), "version": t.version}
 
 
@@ -914,7 +1072,8 @@ async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
         return {}
     res = (await db.execute(select(SvcTicket, Company.name).outerjoin(Company, Company.id == SvcTicket.company_id).where(SvcTicket.id.in_(ids)))).all()
     paths = await routes.path_of(db, ids)
-    return {t.id: {**_ticket_brief(t, name), "path": paths.get(t.id, []), "owner_id": str(t.owner_id) if t.owner_id else None} for t, name in res}
+    mobiles = await _mobiles(db, [t.employee_id for t, _ in res])
+    return {t.id: {**_ticket_brief(t, name, mobiles.get(t.employee_id)), "path": paths.get(t.id, []), "owner_id": str(t.owner_id) if t.owner_id else None} for t, name in res}
 
 
 def _on_route(rows: list, tickets: dict, state: str, tid_of) -> list:
@@ -969,12 +1128,16 @@ async def plan(body: PlanIn, db: AsyncSession = Depends(get_db), me: User = Depe
 
 @router.get("/field/my")
 async def my_field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """«היציאה שלי» of `day` (owner 2026-11-25: a calendar like «יציאות לשטח» — every visit I had on that day, also long ago;
+    visits are never deleted). A visit cancelled after it was planned (its ticket went elsewhere) is listed too, as «בוטלה»."""
     day = day or routes.today_il()
     rows = (await db.execute(select(SvcVisit).where(SvcVisit.technician_id == me.id, SvcVisit.trip_date == day,
-                                                    SvcVisit.status.in_(("planned", "done"))).order_by(SvcVisit.order_no))).scalars().all()
+                                                    SvcVisit.status.in_(("planned", "done", "cancelled")))
+                             .order_by(SvcVisit.order_no.asc().nullslast(), SvcVisit.id))).scalars().all()
     tickets = await _with_tickets(db, rows, lambda v: v.ticket_id)
     w = user_can(me, "service_calls.work", "write")
-    return {"day": day.isoformat(), "visits": await _visit_rows(db, me, list(rows), tickets, lambda v: w), "outcomes": cfg.VISIT_OUTCOMES}
+    return {"day": day.isoformat(), "today": routes.today_il().isoformat(),
+            "visits": await _visit_rows(db, me, list(rows), tickets, lambda v: w and v.status != "cancelled"), "outcomes": cfg.VISIT_OUTCOMES}
 
 
 class VisitEditIn(BaseModel):
@@ -1111,10 +1274,13 @@ class LabStepIn(BaseModel):
 @router.post("/lab/{jid}/step")
 async def lab_step(jid: int, body: LabStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     await _need_on(db, me, "lab", await _ticket_of(db, SvcLabJob, jid))
+    srow = await sync.get_or_create(db)
     try:
-        j = await routes.lab_step(db, jid, me, body.step, body.model_dump())
+        j = await routes.lab_step(db, jid, me, body.step, body.model_dump(), cfg.normalize_rules(srow.rules))
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
+    if srow.writes_enabled:
+        _queue_push()
     return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db), can_edit=True)
 
 
@@ -1159,6 +1325,7 @@ class QuoteStepIn(BaseModel):
     step: str = Field(..., max_length=12)
     prio_number: Optional[str] = Field(None, max_length=32)
     valid_until: Optional[date] = None
+    amount: Optional[float | str] = None                        # «נשלחה»: the amount before VAT (owner 2026-11-25 — not asked at the move)
     answer_by: Optional[str] = Field(None, max_length=120)
     answer_how: Optional[str] = Field(None, max_length=60)
     decline_reason: Optional[str] = Field(None, max_length=2000)
@@ -2415,15 +2582,13 @@ async def _ticket_numbers(db: AsyncSession, t) -> dict:
     """The numbers the portal may dial for a ticket — only its own records, never one typed by hand."""
     from app.routers.telephony_dial import dial_number
     out = {}
+    emp = await db.get(Employee, t.employee_id) if t.employee_id else None
+    if emp is not None and emp.mobile_phone and dial_number(emp.mobile_phone):     # the mobile first (owner 2026-11-25)
+        out["employee_mobile"] = emp.mobile_phone
     if t.contact_phone and dial_number(t.contact_phone):
         out["contact"] = t.contact_phone
-    if t.employee_id:
-        emp = await db.get(Employee, t.employee_id)
-        if emp is not None:
-            if emp.work_phone and dial_number(emp.work_phone):
-                out["employee_work"] = emp.work_phone
-            if emp.mobile_phone and dial_number(emp.mobile_phone):
-                out["employee_mobile"] = emp.mobile_phone
+    if emp is not None and emp.work_phone and dial_number(emp.work_phone):
+        out["employee_work"] = emp.work_phone
     return out
 
 
@@ -2681,6 +2846,8 @@ async def _file_for(db: AsyncSession, file_id: int, user: User, write: bool):
     else:
         if not user_can(user, "service_calls.work", level):
             raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+        if write and f.kind == "reply":
+            raise HTTPException(status_code=409, detail="קובץ שצורף לתשובה ללקוח נשאר בשיחה — לפני השליחה ל-Priority: «ביטול» בעדכונים ל-Priority")
         if write and f.uploaded_by != user.id and not await manager.is_manager(db, user):
             raise HTTPException(status_code=403, detail="רק מי שהעלה את הקובץ או המנהל התורן")
     return f

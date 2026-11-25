@@ -117,6 +117,24 @@ async def bulk(db: AsyncSession, me: User, action: str, docnos: list[str], to_us
         if t is None:
             rows.append({"docno": d, "ok": False, "text": "לא נמצאה"})
             continue
+        resend = action == "state" and state == "closed" and t.state == "closed" and t.prio_active   # closed here only (2026-11-25)
+        if resend:
+            why = await actions.close_resend_refusal(db, t, rules, close_code)
+            if why:
+                rows.append({"docno": d, "ok": False, "text": why})
+                continue
+            if dry_run:
+                rows.append({"docno": d, "ok": True, "text": f"נסגרה בפורטל, ב-Priority עוד «{t.prio_status or '—'}» — הסגירה תישלח שוב ל-Priority"})
+                continue
+            try:
+                out = await actions.resend_close(db, t, me, rules, close_code)
+                queued = queued or out is not None
+                rows.append({"docno": d, "ok": True, "text": "הסגירה נשלחה שוב"})
+            except ActionError as e:
+                await db.rollback()
+                await db.refresh(me)
+                rows.append({"docno": d, "ok": False, "text": e.message})
+            continue
         if t.state in CLOSED or not t.prio_active:
             rows.append({"docno": d, "ok": False, "text": "סגורה"})
             continue

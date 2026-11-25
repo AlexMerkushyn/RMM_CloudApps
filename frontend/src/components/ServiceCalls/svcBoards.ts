@@ -16,8 +16,10 @@ export type QuotesData = Awaited<ReturnType<typeof api.svcQuotes>>;
 /** the record of the boards' side panel (`?r=visit:12`) */
 export type RouteSel = { kind: 'visit' | 'lab' | 'quote'; id: number };
 
-export const LAB_COLS = ['received', 'diagnosis', 'waiting_parts', 'repair', 'ready'];
-export const LAB_DOT: Record<string, string> = { received: '#90A4AE', diagnosis: '#4FC3F7', waiting_parts: '#FFB300', repair: '#0277BD', ready: '#00C853' };
+/** owner 2026-11-25: «התקבל» → «הכנה / תיקון» (the work) → optionally «ממתין לחלקים / ספק» or «מעבדה חיצונית» → «מוכן להחזרה» */
+export const LAB_COLS = ['received', 'diagnosis', 'waiting_parts', 'external', 'ready'];
+export const LAB_OPTIONAL = ['waiting_parts', 'external'];
+export const LAB_DOT: Record<string, string> = { received: '#90A4AE', diagnosis: '#0277BD', waiting_parts: '#FFB300', external: '#7E57C2', ready: '#00C853' };
 export const QUOTE_COLS = ['prepare', 'sent', 'expired'];
 export const PATH_LABEL: Record<string, string> = { quote: 'הצעת מחיר', lab: 'מעבדה', onsite: 'יציאה' };
 /** the colours of the boards page (the handoff's values) */
@@ -48,7 +50,7 @@ export const parseSel = (r: string | null): RouteSel | null => {
 };
 
 /** every board this person may see, loaded together (the counts) and again after each change */
-export function useBoards(may: Record<BoardTab, boolean>, day: string) {
+export function useBoards(may: Record<BoardTab, boolean>, day: string, myDay = '') {
     const { enqueueSnackbar } = useSnackbar();
     const [field, setField] = useState<FieldData | null>(null);
     const [my, setMy] = useState<MyData | null>(null);
@@ -58,10 +60,10 @@ export function useBoards(may: Record<BoardTab, boolean>, day: string) {
     const { field: mf, lab: ml, quotes: mq } = may;
     const reload = useCallback(() => Promise.all([
         mf ? api.svcField(day || undefined).then(setField).catch(fail) : null,
-        api.svcMyField().then(setMy).catch(fail),
+        api.svcMyField(myDay || undefined).then(setMy).catch(fail),      // «היציאה שלי» of the chosen day (owner 2026-11-25)
         ml ? api.svcLabBoard().then(setLab).catch(fail) : null,
         mq ? api.svcQuotes().then(setQuotes).catch(fail) : null,
-    ]).then(() => undefined), [mf, ml, mq, day, fail]);
+    ]).then(() => undefined), [mf, ml, mq, day, myDay, fail]);
     useEffect(() => { reload(); }, [reload]);
     return { field, my, lab, quotes, reload };
 }

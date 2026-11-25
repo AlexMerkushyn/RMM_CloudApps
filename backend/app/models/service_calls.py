@@ -11,7 +11,7 @@ svc_events       everything that happened to a ticket (new, status / technician 
 svc_technicians  a portal user ↔ their Priority login (TECHNICIANLOGIN); every active portal user is a technician
 svc_outbox       the writes to Priority (status + technician), one row per action, idempotent, visible as ממתין / נכשל
 """
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.models.base import Base
@@ -96,6 +96,10 @@ class SvcTicket(Base):
     imported = Column(Boolean, nullable=False, default=False, server_default="false")   # came from the history import: dates and status only (stage 3d)
     tags = Column(JSONB, nullable=False, default=list, server_default="[]")   # «תוויות» — free labels of the portal (stage 5a-5, labels.py)
     due_at = Column(DateTime(timezone=True), nullable=True, index=True)       # «מועד יעד» — an internal target date (stage 5a-5)
+    # «דחיפות» set by hand (owner 2026-11-25, `service_calls.urgency`): 1 / 2 / 3, None = automatic (services/service_calls/urgency.py)
+    urgency = Column(SmallInteger, nullable=True)
+    urgency_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    urgency_at = Column(DateTime(timezone=True), nullable=True)
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -631,7 +635,8 @@ class SvcMention(Base):
 
 class SvcFile(Base):
     """A file kept by the portal (stage 5b-1, CONCEPT.md §6.2 / §11 / §13): an internal file of a ticket («עבודה פנימית»), the quote's PDF
-    («נשלחה») or the customer's approval («אושרה»), or a signed service agreement. Never sent to Priority or the customer. Stored under
+    («נשלחה») or the customer's approval («אושרה»), a signed service agreement, or (owner 2026-11-25) a file attached to a reply to the
+    customer — kind «reply», the only kind that goes to Priority (the ticket's attachments, through the outbox). Stored under
     `files.STORE` with a random name; served only through the API with the owner object's permission. Never deleted — «הסרה» only hides it."""
     __tablename__ = "svc_files"
 
@@ -642,6 +647,8 @@ class SvcFile(Base):
     agreement_id = Column(Integer, ForeignKey("svc_agreements.id", ondelete="CASCADE"), nullable=True, index=True)
     # owner 2026-11-24: «תעודת משלוח חתומה» (kind «delivery») belongs to the visit it was signed on
     visit_id = Column(BigInteger, ForeignKey("svc_visits.id", ondelete="CASCADE"), nullable=True, index=True)
+    # owner 2026-11-25: a file attached to a reply to the customer (kind «reply») — the reply it went with; it goes to Priority
+    message_id = Column(BigInteger, ForeignKey("svc_messages.id", ondelete="SET NULL"), nullable=True, index=True)
     filename = Column(String(255), nullable=False)
     stored = Column(String(64), nullable=False, unique=True)
     size = Column(BigInteger, nullable=False)

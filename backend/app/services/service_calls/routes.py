@@ -7,8 +7,8 @@ written there (rules.write_call_type onsite / quote / lab = ""; owner: nothing c
   visits of a past day still «planned» go back to the pool by themselves (`return_stale_visits`, from the sync tick).
 * «הצעת מחיר» — svc_quotes: prepare → sent (the Priority number; made in Priority and e-mailed as a PDF — owner) →
   approved / declined / expired; the answer brings the ticket back to its owner (to the lab when a device is there).
-* «מעבדה» — svc_lab_jobs + svc_assets: received → diagnosis → waiting for parts → repair → ready → returned; «נסגרה» only after
-  «הוחזר ללקוח». No device password is ever stored (owner).
+* «מעבדה» — svc_lab_jobs + svc_assets: received → «הכנה / תיקון» (diagnosis) → optionally waiting for parts / a supplier or an
+  external lab → ready → returned; «נסגרה» only after «הוחזר ללקוח». No device password is ever stored (owner).
 
 Owner 2026-11-23:
 * a route needs no owner — also a ticket of nobody («ממתינה להקצאה») goes on a route, and keeps its owner (or none); someone else's
@@ -28,6 +28,14 @@ Owner 2026-11-24:
 * from every stage to every stage: the boards move a ticket to the other routes or back to the queue, and who writes on the board
   the ticket is on may do it (`can_route`); a planned visit goes back to the waiting ones (`unplan`); a lab job moves to any step,
   a quote back to «להכנה».
+
+Owner 2026-11-25:
+* moving the quote here asks only «מה מציעים» (and «הערות») — it is a hand-over to who prepares quotes; the amount and «לשלוח עד»
+  are filled on the quotes board (עריכה / «סימון כנשלחה»); «בתוקף עד» is a week from sending when nothing else is chosen;
+* «נדחתה» keeps the declined quote (history) and opens a new one in «להכנה» on the same ticket — the customer may want something
+  cheaper (`quote_step`); the ticket stays on «הצעות מחיר»;
+* the lab's main step is «הכנה / תיקון»; whoever moves a device there takes the ticket — its owner, «בטיפול» in Priority (the call
+  type and his login through the outbox), the portal state stays «מעבדה» (`lab_step`).
 """
 from __future__ import annotations
 
@@ -56,6 +64,7 @@ EVENT_TEXT = {
     "visit_back": "הביקור לא בוצע — חזר לרשימת היציאות",
     "quote": "נדרשת הצעת מחיר",
     "quote_step": "הצעת המחיר עודכנה",
+    "quote_again": "ההצעה נדחתה — הצעה חדשה ב«להכנה»",
     "lab": "התקבל למעבדה",
     "lab_step": "המעבדה: שלב חדש",
     "visit_cancelled": "היציאה בוטלה — הקריאה עברה למקום אחר",
@@ -258,6 +267,22 @@ async def unplan(db: AsyncSession, vid: int, user: User) -> SvcVisit:
     return v
 
 
+async def _give(db: AsyncSession, t: SvcTicket, to: User, why: str, timer_note: str):
+    """The ticket becomes `to`'s (not committed): a hand-over waiting on it is cancelled, the former owner's timer on it stops.
+    Returns the former owner (None — nobody had it), or False when it was already `to`'s."""
+    if t.owner_id == to.id:
+        return False
+    from app.services.service_calls import timer
+    from app.services.service_calls.transfers import cancel_open
+    before = await db.get(User, t.owner_id) if t.owner_id else None
+    await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(owner_id=to.id, version=SvcTicket.version + 1, updated_at=_now()))
+    await db.refresh(t)
+    await cancel_open(db, t.id, why)
+    if before is not None:
+        await timer.stop(db, before, commit=False, only_ticket=t.id, note=timer_note)
+    return before
+
+
 async def plan_trip(db: AsyncSession, planner: User, day: date, tech: User, visit_ids: list[int]) -> int:
     """The chosen visits go to `tech` on `day` in this order; their tickets become theirs (Priority: their login).
     Owner 2026-11-24: choosing who goes out IS «משויכת» to him — the same as the manager's «שיבוץ ל…» (`manager.assign`): a hand-over
@@ -267,8 +292,6 @@ async def plan_trip(db: AsyncSession, planner: User, day: date, tech: User, visi
         raise ActionError(422, "לא נבחרו ביקורים")
     visits = {v.id: v for v in (await db.execute(select(SvcVisit).where(SvcVisit.id.in_(visit_ids)))).scalars().all()}
     login = await login_of(db, tech.id)
-    from app.services.service_calls import timer
-    from app.services.service_calls.transfers import cancel_open
     # the order goes on after what this technician already has that day (owner 2026-11-24, «Service Calls Boards»: the new ones are added
     # at the end of his lane) — the chosen visits themselves do not count
     base = (await db.execute(select(func.max(SvcVisit.order_no)).where(SvcVisit.technician_id == tech.id, SvcVisit.trip_date == day,
@@ -279,13 +302,8 @@ async def plan_trip(db: AsyncSession, planner: User, day: date, tech: User, visi
             raise ActionError(409, "אחד הביקורים כבר לא ברשימה — רעננו")
         v.status, v.trip_date, v.technician_id, v.order_no = "planned", day, tech.id, n
         t = await db.get(SvcTicket, v.ticket_id)
-        if t.owner_id != tech.id:
-            before = await db.get(User, t.owner_id) if t.owner_id else None
-            await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(owner_id=tech.id, version=SvcTicket.version + 1, updated_at=_now()))
-            await db.refresh(t)
-            await cancel_open(db, t.id, "הקריאה שובצה ליציאה")
-            if before is not None:
-                await timer.stop(db, before, commit=False, only_ticket=t.id, note="הקריאה שובצה ליציאה של טכנאי אחר")
+        before = await _give(db, t, tech, "הקריאה שובצה ליציאה", "הקריאה שובצה ליציאה של טכנאי אחר")
+        if before is not False:
             _event(db, t, planner, "trip_assigned", {"before": before.username if before else None, "after": tech.username, "to_id": str(tech.id),
                                                 "note": f"יציאה ללקוח {day.strftime('%d/%m/%Y')}"})
         await _enqueue(db, t, planner, None, login)
@@ -514,7 +532,10 @@ async def quote_step(db: AsyncSession, qid: int, user: User, step: str, f: dict,
             raise need("מספר ההצעה ב-Priority")
         if q.prio_number != _s(f.get("prio_number"), 32):
             q.pdf_state, q.pdf_error = None, None
-        q.prio_number, q.valid_until, q.sent_at = _s(f.get("prio_number"), 32), f.get("valid_until"), _now()
+        q.prio_number, q.sent_at = _s(f.get("prio_number"), 32), _now()
+        q.valid_until = f.get("valid_until") or today_il() + timedelta(days=cfg.QUOTE_VALID_DAYS)     # a week unless chosen (owner 2026-11-25)
+        if f.get("amount") not in (None, ""):
+            q.amount = _amount(f.get("amount"))
     if step in ("approved", "declined"):
         if step == "declined" and not _s(f.get("decline_reason"), 2000):
             raise need("למה נדחתה")
@@ -541,8 +562,15 @@ async def quote_step(db: AsyncSession, qid: int, user: User, step: str, f: dict,
                 else:
                     ask_pdf(q, user)
         else:
-            # declined: back to the lab when the device is there (to be returned), else back to the queue
-            state = "lab" if job else ("assigned" if t.owner_id else "unassigned")
+            # owner 2026-11-25: declined → a new quote «להכנה» (maybe something cheaper); the declined one stays as history, a device
+            # in the lab stays there, the ticket stays on «הצעות מחיר»
+            why = f"ההצעה הקודמת{f' ({q.prio_number})' if q.prio_number else ''} נדחתה: {q.decline_reason}"
+            db.add(SvcQuote(ticket_id=t.id, step="prepare", description=q.description, preparer_id=q.preparer_id, created_by=user.id,
+                            notes=_s(f"{why}\n{q.notes}" if q.notes else why, 4000)))
+            _event(db, t, user, "quote_again", {"reason": q.decline_reason})
+            await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(version=SvcTicket.version + 1, updated_at=_now()))
+            await db.commit()
+            return q
         await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state=state, state_since=_now(), version=SvcTicket.version + 1))
         await db.refresh(t)
         if rules is not None:
@@ -579,7 +607,7 @@ async def to_lab(db: AsyncSession, t: SvcTicket, user: User, version: int, rules
     return job
 
 
-async def lab_step(db: AsyncSession, jid: int, user: User, step: str, f: dict) -> SvcLabJob:
+async def lab_step(db: AsyncSession, jid: int, user: User, step: str, f: dict, rules: Optional[dict] = None) -> SvcLabJob:
     if step not in cfg.LAB_STEPS or step == "out":
         raise ActionError(422, "שלב לא מוכר")
     j = await db.get(SvcLabJob, jid)
@@ -596,8 +624,18 @@ async def lab_step(db: AsyncSession, jid: int, user: User, step: str, f: dict) -
         if not _s(f.get("returned_to"), 120):
             raise need("למי הוחזר")
         j.returned_to, j.return_how, j.returned_at = _s(f.get("returned_to"), 120), _s(f.get("return_how"), 40), _now()
+    took = step == "diagnosis" and j.step != "diagnosis"
     j.step, j.step_since = step, _now()
-    _event(db, t, user, "lab_step", {"after": cfg.LAB_STEPS[step], **({"part": j.part} if step == "waiting_parts" else {})})
+    _event(db, t, user, "lab_step", {"after": cfg.LAB_STEPS[step], "step": step, **({"part": j.part} if step == "waiting_parts" else {})})
+    if took:
+        # owner 2026-11-25: who starts «הכנה / תיקון» takes the ticket — his, «בטיפול» in Priority; it stays on the lab board
+        before = await _give(db, t, user, "המכשיר בהכנה / תיקון במעבדה", "הקריאה נלקחה לטיפול במעבדה")
+        if before is not False:
+            _event(db, t, user, "taken", {"user": display_name(user), "before": cfg.STATES.get(t.state), "after": cfg.STATES.get(t.state),
+                                          "note": "התחיל הכנה / תיקון במעבדה"})
+        await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(last_tech_at=_now()))
+        if rules is not None:
+            await _enqueue(db, t, user, cfg.call_type_for(rules, "in_progress"), await login_of(db, user.id))
     await db.commit()
     return j
 

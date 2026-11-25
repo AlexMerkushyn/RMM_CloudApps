@@ -138,6 +138,19 @@ class FakeClient:
                 assert method == "GET" and "EXTFILENAME" in params["$select"]
                 f = next(x for x in r.get("_files", []) if x["EXTFILENUM"] == int(m.group(1)))
                 return {"EXTFILENUM": f["EXTFILENUM"], "EXTFILEDES": f["EXTFILEDES"], "EXTFILENAME": f["_data"]}
+            if path.endswith("/EXTFILES_SUBFORM"):        # a reply's file (owner 2026-11-25): POST the bytes; GET only the names
+                if method == "GET":
+                    assert "EXTFILENAME" not in params["$select"], "the list never asks for the files themselves"
+                    return {"value": [{"EXTFILENUM": f["EXTFILENUM"], "EXTFILEDES": f["EXTFILEDES"]} for f in r.get("_files", [])]}
+                assert method == "POST" and kw.get("retries") == 1, "a file POST is never repeated by the client itself"
+                assert body["EXTFILENAME"].startswith("data:") and ";base64," in body["EXTFILENAME"]
+                files = r.setdefault("_files", [])
+                files.append({"EXTFILENUM": len(files) + 1, "EXTFILEDES": body["EXTFILEDES"], "_data": body["EXTFILENAME"], "SUFFIX": "", "FILESIZE": 0})
+                self.patches.append((docno, {"FILE": body["EXTFILEDES"]}))
+                if self.lose_answer:
+                    self.lose_answer -= 1
+                    raise PriorityError("ReadTimeout", transient=True)
+                return {"EXTFILENUM": len(files)}
             if path.endswith("/DOCTEXT_Q_2_SUBFORM"):
                 if method == "GET":
                     return {"TEXT": r.get("_body", "")}
@@ -270,6 +283,7 @@ def env(app_client):
                              "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
                              "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
                              "bulker": {"service_calls.work": "write", "service_calls.bulk_state": "write"},
+                             "urger": {"service_calls.work": "write", "service_calls.urgency": "write"},
                              "fieldro": {"service_calls.work": "write", "service_calls.field": "read", "service_calls.lab": "read", "service_calls.quotes": "read"},
                              "fieldrw": {"service_calls.work": "write", "service_calls.field": "write", "service_calls.lab": "write", "service_calls.quotes": "write"},
                              "tv": {"service_calls.tv": "read"},
@@ -622,7 +636,8 @@ def test_take_move_and_push(env, monkeypatch):
     def order(**p):
         return [r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "active": True, **p}).json()["rows"]]
     up, down = order(sort="docno", dir="asc"), order(sort="docno", dir="desc")
-    assert len(up) >= 3 and up == sorted(up) and down == sorted(up, reverse=True)
+    # (SVT26000031 was closed in the portal above — owner 2026-11-25: under «סגורות» even while Priority still has it open)
+    assert len(up) >= 2 and up == sorted(up) and down == sorted(up, reverse=True)
     rank = ["unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab", "closed", "final", "cancelled"]
     rows = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600003", "sort": "state", "dir": "asc"}).json()["rows"]
     assert [rank.index(r["state"]) for r in rows] == sorted(rank.index(r["state"]) for r in rows)
@@ -965,7 +980,8 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert "הצעת מחיר לא נשלחה: SVT26000072" in bell("worker")
     assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "approved"}).status_code == 422
     assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent"}).status_code == 422
-    assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ26000123"}).json()["step"] == "sent"
+    r = c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ26000123"}).json()
+    assert r["step"] == "sent" and r["valid_until"] == (routes.today_il() + timedelta(days=7)).isoformat()   # a week unless chosen (2026-11-25)
     async def sent_long_ago():
         from app.models.service_calls import SvcQuote
         async with AsyncSessionLocal() as db:
@@ -1207,8 +1223,9 @@ def test_lab_delivery_and_every_stage(env, monkeypatch):
     card = c.post("/api/service-calls/tickets/SVT26000321/lab", headers=h["other"], json={"version": get("SVT26000321")["version"], "kind": "מחשב נייד",
                   "model": "Dell 5420", "serial": "SVT-321", "received_items": "מטען"}).json()
     jid = card["lab"]["id"]
-    for step in ("repair", "diagnosis", "ready", "received", "ready"):
+    for step in ("external", "ready", "received", "ready"):
         assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": step}).json()["step"] == step
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "repair"}).status_code == 422   # gone 2026-11-25
     # who writes on the lab board sends it on (the ticket is not theirs); others — no
     assert get("SVT26000321")["can_route"] is True and get("SVT26000321", "fieldro")["can_route"] is False
     assert c.post("/api/service-calls/tickets/SVT26000321/quote", headers=h["worker"], json={"version": get("SVT26000321")["version"], "description": "x"}).status_code == 403
@@ -2502,9 +2519,10 @@ def test_vip_factor_manager_close_and_lab_parts(env, monkeypatch):
             t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000225"))).scalars().first()
             n = datetime.now(timezone.utc)
             if not (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == t.id))).scalars().first():
-                db.add(SvcLabJob(ticket_id=t.id, step="repair", received_at=n - timedelta(days=5), step_since=n - timedelta(days=1)))
-                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=4), data={"after": cfg.LAB_STEPS["waiting_parts"]}))
-                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=1), data={"after": cfg.LAB_STEPS["repair"]}))
+                db.add(SvcLabJob(ticket_id=t.id, step="external", received_at=n - timedelta(days=5), step_since=n - timedelta(days=1)))
+                # an event of before 2026-11-25 (the old label, no key) still counts as «ממתין לחלקים»
+                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=4), data={"after": cfg.LAB_WAITING_OLD}))
+                db.add(SvcEvent(ticket_id=t.id, kind="lab_step", source="portal", at=n - timedelta(days=1), data={"after": cfg.LAB_STEPS["external"], "step": "external"}))
             from sqlalchemy import null
             t.state, t.sla, t.sla_status = "lab", null(), null()          # SQL NULL (None would store JSON null)
             await db.commit()
@@ -3135,9 +3153,9 @@ def test_bulk_state_change(env, monkeypatch):
 
     assert c.portal.call(outbox, t1.id) == [("status", {"CALLTYPECODE": "מבוטלת"})]          # «כפילות» → «מבוטלת»
     assert c.portal.call(bulk_event, t1.id)[-1].get("bulk") is True
-    # closed ones are skipped next time
+    # closed ones are skipped next time — closed here, still open in Priority, the close already waits (owner 2026-11-25: it says so)
     again = c.post("/api/service-calls/bulk", headers=h["bulker"], json=close).json()
-    assert again["ok"] == 0 and all(r["text"] == "סגורה" for r in again["rows"])
+    assert again["ok"] == 0 and all("הסגירה כבר ממתינה" in r["text"] for r in again["rows"])
 
 
 def test_priority_audit_script_read_only_and_marks():
@@ -3320,3 +3338,193 @@ def test_owner_follows_priority_technician(env, monkeypatch):
     r = c.post("/api/service-calls/bulk", headers=h["bulker"], json={**body, "dry_run": False}).json()
     got = card("SVT26000063")
     assert r["ok"] == 1 and got["state"] == "waiting" and got["owner"] is None, (r, got["state"], got["events"][:3])
+
+
+def test_quote_declined_again_and_lab_take(env, monkeypatch):
+    """Owner 2026-11-25: the move to «הצעת מחיר» asks only what is offered; «נשלחה» — the amount, «בתוקף עד» a week unless chosen;
+    «נדחתה» → a new quote «להכנה» (the declined one stays in the history); the lab's steps «הכנה / תיקון» / «ממתין לחלקים / ספק» /
+    «מעבדה חיצונית» («בתיקון» is gone); who moves the device to «הכנה / תיקון» takes the ticket — «בטיפול» in Priority, still «מעבדה»."""
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    monkeypatch.setattr(router, "_queue_files", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("341", "342"):
+        fake.put(f"SVT26000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+    c.post("/api/service-calls/tickets/SVT26000341/take", headers=h["worker"], json={"version": get("SVT26000341")["version"]})
+
+    # the move: only «מה מציעים»; «נשלחה» with the amount and a chosen «בתוקף עד»
+    card = c.post("/api/service-calls/tickets/SVT26000341/quote", headers=h["worker"], json={"version": get("SVT26000341")["version"], "description": "מחשב חדש"}).json()
+    q = card["quote"]
+    assert card["state"] == "quote" and q["amount"] is None and q["due_date"] is None and card["route_history"] == []
+    until = (routes.today_il() + timedelta(days=30)).isoformat()
+    r = c.post(f"/api/service-calls/quotes/{q['id']}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ1", "amount": "4,200", "valid_until": until}).json()
+    assert r["amount"] == 4200.0 and r["valid_until"] == until
+    # declined → a new quote «להכנה» with the reason in its notes; the ticket stays on the quotes board
+    r = c.post(f"/api/service-calls/quotes/{q['id']}", headers=h["worker"], json={"step": "declined", "decline_reason": "יקר מדי", "answer_by": "דנה"})
+    assert r.status_code == 200 and r.json()["step"] == "declined"
+    card = get("SVT26000341")
+    assert card["state"] == "quote" and card["quote"]["id"] != q["id"] and card["quote"]["step"] == "prepare"
+    assert card["quote"]["description"] == "מחשב חדש" and "יקר מדי" in card["quote"]["notes"] and "PQ1" in card["quote"]["notes"]
+    assert [(x["kind"], x["step"]) for x in card["route_history"]] == [("quote", "נדחתה")] and "יקר מדי" in card["route_history"][0]["text"]
+    assert any(x["ticket"]["docno"] == "SVT26000341" and x["step"] == "prepare" for x in c.get("/api/service-calls/quotes", headers=h["fieldro"]).json()["quotes"])
+    assert "ההצעה נדחתה — הצעה חדשה ב«להכנה»" in [e["text"] for e in card["events"]]
+
+    # the lab: the steps by their new names; «הכנה / תיקון» takes the ticket (nobody had it)
+    labels = c.get("/api/service-calls/lab", headers=h["fieldrw"]).json()["steps"]
+    assert labels["diagnosis"] == "הכנה / תיקון" and labels["waiting_parts"] == "ממתין לחלקים / ספק" and labels["external"] == "מעבדה חיצונית" and "repair" not in labels
+    c.put(f"/api/service-calls/technicians/{env.users['fieldrw']}", headers=h["admin"], json={"priority_login": "svtf"})
+    card = get("SVT26000342")
+    assert card["owner"] is None
+    jid = c.post("/api/service-calls/tickets/SVT26000342/lab", headers=h["worker"], json={"version": card["version"], "kind": "מחשב"}).json()["lab"]["id"]
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "diagnosis"}).json()["step"] == "diagnosis"
+    card = get("SVT26000342")
+    assert card["state"] == "lab" and card["owner"] == f"{PREFIX}_fieldrw"
+    assert {"CALLTYPECODE": "בטיפול", "TECHNICIANLOGIN": "svtf"}.items() <= card["outbox"][0]["payload"].items()
+    assert "נלקחה לטיפול" in [e["text"] for e in card["events"]]
+    assert any(j["id"] == jid for j in c.get("/api/service-calls/lab", headers=h["fieldrw"]).json()["jobs"])   # still on the lab board
+    # an optional step and back — the owner stays; another lab writer takes it at «הכנה / תיקון»
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "external"}).json()["step_label"] == "מעבדה חיצונית"
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["fieldrw"], json={"step": "diagnosis"}).status_code == 200
+    assert get("SVT26000342")["owner"] == f"{PREFIX}_fieldrw"
+
+
+def test_owner_2026_11_25_queue_urgency_files(env, monkeypatch, tmp_path):
+    """Owner 2026-11-25: (2/7) a ticket closed in the portal and still open in Priority is under «סגורות», marked, and «נסגרה» of the
+    mass change / the card queues its close again when it never reached Priority; (3) «דחיפות» — SLA, VIP, the waiting time, by hand
+    only with «קביעת דחיפות», the sort the same; (5) the contact's mobile; (1) «היציאה שלי» of any day, cancelled visits too;
+    (6) files with a reply go to the ticket's attachments in Priority through the outbox, once."""
+    import uuid
+    from app.models.service_calls import SvcOutbox, SvcVisit
+    from app.models.employee import Employee
+    from app.routers import service_calls as router
+    from app.services.service_calls import files as svc_files, urgency
+    from app.services.service_calls import settings as cfg2
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    monkeypatch.setattr(svc_files, "STORE", tmp_path)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000351", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), PHONENUM="03-5555555", NAME="דנה כהן")
+    fake.put("SVT26000352", STARTDATE=_t(now - timedelta(hours=6)), STATUSDATE=_t(now - timedelta(hours=1)))
+    fake.put("SVT26000353", STARTDATE=_t(now - timedelta(hours=30)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+
+    # ---- (3) urgency: green / yellow by the waiting time / red; VIP one up; by hand only with the right
+    rows = {r["docno"]: r for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600035", "state": ""}).json()["rows"]}
+    assert {d: rows[d]["urgency"]["level"] for d in rows} == {"SVT26000351": 1, "SVT26000352": 2, "SVT26000353": 3}
+    assert rows["SVT26000353"]["urgency"]["why"] == ["פתוחה 30 שעות"] and not rows["SVT26000353"]["urgency"]["manual"]
+    srt = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600035", "state": "", "sort": "urgency", "dir": "desc"}).json()["rows"]
+    assert [r["docno"] for r in srt] == ["SVT26000353", "SVT26000352", "SVT26000351"]
+    assert c.post("/api/service-calls/tickets/SVT26000351/urgency", headers=h["worker"], json={"level": 3}).status_code == 403
+    card = c.post("/api/service-calls/tickets/SVT26000351/urgency", headers=h["urger"], json={"level": 3}).json()
+    assert card["urgency"] == {**card["urgency"], "level": 3, "auto": 1, "manual": True, "by": f"{PREFIX}_urger"} and card["can_urgency"] is True
+    assert "הדחיפות השתנתה" in [e["text"] for e in card["events"]]
+    srt = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600035", "state": "", "sort": "urgency", "dir": "desc"}).json()["rows"]
+    assert srt[-1]["docno"] == "SVT26000352"                 # the manual red sorts with the reds
+    assert c.post("/api/service-calls/tickets/SVT26000351/urgency", headers=h["urger"], json={"level": None}).json()["urgency"]["manual"] is False
+    assert c.post("/api/service-calls/tickets/SVT26000351/urgency", headers=h["urger"], json={"level": 4}).status_code == 422
+    t1, _ = c.portal.call(_ticket, "SVT26000351")
+    opts = cfg2.normalize_options(None)["urgency"]
+    t1.vip = True
+    assert urgency.auto_level(t1, opts, 80, now)[0] == 2                                  # VIP: green → yellow
+    t1.sla_status = {"resolve": {"pct": 85, "breached": False, "met_at": None, "final": False, "due_at": None}}
+    assert urgency.auto_level(t1, opts, 80, now)[0] == 3                                  # SLA at risk (yellow) + VIP
+    assert urgency.auto_level(t1, {**opts, "vip": False, "sla": False}, 80, now)[0] == 1
+    assert cfg2.normalize_options({"urgency": {"yellow_hours": 2, "red_hours": 8}})["urgency"]["red_hours"] == 8
+    with pytest.raises(cfg2.SettingsError):
+        cfg2.normalize_options({"urgency": {"yellow_hours": 10, "red_hours": 5}}, strict=True)
+
+    # ---- (5) the contact's mobile from «עובדים», first among the numbers to dial
+    async def add_emp():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=uuid.UUID(env.cid), full_name="דנה כהן", work_phone="03-5555555", mobile_phone="052-1234567")
+            db.add(e)
+            await db.flush()
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000351"))).scalars().first()
+            t.employee_id = e.id
+            await db.commit()
+    c.portal.call(add_emp)
+    card = get("SVT26000351")
+    assert card["contact_mobile"] == "052-1234567" and card["contact_phone"] == "03-5555555"
+
+    # ---- (6) a reply with files: only the owner, every file checked first; then the text and each file go to Priority once
+    pdf = b"%PDF-1.4 svt"
+    up = lambda who, files, text="": c.post("/api/service-calls/tickets/SVT26000351/reply-files", headers=h[who], data={"text": text},
+                                             files=[("files", (n, b, "application/octet-stream")) for n, b in files])
+    assert up("worker", [("a.pdf", pdf)], "שלום").status_code == 409                       # not his ticket yet
+    c.post("/api/service-calls/tickets/SVT26000351/take", headers=h["worker"], json={"version": get("SVT26000351")["version"]})
+    assert up("worker", [("a.pdf", pdf), ("x.exe", b"MZ")], "שלום").status_code == 422      # all or nothing
+    assert up("worker", [("a.pdf", b"not a pdf")]).status_code == 422
+    card = up("worker", [("הצעה.pdf", pdf), ("תמונה.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20)], "מצורפים הקבצים").json()
+    msg = next(m for m in card["messages"] if m["kind"] == "reply")
+    assert msg["text"] == "מצורפים הקבצים" and [f["name"] for f in msg["files"]] == ["הצעה.pdf", "תמונה.png"]
+    assert all(f["send_state"] == "ממתין" for f in msg["files"])
+    assert [o["payload"].get("des") for o in card["outbox"] if o["payload"].get("file_id")] == ["תמונה.png", "הצעה.pdf"]
+    assert c.delete(f"/api/service-calls/files/{msg['files'][0]['id']}", headers=h["worker"]).status_code == 409
+    fake.lose_answer = 1                                    # the APPEND goes, its answer is lost
+    c.portal.call(_push, fake, ["SVT26000351"])
+    c.portal.call(_push, fake, ["SVT26000351"])
+    c.portal.call(_push, fake, ["SVT26000351"])
+    sent = [p for d, p in fake.patches if d == "SVT26000351"]
+    assert sent.count({"APPEND": True}) == 1 and [p["FILE"] for p in sent if "FILE" in p] == ["הצעה.pdf", "תמונה.png"]
+    assert all(f["send_state"] == "נשלח" for f in next(m for m in get("SVT26000351")["messages"] if m["kind"] == "reply")["files"])
+    # a lost answer of a file POST: the next attempt finds it by its name and does not send it again
+    card = up("worker", [("log.txt", b"line one")])
+    fake.lose_answer = 1
+    c.portal.call(_push, fake, ["SVT26000351"])
+    c.portal.call(_push, fake, ["SVT26000351"])
+    assert [p["FILE"] for d, p in fake.patches if d == "SVT26000351" and "FILE" in p].count("log.txt") == 1
+    assert fake.rows["SVT26000351"]["_files"][-1]["_data"].startswith("data:text/plain;base64,")
+
+    # ---- (2/7) closed here, open in Priority: «סגורות», marked; the card and the mass «נסגרה» queue the close again
+    card = get("SVT26000352")
+    c.post("/api/service-calls/tickets/SVT26000352/take", headers=h["worker"], json={"version": card["version"]})
+    card = get("SVT26000352")
+    c.post("/api/service-calls/tickets/SVT26000352/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
+
+    async def cancel_writes(docno):        # as a write of the old kind was cancelled (`LEGACY`) — the close never reached Priority
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id))).scalars():
+                o.state = "cancelled"
+            await db.commit()
+    c.portal.call(cancel_writes, "SVT26000352")
+    lst = lambda active: [r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600035", "state": "", "active": active}).json()["rows"]]
+    assert "SVT26000352" in lst("false") and "SVT26000352" not in lst("true")
+    row = next(r for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT26000352", "state": "", "active": "false"}).json()["rows"])
+    assert row["prio_open"] is True and row["urgency"] is None
+    card = get("SVT26000352")
+    assert card["close_resend"] == {"why": None, "can": True}
+    assert get("SVT26000352", "other")["close_resend"]["can"] is False
+    assert c.post("/api/service-calls/tickets/SVT26000352/resend-close", headers=h["other"]).status_code == 403
+    close = {"action": "state", "docnos": ["SVT26000352"], "state": "closed", "close_code": "solved", "dry_run": True}
+    pv = c.post("/api/service-calls/bulk", headers=h["bulker"], json=close).json()
+    assert pv["ok"] == 1 and "הסגירה תישלח שוב ל-Priority" in pv["rows"][0]["text"]
+    res = c.post("/api/service-calls/bulk", headers=h["bulker"], json={**close, "dry_run": False}).json()
+    assert res["ok"] == 1 and res["rows"][0]["text"] == "הסגירה נשלחה שוב"
+    card = get("SVT26000352")
+    assert card["outbox"][0]["state"] == "pending" and card["outbox"][0]["payload"] == {"CALLTYPECODE": "סגורה"}
+    assert "הסגירה כבר ממתינה" in card["close_resend"]["why"] and "הסגירה נשלחה שוב ל-Priority" in [e["text"] for e in card["events"]]
+    assert c.post("/api/service-calls/tickets/SVT26000352/resend-close", headers=h["worker"]).status_code == 409
+    c.portal.call(_push, fake, ["SVT26000352"])
+    assert fake.rows["SVT26000352"]["CALLTYPECODE"] == "סגורה"
+
+    # ---- (1) «היציאה שלי» of another day, a cancelled visit too
+    async def visits():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000353"))).scalars().first()
+            day = now.date() - timedelta(days=40)
+            db.add(SvcVisit(ticket_id=t.id, status="done", technician_id=uuid.UUID(env.users["worker"]), trip_date=day, order_no=1, what="svt done"))
+            db.add(SvcVisit(ticket_id=t.id, status="cancelled", technician_id=uuid.UUID(env.users["worker"]), trip_date=day, order_no=None, what="svt cancelled"))
+            await db.commit()
+            return day.isoformat()
+    day = c.portal.call(visits)
+    my = c.get("/api/service-calls/field/my", headers=h["worker"], params={"day": day}).json()
+    assert my["day"] == day and [v["status"] for v in my["visits"]] == ["done", "cancelled"] and my["visits"][1]["can_edit"] is False
+    assert c.get("/api/service-calls/field/my", headers=h["worker"]).json()["visits"] == []

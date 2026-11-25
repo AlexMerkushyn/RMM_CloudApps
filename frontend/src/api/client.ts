@@ -1737,6 +1737,7 @@ export const api = {
         state?: string; close_code?: string; wait_reason?: string; follow_up_at?: string; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
     svcTags: (docno: string, data: { add?: string[]; remove?: string[] }) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tags`, data).then(r => r.data),
     svcDue: (docno: string, due_at: string | null) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/due`, { due_at }).then(r => r.data),
+    svcReplyFiles: (docno: string, text: string, files: File[]) => { const fd = new FormData(); fd.append('text', text); files.forEach(f => fd.append('files', f)); return client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply-files`, fd).then(r => r.data); },
     svcFileUpload: (docno: string, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/files`, fd).then(r => r.data); },
     svcQuoteFileUpload: (quoteId: number, kind: 'quote' | 'quote_ok', file: File) => { const fd = new FormData(); fd.append('file', file); fd.append('kind', kind); return client.post<SvcTicketCard>(`/service-calls/quotes/${quoteId}/files`, fd).then(r => r.data); },
     svcVisitFileUpload: (visitId: number, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcVisit>(`/service-calls/visits/${visitId}/files`, fd).then(r => r.data); },
@@ -1785,7 +1786,7 @@ export const api = {
     /** «החזרה לתור» (owner 2026-11-23): the chosen visits / quotes / lab jobs leave their board */
     svcRoutesBack: (kind: 'onsite' | 'quote' | 'lab', ids: number[]) => client.post<{ done: string[]; skipped: { docno: string; why: string }[] }>('/service-calls/routes/back', { kind, ids }).then(r => r.data),
     svcPlan: (data: { day: string; user_id: string; visit_ids: number[] }) => client.post<{ planned: number }>('/service-calls/field/plan', data).then(r => r.data),
-    svcMyField: (day?: string) => client.get<{ day: string; visits: SvcVisit[]; outcomes: Record<string, string> }>('/service-calls/field/my', { params: { day } }).then(r => r.data),
+    svcMyField: (day?: string) => client.get<{ day: string; today?: string; visits: SvcVisit[]; outcomes: Record<string, string> }>('/service-calls/field/my', { params: { day } }).then(r => r.data),
     svcVisit: (id: number, act: 'arrive' | 'leave' | 'unplan') => client.post<SvcVisit>(`/service-calls/visits/${id}/${act}`).then(r => r.data),
     svcVisitOutcome: (id: number, outcome: string, note?: string) => client.post<SvcVisit>(`/service-calls/visits/${id}/outcome`, { outcome, note }).then(r => r.data),
     svcLabBoard: () => client.get<{ steps: Record<string, string>; can_write: boolean; jobs: SvcLab[] }>('/service-calls/lab').then(r => r.data),
@@ -1813,6 +1814,8 @@ export const api = {
     svcPresenceHistory: (userId: string, day?: string) => client.get<{ events: SvcPresenceEvent[] }>(`/service-calls/presence/${userId}/history`, { params: { day } }).then(r => r.data),
     svcTv: () => client.get<SvcTv>('/service-calls/tv').then(r => r.data),
     svcOutboxCancel: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/cancel`).then(r => r.data),
+    svcUrgency: (docno: string, level: number | null) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/urgency`, { level }).then(r => r.data),
+    svcResendClose: (docno: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/resend-close`).then(r => r.data),
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),
     scCheck: (body: { base_url: string; connect_ip: string; secret?: string; verify_tls: boolean }) =>

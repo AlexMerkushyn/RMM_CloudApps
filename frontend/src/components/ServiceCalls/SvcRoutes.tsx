@@ -44,10 +44,9 @@ const ROUTE_FIELDS: Record<RouteKind, RouteField[]> = {
         { k: 'due_date', label: 'עד תאריך', type: 'date' },
         NOTES_FIELD,
     ],
+    // owner 2026-11-25: the move is only a hand-over to who prepares quotes — the amount and «לשלוח עד» are filled on the quotes board
     quote: [
         { k: 'description', label: 'מה מציעים', required: true, full: true, multiline: true, hint: 'מה ההצעה כוללת — כך גם המעבדה יודעת מה להכין' },
-        { k: 'amount', label: 'סכום לפני מע״מ (לדוחות)', ltr: true },
-        { k: 'due_date', label: 'לשלוח עד', type: 'date' },
         NOTES_FIELD,
     ],
     lab: [
@@ -62,6 +61,13 @@ const ROUTE_FIELDS: Record<RouteKind, RouteField[]> = {
         NOTES_FIELD,
     ],
 };
+/** «עריכה» of a quote (the quotes board, «להכנה» on): also the amount and «לשלוח עד» */
+const QUOTE_EDIT_FIELDS: RouteField[] = [
+    ROUTE_FIELDS.quote[0],
+    { k: 'amount', label: 'סכום לפני מע״מ (לדוחות)', ltr: true },
+    { k: 'due_date', label: 'לשלוח עד', type: 'date' },
+    NOTES_FIELD,
+];
 const QUOTE_SENT_FIELDS: RouteField[] = [
     { k: 'prio_number', label: 'מספר ההצעה ב-Priority', required: true, ltr: true },
     { k: 'valid_until', label: 'בתוקף עד', type: 'date' },
@@ -107,7 +113,7 @@ export const RouteEditDialog: React.FC<{ kind: RouteKind; rec: SvcVisit | SvcQuo
     const { enqueueSnackbar } = useSnackbar();
     // «הערות…» (owner 2026-11-25): only the notes — the server changes only the fields sent
     const defs = notesOnly ? [{ ...NOTES_FIELD, hint: undefined, label: 'הערות', placeholder: 'מה חשוב לדעת — לטכנאי, למעבדה, למי שמכין את ההצעה' }]
-        : kind === 'quote' && rec && (rec as SvcQuote).step !== 'prepare' ? [...ROUTE_FIELDS.quote, ...QUOTE_SENT_FIELDS] : ROUTE_FIELDS[kind];
+        : kind === 'quote' ? (rec && (rec as SvcQuote).step !== 'prepare' ? [...QUOTE_EDIT_FIELDS, ...QUOTE_SENT_FIELDS] : QUOTE_EDIT_FIELDS) : ROUTE_FIELDS[kind];
     const start = () => {
         if (!rec) return {};
         if (kind !== 'lab') return values(rec, defs);
@@ -167,7 +173,7 @@ export const BackButton: React.FC<{ kind: RouteKind; id: number; onDone: () => v
 const MOVE_LABEL: Record<RouteKind, string> = { onsite: 'יציאות לשטח', quote: 'הצעת מחיר', lab: 'מעבדה' };
 const MOVE_HINT: Record<RouteKind, string> = {
     onsite: 'הקריאה עוברת ל«הגעה ללקוח» ומחכה לתכנון ב«יציאות לשטח». ממעבדה — המכשיר חוזר ללקוח עם היציאה.',
-    quote: 'הקריאה עוברת ל«הצעת מחיר». ההצעה עצמה מוכנה ב-Priority ונשלחת ללקוח כ-PDF; מכשיר שבמעבדה נשאר שם עד התשובה.',
+    quote: 'הקריאה עוברת ל«הצעות מחיר» — «להכנה». שם מכינים את ההצעה ב-Priority, רושמים סכום ושולחים ללקוח; מכשיר שבמעבדה נשאר שם עד התשובה.',
     lab: 'הקריאה עוברת ל«מעבדה» — רושמים את המכשיר שהתקבל. סיסמת המכשיר לא נשמרת בפורטל.',
 };
 const DELIVERY_WHAT = 'להחזיר ללקוח את המכשיר מהמעבדה';
@@ -289,7 +295,7 @@ export const DeliveryNote: React.FC<{ v: SvcVisit; onDone: () => void }> = ({ v,
 const ROUTE_TITLE: Record<RouteKind, string> = { onsite: 'נדרשת הגעה ללקוח', lab: 'קבלה למעבדה', quote: 'הצעת מחיר' };
 const ROUTE_WHAT: Record<RouteKind, string> = {
     onsite: 'כשאי אפשר לפתור מרחוק: הקריאה עוברת ל«הגעה ללקוח» ומחכה ב«יציאות לשטח» (גם בלי מטפל).',
-    quote: 'הקריאה עוברת ל«הצעת מחיר» ונכנסת ללוח ההצעות. ההצעה עצמה מוכנה ב-Priority ונשלחת ללקוח כ-PDF, כמו היום.',
+    quote: 'הקריאה עוברת ל«הצעות מחיר» — «להכנה». מה שצריך כאן: מה מציעים; הסכום, ההכנה והשליחה — בלוח ההצעות.',
     lab: 'רושמים את המכשיר שהתקבל; הקריאה עוברת ל«מעבדה». סיסמת המכשיר לא נשמרת בפורטל, וב-Priority לא משתנה דבר.',
 };
 
@@ -358,20 +364,20 @@ export const RouteCard: React.FC<{ t: SvcTicketCard; onDetails: () => void; relo
 
 /** what the next step of a quote / a lab job does (the step keys of the API) — the description of its dialog */
 const STEP_HINT: Record<string, string> = {
-    sent: 'ההצעה נשלחה ללקוח מ-Priority — רושמים את מספר ההצעה ב-Priority ועד מתי היא בתוקף, ואפשר לצרף כאן את ה-PDF שלה.',
+    sent: 'ההצעה נשלחה ללקוח מ-Priority — רושמים את מספר ההצעה ב-Priority, הסכום ועד מתי היא בתוקף (שבוע, אם לא בוחרים אחרת), ואפשר לצרף כאן את ה-PDF שלה.',
     approved: 'הקריאה עוברת למעבדה לבד, להכנה לפי ההצעה, וה-PDF נקרא מ-Priority.',
-    declined: 'הקריאה חוזרת לתור — או נשארת במעבדה, אם המכשיר שם.',
+    declined: 'ההצעה נשמרת כ«נדחתה», ונפתחת הצעה חדשה ב«להכנה» עם הסיבה בהערות — למשל משהו זול יותר. מכשיר שבמעבדה נשאר שם.',
     expired: 'ההצעה עוברת ל«פג תוקף»; אפשר לשלוח אותה שוב.',
-    waiting_parts: 'ביום הצפי מגיעה תזכורת בפעמון.',
+    waiting_parts: 'מחכים לחלק או לספק. ביום הצפי מגיעה תזכורת בפעמון.',
     returned: 'הלקוח אסף את המכשיר או שנשלח אליו — בלי טכנאי. אחרי זה סוגרים את הקריאה.',
     prepare: 'ההצעה חוזרת ל«להכנה» לתיקון לפני שליחה (נשארת בלוח ההצעות).',
 };
 const STEP_TITLE: Record<string, string> = {
     sent: 'ההצעה נשלחה ללקוח', approved: 'הלקוח אישר את ההצעה', declined: 'הלקוח דחה את ההצעה', expired: 'ההצעה פגה',
-    prepare: 'חזרה ל«להכנה»', waiting_parts: 'ממתין לחלקים', returned: 'המכשיר נאסף / נשלח ללקוח',
+    prepare: 'חזרה ל«להכנה»', waiting_parts: 'ממתין לחלקים / ספק', returned: 'המכשיר נאסף / נשלח ללקוח',
 };
 const STEP_REQUIRED: Record<string, string[]> = { sent: ['prio_number'], declined: ['decline_reason'], waiting_parts: ['part'], returned: ['returned_to'] };
-const STEP_LABEL: Record<string, string> = { prio_number: 'מספר ההצעה ב-Priority', decline_reason: 'למה נדחתה', part: 'איזה חלק', returned_to: 'למי הוחזר' };
+const STEP_LABEL: Record<string, string> = { prio_number: 'מספר ההצעה ב-Priority', decline_reason: 'למה נדחתה', part: 'למה מחכים (חלק / ספק)', returned_to: 'למי הוחזר' };
 const stepMissing = (step: string, f: Record<string, string>) => (STEP_REQUIRED[step] || []).filter(k => !(f[k] || '').trim()).map(k => STEP_LABEL[k]);
 const QUOTE_MAIN: Record<string, string> = { prepare: 'sent', sent: 'approved', expired: 'sent' };
 
@@ -382,7 +388,14 @@ const StepFields: React.FC<{ step: string; f: Record<string, string>; setF: (f: 
         const err = tried && !(f[k] || '').trim();
         return <TextField size="small" required label={label} value={f[k] || ''} onChange={set(k)} error={err} helperText={err ? 'שדה חובה' : undefined} fullWidth {...extra} />;
     };
-    if (step === 'sent') return <>{req('prio_number', 'מספר ההצעה ב-Priority', { inputProps: { dir: 'ltr', 'data-testid': 'svc-step-prio_number' } })}<TextField size="small" label="בתוקף עד" type="date" value={f.valid_until || ''} onChange={set('valid_until')} InputLabelProps={{ shrink: true }} /></>;
+    if (step === 'sent') return <>
+        {req('prio_number', 'מספר ההצעה ב-Priority', { inputProps: { dir: 'ltr', 'data-testid': 'svc-step-prio_number' } })}
+        <Box sx={{ display: 'flex', gap: 1 }}>
+            <TextField size="small" label="סכום לפני מע״מ (לדוחות)" value={f.amount || ''} onChange={set('amount')} inputProps={{ dir: 'ltr', 'data-testid': 'svc-step-amount' }} sx={{ flex: 1 }} />
+            <TextField size="small" label="בתוקף עד" type="date" value={f.valid_until || ''} onChange={set('valid_until')} InputLabelProps={{ shrink: true }}
+                inputProps={{ 'data-testid': 'svc-step-valid_until' }} helperText="שבוע מהיום, אם לא בוחרים אחרת" sx={{ flex: 1 }} />
+        </Box>
+    </>;
     if (step === 'approved' || step === 'declined') return <>
         <Box sx={{ display: 'flex', gap: 1 }}>
             <TextField size="small" label="מי ענה" value={f.answer_by || ''} onChange={set('answer_by')} sx={{ flex: 1 }} />
@@ -390,7 +403,7 @@ const StepFields: React.FC<{ step: string; f: Record<string, string>; setF: (f: 
         </Box>
         {step === 'declined' && req('decline_reason', 'למה נדחתה', { multiline: true, minRows: 2 })}
     </>;
-    if (step === 'waiting_parts') return <>{req('part', 'איזה חלק')}<TextField size="small" label="צפי הגעה" type="date" value={f.part_eta || ''} onChange={set('part_eta')} InputLabelProps={{ shrink: true }} /></>;
+    if (step === 'waiting_parts') return <>{req('part', 'למה מחכים (חלק / ספק)')}<TextField size="small" label="צפי הגעה" type="date" value={f.part_eta || ''} onChange={set('part_eta')} InputLabelProps={{ shrink: true }} /></>;
     if (step === 'returned') return <>
         {req('returned_to', 'למי הוחזר')}
         <TextField select size="small" label="איך" value={f.return_how || ''} onChange={set('return_how')}>
@@ -438,7 +451,8 @@ const QuotePdfPick: React.FC<{ q: SvcQuote; file: File | null; setFile: (f: File
  *  `inline` (a board card, «Service Calls Boards» §12d): only the column's main steps — «סימון כנשלחה» / «אושרה» + «נדחתה» / «שליחה מחדש» */
 const INLINE_STEPS: Record<string, string[]> = { prepare: ['sent'], sent: ['approved', 'declined'], expired: ['sent'] };
 const INLINE_LABEL: Record<string, Record<string, string>> = { prepare: { sent: 'סימון כנשלחה' }, expired: { sent: 'שליחה מחדש' } };
-const STEP_DONE: Record<string, string> = { sent: 'סומנה כנשלחה', approved: 'אושרה · הקריאה עברה למעבדה', declined: 'נדחתה', expired: 'פג תוקף', prepare: 'חזרה ל«להכנה»' };
+const STEP_DONE: Record<string, string> = { sent: 'סומנה כנשלחה', approved: 'אושרה · הקריאה עברה למעבדה', declined: 'נדחתה · נפתחה הצעה חדשה ב«להכנה»', expired: 'פג תוקף', prepare: 'חזרה ל«להכנה»' };
+const weekAhead = () => { const x = new Date(); x.setDate(x.getDate() + 7); return x.toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }); };
 export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; onDone: () => void; inline?: boolean }> = ({ q, steps, onDone, inline }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [step, setStep] = useState('');
@@ -447,13 +461,18 @@ export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; 
     const [busy, setBusy] = useState(false);
     const [pdf, setPdf] = useState<File | null>(null);
     if (!q.next.length) return null;
-    const open = (s: string) => { setStep(s); setF(s === 'sent' && q.prio_number ? { prio_number: q.prio_number } : {}); setTried(false); setPdf(null); };
+    const open = (s: string) => {
+        setStep(s); setTried(false); setPdf(null);
+        // «נשלחה»: «בתוקף עד» a week from today unless changed (owner 2026-11-25); the number and the amount typed before
+        setF(s === 'sent' ? { prio_number: q.prio_number || '', amount: q.amount != null ? String(q.amount) : '', valid_until: weekAhead() } : {});
+    };
     const save = async () => {
         setTried(true);
         const miss = stepMissing(step, f);
         if (miss.length) { enqueueSnackbar(`חסר שדה חובה: «${miss.join('», «')}»`, { variant: 'warning' }); return; }
         setBusy(true);
-        try { await api.svcQuoteStep(q.id, { step, ...f }); }
+        const body = Object.fromEntries(Object.entries(f).filter(([, v]) => v.trim() !== ''));
+        try { await api.svcQuoteStep(q.id, { step, ...body }); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); setBusy(false); return; }
         let attached = false;
         if (step === 'sent' && pdf) {      // the step is saved first; a failed upload says so and leaves the quote «נשלחה»
@@ -485,7 +504,9 @@ export const QuoteSteps: React.FC<{ q: SvcQuote; steps: Record<string, string>; 
     );
 };
 
-const LAB_OPEN = ['received', 'diagnosis', 'waiting_parts', 'repair', 'ready'];
+const LAB_OPEN = ['received', 'diagnosis', 'waiting_parts', 'external', 'ready'];
+/** «← השלב הבא» of a board card: the optional steps go back to the work («הכנה / תיקון»), the work — to «מוכן להחזרה» */
+const LAB_NEXT: Record<string, string> = { received: 'diagnosis', diagnosis: 'ready', waiting_parts: 'diagnosis', external: 'diagnosis' };
 
 /** the lab job's step — any step, also back (owner 2026-11-24); «החזרה ללקוח…» → «יציאות לשטח»; «נאסף / נשלח…» — no technician.
  *  `compact`: «החזרה ללקוח…» only when the device is ready — before that it is in «עוד».
@@ -503,7 +524,11 @@ export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; tick
         const miss = stepMissing(s, data);
         if (miss.length) { enqueueSnackbar(`חסר שדה חובה: «${miss.join('», «')}»`, { variant: 'warning' }); return; }
         setBusy(true);
-        try { await api.svcLabStep(j.id, { step: s, ...data }); setStep(''); onDone(); }
+        try {
+            await api.svcLabStep(j.id, { step: s, ...data }); setStep(''); onDone();
+            // owner 2026-11-25: who starts «הכנה / תיקון» takes the ticket — «בטיפול»
+            if (s === 'diagnosis' && j.step !== 'diagnosis') enqueueSnackbar(`«${steps.diagnosis || 'הכנה / תיקון'}» · הקריאה עברה אליך (בטיפול)`, { variant: 'success' });
+        }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
     };
     const open = (s: string) => { setStep(s); setTried(false); setF({}); };
@@ -517,8 +542,7 @@ export const LabSteps: React.FC<{ j: SvcLab; steps: Record<string, string>; tick
             onClose={() => setDeliver(false)} onDone={onDone} />}
     </>;
     if (next) {
-        const at = LAB_OPEN.indexOf(j.step);
-        const nx = at >= 0 && at < LAB_OPEN.length - 1 ? LAB_OPEN[at + 1] : '';
+        const nx = LAB_NEXT[j.step] || '';
         const pill = { borderRadius: '14px', minHeight: 26, py: 0, px: 1.25, fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap' };
         return (
             <Box onClick={e => e.stopPropagation()} sx={{ display: 'flex' }}>
@@ -607,7 +631,51 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
                 <LabQuoteBox j={j} canWork={!!j.can_edit} onDone={reload} />
                 {j.can_edit && <LabSteps j={j} steps={t.lab_steps} ticket={t.state === 'lab' ? { docno: t.docno, version: t.version } : undefined} onDone={reload} />}
             </RecordBox>}
+            <RouteHistory t={t} />
             <RouteEditDialog kind={edit?.kind || 'onsite'} rec={edit?.rec || null} docno={t.docno} onClose={() => setEdit(null)} onSaved={reload} />
         </Box>
+    );
+};
+
+const HISTORY_KIND: Record<string, string> = { onsite: 'יציאה', quote: 'הצעת מחיר', lab: 'מעבדה' };
+/** the earlier route records of the ticket (owner 2026-11-25: «פרטים» shows its history) — a declined quote, an earlier visit, … */
+const RouteHistory: React.FC<{ t: SvcTicketCard }> = ({ t }) => (t.route_history?.length ? (
+    <Box data-testid="svc-route-history">
+        <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary', mb: 0.5 }}>קודם בקריאה הזאת</Typography>
+        {t.route_history.map(r => (
+            <Box key={`${r.kind}${r.id}`} sx={{ display: 'flex', gap: 1, alignItems: 'baseline', py: 0.5, borderTop: 1, borderColor: SVC.rowLine, fontSize: 13 }}>
+                <Typography component="span" sx={{ fontSize: 12.5, color: SVC.hint, whiteSpace: 'nowrap' }}>{d(r.at)}</Typography>
+                <Typography component="span" sx={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>{HISTORY_KIND[r.kind]}</Typography>
+                <Chip size="small" label={r.step} sx={{ height: 20, fontSize: 11.5 }} />
+                <Typography component="span" sx={{ fontSize: 13, color: 'text.secondary', minWidth: 0, overflowWrap: 'anywhere' }}>{r.text}</Typography>
+            </Box>
+        ))}
+        <Typography sx={{ fontSize: 12, color: SVC.hint, mt: 0.5 }}>כל השינויים — בלשונית «ציר זמן» של הקריאה.</Typography>
+    </Box>
+) : null);
+
+/** «פרטים…» from the boards (owner 2026-11-25: on every stage) — the ticket's route records and their history, as in the ticket */
+export const RouteDetailsDialog: React.FC<{ docno: string | null; onClose: () => void; onChanged?: () => void }> = ({ docno, onClose, onChanged }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [t, setT] = useState<SvcTicketCard | null>(null);
+    const [tick, setTick] = useState(0);
+    React.useEffect(() => { setT(null); }, [docno]);
+    React.useEffect(() => {
+        if (!docno) return;
+        api.svcTicket(docno).then(setT).catch(e => { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' }); onClose(); });
+    }, [docno, tick]);     // eslint-disable-line react-hooks/exhaustive-deps
+    const load = () => setTick(x => x + 1);
+    if (!docno) return null;
+    return (
+        <Dialog open onClose={onClose} fullWidth maxWidth="sm" slotProps={{ paper: { sx: { borderRadius: '12px' } } }} data-testid="svc-route-details-dialog">
+            <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Typography component="span" sx={{ fontSize: 17, fontWeight: 600, flex: 1 }}>הגעה ללקוח / מעבדה / הצעת מחיר</Typography>
+                <Typography component="span" sx={{ fontFamily: SVC.mono, fontSize: 12.5, color: 'text.secondary' }}><bdi dir="ltr">{docno}</bdi></Typography>
+                <IconButton size="small" aria-label="סגירה" onClick={onClose}><CloseIcon fontSize="small" /></IconButton>
+            </DialogTitle>
+            <DialogContent>
+                {t ? <RoutePanels t={t} reload={() => { load(); onChanged?.(); }} /> : <Typography sx={{ fontSize: 13.5, color: 'text.secondary', py: 2 }}>טוען…</Typography>}
+            </DialogContent>
+        </Dialog>
     );
 };

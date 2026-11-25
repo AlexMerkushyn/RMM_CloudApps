@@ -11,12 +11,12 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcLab, SvcQuote, SvcTicketBrief, SvcVisit } from '../../types/serviceCalls';
-import { BackButton, DeliveryNote, LabQuoteBox, LabSteps, MoveMenu, QuotePdf, QuoteSteps, RouteEditDialog } from './SvcRoutes';
+import { BackButton, DeliveryNote, LabQuoteBox, LabSteps, MoveMenu, QuotePdf, QuoteSteps, RouteDetailsDialog, RouteEditDialog } from './SvcRoutes';
 import { FileList } from './SvcFiles';
 import { ReceiptButton } from './SvcReceipt';
 import { TextLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
-import { BOARD, LAB_COLS, PATH_LABEL, type FieldData, type LabData, type MyData, type QuotesData, type RouteSel, daysSince, days, dm, todayIso } from './svcBoards';
+import { BOARD, LAB_OPTIONAL, PATH_LABEL, type FieldData, type LabData, type MyData, type QuotesData, type RouteSel, daysSince, days, dm, todayIso } from './svcBoards';
 import { SVC } from './svcStyle';
 
 const KIND_LABEL: Record<RouteSel['kind'], string> = { visit: 'יציאה ללקוח', lab: 'מעבדה', quote: 'הצעת מחיר' };
@@ -63,6 +63,7 @@ export const RouteSidePanel: React.FC<{
     const { enqueueSnackbar } = useSnackbar();
     const [edit, setEdit] = useState(false);
     const [notesOpen, setNotesOpen] = useState(false);
+    const [details, setDetails] = useState(false);
     const today = todayIso();
     const v = sel.kind === 'visit' ? [...(field?.pool || []), ...(field?.planned || []), ...(my?.visits || [])].find(x => x.id === sel.id) as SvcVisit | undefined : undefined;
     const j = sel.kind === 'lab' ? lab?.jobs.find(x => x.id === sel.id) as SvcLab | undefined : undefined;
@@ -102,8 +103,10 @@ export const RouteSidePanel: React.FC<{
     } else if (j) {
         const n = daysSince(j.received_at);
         title = j.device ? [j.device.kind, j.device.model].filter(Boolean).join(' · ') || title : title;
-        steps = LAB_COLS.map(k => lab?.steps[k] || k);
-        at = Math.max(0, LAB_COLS.indexOf(j.step));
+        // the main way; an optional step («ממתין לחלקים / ספק», «מעבדה חיצונית») shows only while the device is in it
+        const way = ['received', 'diagnosis', ...(LAB_OPTIONAL.includes(j.step) ? [j.step] : []), 'ready'];
+        steps = way.map(k => lab?.steps[k] || k);
+        at = Math.max(0, way.indexOf(j.step));
         if (n > 7) alert = `${days(n)} במעבדה — מעל שבוע`;
         actions = lab?.can_write ? <>
             <LabSteps j={j} steps={lab.steps} ticket={j.ticket} onDone={reload} />
@@ -166,6 +169,7 @@ export const RouteSidePanel: React.FC<{
             </Box>
             <Box sx={{ flexShrink: 0, borderTop: 1, borderColor: SVC.border, px: 2, py: 1, display: 'flex', alignItems: 'center', gap: 1.5 }}>
                 {tk && <TextLink onClick={() => onTicket(tk.docno)} testid="svc-route-open-ticket" sx={{ fontSize: 13.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 0.5 }}><OpenIcon sx={{ fontSize: 16 }} />פתיחת הקריאה</TextLink>}
+                {tk && <TextLink onClick={() => setDetails(true)} testid="svc-route-details-open" sx={{ fontSize: 13.5, color: BOARD.sub }}>פרטים…</TextLink>}
                 {canEdit && <TextLink onClick={() => setEdit(true)} testid="svc-route-edit-open" sx={{ fontSize: 13.5, color: BOARD.sub }}>עריכה</TextLink>}
                 <Box sx={{ flex: 1 }} />
                 <MoveMenu from={from} id={rec.id} ticket={tk} onDone={reload} canMove={canBack} />
@@ -173,6 +177,7 @@ export const RouteSidePanel: React.FC<{
             </Box>
             <RouteEditDialog kind={from} rec={edit ? rec : null} docno={tk?.docno} onClose={() => setEdit(false)} onSaved={reload} />
             <RouteEditDialog kind={from} rec={notesOpen ? rec : null} docno={tk?.docno} notesOnly onClose={() => setNotesOpen(false)} onSaved={reload} />
+            <RouteDetailsDialog docno={details && tk ? tk.docno : null} onClose={() => setDetails(false)} onChanged={reload} />
         </Box>
     );
 };
