@@ -11,7 +11,7 @@
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Button, ButtonBase, CircularProgress, Link, Paper, TextField, Tooltip, Typography } from '@mui/material';
-import { Star as StarIcon } from '@mui/icons-material';
+import { MailOutline as MailIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import type { SvcMyDay } from '../types/serviceCalls';
@@ -151,7 +151,7 @@ const ServiceCallsMyDayPage: React.FC = () => {
                             <Box key={x.docno} role="button" tabIndex={0} onClick={() => setParams({ t: x.docno })} onKeyDown={e => { if (e.key === 'Enter') setParams({ t: x.docno }); }} data-testid="svc-myday-ticket" sx={{ cursor: 'pointer', bgcolor: peek === x.docno ? SVC.sky : 'transparent', display: 'flex', gap: 1, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine, textDecoration: 'none', color: 'inherit', '&:hover': { bgcolor: SVC.elevated } }}>
                                 <Box sx={{ width: 16, flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.5 }}>
                                     {x.vip && <Tooltip title="קריאת VIP"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} /></Tooltip>}
-                                    {x.replied && <Tooltip title="הלקוח השיב — הגיעה הודעה חדשה אחרי הפעולה האחרונה של טכנאי"><Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main' }} /></Tooltip>}
+                                    {x.replied && <Tooltip title="הלקוח השיב — הגיעה הודעה חדשה אחרי הפעולה האחרונה של טכנאי"><MailIcon sx={{ fontSize: 15, color: 'error.main', flexShrink: 0 }} aria-label="הלקוח השיב" /></Tooltip>}
                                 </Box>
                                 <Box sx={{ flex: 1, minWidth: 0 }}>
                                     <Typography noWrap sx={{ fontSize: 14, fontWeight: 500 }}>{x.details || '—'}</Typography>
