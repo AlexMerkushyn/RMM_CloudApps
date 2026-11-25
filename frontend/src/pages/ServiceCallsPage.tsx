@@ -4,7 +4,7 @@
  * The tickets are read from Priority by Celery (routers/service_calls.py, services/service_calls/sync.py); this page
  * only reads our copy. Click a row → the ticket's side panel (?t=<DOCNO> opens it directly), docked on the right from 1200px.
  * Owner 2026-11-24 («Service Calls v3», design_handoff_service_calls/README.md §1, §8, §10, §11): hover hints only where they explain
- * something (VIP, «הלקוח השיב», SLA, the state); beside the open panel the table is compact (no contact / opened columns, the state chip
+ * something (VIP, «הלקוח השיב» — an envelope since 2026-11-25, SLA, the state); beside the open panel the table is compact (no contact / opened columns, the state chip
  * alone, SLA as a dot + the time left); a link may carry the filters (?state= / sla= / tag= / replied=1 / vip=1 / no_tech=1 / mine=1 / q=) — the dashboard's tiles use them — and the ones from «+ מסננים» show as removable chips; the 30-second
  * reload never puts new rows in silently: «N קריאות חדשות נכנסו · הצגה».
  */
@@ -16,7 +16,7 @@ import {
 } from '@mui/material';
 import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel, type GridSortModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
-import { Add as AddIcon, Search as SearchIcon, Star as StarIcon } from '@mui/icons-material';
+import { Add as AddIcon, MailOutline as MailIcon, Search as SearchIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import type { SvcTicketList, SvcTicketRow } from '../types/serviceCalls';
@@ -42,6 +42,7 @@ const day = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL', 
 const time = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
 
 /** the filters a link may carry (owner 2026-11-24: the dashboard's tiles open a filtered queue) */
+const ALWAYS_TABS = ['in_progress', 'waiting', 'onsite', 'quote', 'lab'];
 const URL_KEYS = ['state', 'sla', 'tag', 'replied', 'vip', 'no_tech', 'mine', 'q'];
 const fromUrl = (p: URLSearchParams) => {
     const any = URL_KEYS.some(k => p.has(k));
@@ -167,7 +168,7 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'flags', headerName: '', width: 26, minWidth: 26, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.5, height: '100%' }}>
                 {p.row.vip && <Tooltip describeChild title="VIP — תמיד ראשונה בתור"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} aria-label="VIP" /></Tooltip>}
-                {p.row.replied && <Tooltip describeChild title="הלקוח השיב אחרי הפעולה האחרונה של טכנאי"><Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main' }} aria-label="הלקוח השיב" /></Tooltip>}
+                {p.row.replied && <Tooltip describeChild title="הלקוח השיב אחרי הפעולה האחרונה של טכנאי"><MailIcon data-testid="svc-row-replied" sx={{ fontSize: 15, color: 'error.main' }} aria-label="הלקוח השיב" /></Tooltip>}
             </Box>) },
         { field: 'urgency', headerName: 'דחיפות', width: compact ? 64 : 104, renderCell: p => (
             <Box sx={{ display: 'flex', alignItems: 'center', height: '100%' }}>
@@ -216,7 +217,8 @@ const ServiceCallsPage: React.FC = () => {
     ], [canWrite, canUrgency, take, compact, load]);
 
     const total = data ? Object.values(data.by_state).reduce((a, b) => a + b, 0) : 0;
-    const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state || (s === DEFAULT_STATE && active && !mine)) : [];
+    // the working tabs are always there on «פתוחות», also when empty (owner 2026-11-25: «בטיפול», «ממתינה», «מעבדה» and also the trips / the quotes)
+    const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state || (s === DEFAULT_STATE && active && !mine) || (active && ALWAYS_TABS.includes(s))) : [];
     const hidden = Number(vip) + Number(noTech) + Number(sla === 'risk');
     const anyFilter = !!(q || state !== DEFAULT_STATE || sla || vip || noTech || mine || replied || tag || !active);
     const clear = () => { setQ(''); setQuery(''); setState(DEFAULT_STATE); setSla(''); setVip(false); setNoTech(false); setMine(false); setReplied(false); setTag(''); setActive(true); };
