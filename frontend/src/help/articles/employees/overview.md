@@ -2,7 +2,7 @@
 title: רשימת העובדים
 summary: הלשונית «עובדים» בתיק לקוח — מי נחשב עובד, מאיפה הם מגיעים (ידני, Excel, Priority, Microsoft 365, AD), הטבלה והסינונים, העקרונות החשובים (Priority כבסיס, כלום לא נכתב ל-Priority בלי אדם, הצעות קישור), הפעולות בטבלה וההרשאות
 order: 10
-tags: עובדים, employees, אנשי קשר, רשימת עובדים, מקור, Priority, Microsoft 365, Active Directory, Excel, פעילים, לא פעילים, מוסתרים, מצב מול Priority, portfolio.employees
+tags: עובדים, employees, אנשי קשר, רשימת עובדים, עובד מסומן, קישור מקריאה, מקור, Priority, Microsoft 365, Active Directory, Excel, פעילים, לא פעילים, מוסתרים, מצב מול Priority, portfolio.employees
 routes: /portfolio/:id/employees, /companies/:id/employees
 permissions: portfolio.employees
 modules: employees
@@ -44,6 +44,7 @@ modules: employees
 - **בחירת כמה** — פעולות מרובות: «סימון כלא פעילים», «החזרה לפעילים», «שליחת מייל» ([מייל לעובדים](/help/employees/send-mail)), «איחוד», «מחיקה» ([הסתרה ומחיקה](/help/employees/hide-delete)), «גישה לאתר» לכולם, «סיסמה חדשה למסומנים».
 - **סרגל הסנכרון** בראש הדף ([סנכרון עם Priority](/help/employees/priority-sync)), ו«הצעות קישור (N)».
 - **ייצוא**, «ייבוא Excel», «הוספת עובד».
+- **פתיחה מקריאת שירות** — לחיצה על שם איש הקשר בקריאה פותחת את הטבלה כשהשורה שלו **מסומנת בצהוב** (פס כתום בצד), בעמוד הנכון ובגלילה אליה. אם החיפוש או הסינון הסתירו אותו — הם מתנקים.
 
 ## מי יכול
 

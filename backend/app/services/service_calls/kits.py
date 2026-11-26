@@ -2,7 +2,7 @@
 Checklists and «פעולות מוכנות» (CONCEPT.md §9 Т15 / Т20, stage 2f).
 * A checklist (`svc_checklists`, or the list items of a company's «נהלי עבודה» procedure) becomes tasks of the ticket — the person sees
   the items and may drop / mark them before adding; a required item blocks «נסגרה» like any required task. A procedure is offered only
-  to who may read «נהלי עבודה» and only the ticket's own company's procedures.
+  to who may read «נהלי עבודה» and only the ticket's own company's procedures and its main company's (`company_tree`, 2026-11-26).
 * A «פעולה מוכנה» (`svc_action_templates`) only FILLS a form — a reply (the reply-template placeholders), a wait (reason + hours),
   a task and a checklist; the technician edits it and presses «ביצוע». `apply` runs the parts through the same single functions as
   the card: the wait first (version check — nothing else runs when it fails), then the reply (the outbox), then the tasks.

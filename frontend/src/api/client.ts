@@ -527,6 +527,8 @@ export type WpLevel = 'critical' | 'important' | 'other';
 export interface WorkProcedure {
     id: string; company_id: string; level: WpLevel; title: string; order: number; updated_at: string | null; updated_by: string | null;
     confirm_due_at: string | null; has_quiz: boolean; can_edit: boolean;
+    /** a procedure of the company's main company (owner 2026-11-26) — read-only here */
+    inherited?: { company_id: string; company: string } | null;
     my: { status: 'pending' | 'confirmed' | 'question'; comment: string | null; attempts: number } | null;
     confirmations?: { total: number; confirmed: number; question: number; pending: number };
     content?: string; confirm_quiz?: { q: string; options: string[]; correct?: number }[]; assignees?: string[];
@@ -1159,6 +1161,16 @@ export const api = {
         const a = document.createElement('a');
         a.href = url;
         a.download = `${title}.${fmt}`;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
+    /** «ייצוא» of «משתמשים» — the rows on the screen (owner 2026-11-26) */
+    m365UsersExport: async (ids: number[], fmt: 'xlsx' | 'csv', tenant?: number) => {
+        const r = await client.post('/m365/users/export', { ids }, { params: { fmt, ...(tenant ? { tenant } : {}) }, responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `משתמשי Microsoft 365 - ${new Date().toISOString().slice(0, 10)}.${fmt}`;
         a.click();
         window.URL.revokeObjectURL(url);
     },

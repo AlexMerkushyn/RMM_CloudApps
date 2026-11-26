@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link as RouterLink, useParams, useSearchParams } from 'react-router-dom';
-import { DataGrid, type GridColDef, type GridRenderCellParams, type GridRowSelectionModel } from '@mui/x-data-grid';
+import { DataGrid, gridExpandedSortedRowIdsSelector, useGridApiRef, type GridColDef, type GridRenderCellParams, type GridRowSelectionModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
     Alert, Badge, Box, Button, Chip, CircularProgress, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
@@ -244,6 +244,28 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             return [e.full_name, ...visible.map(f => formatValue(f, fieldValue(e, f)))].some(v => String(v || '').toLowerCase().includes(q));
         });
     }, [employees, search, status, visible]);
+
+    // ?emp=<id> — the contact's link in a ticket (owner 2026-11-26): that employee is shown (search / status cleared if they
+    // hide it), the grid goes to its page and scrolls to it, and the row stays marked
+    const focusId = searchParams.get('emp');
+    const gridApi = useGridApiRef();
+    const focusDone = React.useRef<string | null>(null);
+    useEffect(() => {
+        if (!focusId || focusDone.current === focusId || loading) return;
+        if (!employees.some(e => e.id === focusId)) return;
+        if (!rows.some(r => r.id === focusId)) { setSearch(''); setStatus('all'); return; }
+        focusDone.current = focusId;
+        const go = () => {
+            const api = gridApi.current;
+            if (!api) return;
+            const idx = gridExpandedSortedRowIdsSelector(gridApi).indexOf(focusId);
+            if (idx < 0) return;
+            const size = api.state.pagination.paginationModel.pageSize;
+            api.setPage(Math.floor(idx / size));
+            setTimeout(() => api.scrollToIndexes({ rowIndex: idx }), 50);
+        };
+        setTimeout(go, 50);
+    }, [focusId, loading, employees, rows, gridApi]);
 
     const selectedIds = useMemo(() => {
         if (selection.type === 'exclude') return rows.map(r => r.id).filter(id => !selection.ids.has(id));
@@ -642,13 +664,16 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         rowSelectionModel={selection}
                         onRowSelectionModelChange={setSelection}
                         onRowDoubleClick={p => canEdit && setEditing(p.row as Employee)}
-                        getRowClassName={p => ((p.row as Employee).delete_due_at ? 'emp-del' : (p.row as Employee).terminated_date ? 'emp-left' : '')}
+                        apiRef={gridApi}
+                        getRowClassName={p => [(p.row as Employee).delete_due_at ? 'emp-del' : (p.row as Employee).terminated_date ? 'emp-left' : '',
+                            p.id === focusId ? 'emp-focus' : ''].filter(Boolean).join(' ')}
                         initialState={{ pagination: { paginationModel: { pageSize: 50 } } }}
                         pageSizeOptions={[25, 50, 100]}
                         localeText={{ ...heIL.components.MuiDataGrid.defaultProps.localeText,
                             noRowsLabel: employees.length ? 'אין עובדים מתאימים' : 'אין עדיין עובדים — הוסיפו עובד או ייבאו מ-Excel' }}
                         sx={{ border: 0, '& .emp-left': { bgcolor: 'rgba(225, 29, 72, 0.05)', color: 'text.secondary' },
                             '& .emp-del': { bgcolor: 'rgba(245, 158, 11, 0.10)', color: 'text.secondary', textDecoration: 'line-through' },
+                            '& .emp-focus, & .emp-focus:hover': { bgcolor: 'rgba(250, 204, 21, 0.28)', boxShadow: 'inset 4px 0 0 #f59e0b', fontWeight: 600 },
                             '& .MuiDataGrid-columnHeaderTitle': { fontWeight: 700 } }}
                     />
                 </Paper>

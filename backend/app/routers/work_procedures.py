@@ -5,6 +5,10 @@ article) and may ask chosen users to «read, understand and approve», with a du
 «מאגר מידע פנימי» (routers/internal_kms.py: normalize_quiz, the e-mails through the system SMTP). The correct answers never
 reach who takes the quiz.
 
+A child company (`companies.parent_id`) also shows every procedure of its main company / companies (owner 2026-11-26,
+`services/company_tree`): read and approve there, `inherited` names the owner company; it is edited / ordered / deleted only in its
+own company (`_procedure(..., inherited=True)` only for the read endpoints).
+
 Permission `portfolio.work_procedures`: read — see the procedures and answer what one was asked; write — add / edit / order /
 delete, ask to approve, remind, see the answers.
 
@@ -36,6 +40,7 @@ from app.dependencies import check_permission, client_ip, user_can
 from app.models.company import Company
 from app.models.user import User
 from app.models.work_procedure import LEVELS, WorkProcedure, WorkProcedureConfirmation
+from app.services import company_tree
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(tags=["work-procedures"])
@@ -78,9 +83,10 @@ async def _company(db: AsyncSession, cid: UUID) -> Company:
     return c
 
 
-async def _procedure(db: AsyncSession, cid: UUID, pid: UUID) -> WorkProcedure:
+async def _procedure(db: AsyncSession, cid: UUID, pid: UUID, inherited: bool = False) -> WorkProcedure:
+    """The company's own procedure; with `inherited` also one of its main company's (read / approve only)."""
     p = await db.get(WorkProcedure, pid)
-    if not p or p.company_id != cid:
+    if not p or (p.company_id != cid and not (inherited and p.company_id in await company_tree.with_ancestors(db, cid))):
         raise HTTPException(status_code=404, detail="הנוהל לא נמצא")
     return p
 
@@ -102,12 +108,14 @@ async def _assignable(db: AsyncSession, ids) -> list:
 
 
 def _out(p: WorkProcedure, user: User, names: dict, mine: Optional[WorkProcedureConfirmation] = None, counts: Optional[dict] = None,
-         full: bool = False) -> dict:
+         full: bool = False, owner: Optional[Company] = None) -> dict:
+    """`owner` — the main company the procedure comes from when it is shown in a child company (then read-only here)."""
     writer = user_can(user, "portfolio.work_procedures", "write")
     out = {"id": str(p.id), "company_id": str(p.company_id), "level": p.level, "title": p.title, "order": p.order,
            "updated_at": (p.updated_at or p.created_at).isoformat() if (p.updated_at or p.created_at) else None,
            "updated_by": names.get(p.updated_by or p.created_by), "confirm_due_at": p.confirm_due_at.isoformat() if p.confirm_due_at else None,
-           "has_quiz": bool(p.confirm_quiz), "can_edit": writer,
+           "has_quiz": bool(p.confirm_quiz), "can_edit": writer and owner is None,
+           "inherited": {"company_id": str(owner.id), "company": owner.name} if owner else None,
            "my": {"status": mine.status, "comment": mine.comment, "attempts": mine.quiz_attempts} if mine else None}
     if counts is not None:
         out["confirmations"] = counts
@@ -170,23 +178,28 @@ async def _set_assignees(db: AsyncSession, p: WorkProcedure, wanted_ids, by: Use
 @router.get("/companies/{company_id}/work-procedures")
 async def listing(company_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(read_perm)):
     await _company(db, company_id)
-    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id == company_id)
+    parents = {c.id: c for c in await company_tree.ancestors(db, company_id)}
+    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id.in_([company_id, *parents]))
                              .order_by(WorkProcedure.order, WorkProcedure.created_at))).scalars().all()
+    # the company's own first, then its main company's (nearest first) — each keeps its own order
+    rank = {cid: i for i, cid in enumerate([company_id, *parents])}
+    rows = sorted(rows, key=lambda p: rank[p.company_id])
     mine = {c.procedure_id: c for c in (await db.execute(select(WorkProcedureConfirmation).where(
         WorkProcedureConfirmation.user_id == user.id, WorkProcedureConfirmation.procedure_id.in_([p.id for p in rows] or [uuid.uuid4()])))).scalars()}
     counts = await _counts(db, [p.id for p in rows]) if user_can(user, "portfolio.work_procedures", "write") else None
     names = await _names(db, [p.updated_by or p.created_by for p in rows])
     return [_out(p, user, names, mine.get(p.id), (counts or {}).get(p.id, {"total": 0, "confirmed": 0, "question": 0, "pending": 0})
-                 if counts is not None else None) for p in rows]
+                 if counts is not None else None, owner=parents.get(p.company_id)) for p in rows]
 
 
 @router.get("/companies/{company_id}/work-procedures/{procedure_id}")
 async def one(company_id: UUID, procedure_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(read_perm)):
-    p = await _procedure(db, company_id, procedure_id)
+    p = await _procedure(db, company_id, procedure_id, inherited=True)
+    owner = await db.get(Company, p.company_id) if p.company_id != company_id else None
     mine = (await db.execute(select(WorkProcedureConfirmation).where(WorkProcedureConfirmation.procedure_id == p.id,
                                                                      WorkProcedureConfirmation.user_id == user.id))).scalars().first()
     counts = (await _counts(db, [p.id])).get(p.id) if user_can(user, "portfolio.work_procedures", "write") else None
-    out = _out(p, user, await _names(db, [p.updated_by or p.created_by]), mine, counts, full=True)
+    out = _out(p, user, await _names(db, [p.updated_by or p.created_by]), mine, counts, full=True, owner=owner)
     if out["can_edit"]:
         out["assignees"] = [str(u) for (u,) in (await db.execute(select(WorkProcedureConfirmation.user_id).where(
             WorkProcedureConfirmation.procedure_id == p.id))).all()]
@@ -296,8 +309,9 @@ async def confirmations(company_id: UUID, procedure_id: UUID, db: AsyncSession =
 async def confirm(company_id: UUID, procedure_id: UUID, body: ConfirmIn, db: AsyncSession = Depends(get_db), user: User = Depends(read_perm)):
     """My answer: «קראתי, הבנתי ומאשר/ת» (with the quiz first, when there is one) or «יש לי שאלה» (an e-mail to who asked)."""
     from app.routers.internal_kms import _esc, _mail, _portal_url
-    company = await _company(db, company_id)
-    p = await _procedure(db, company_id, procedure_id)
+    await _company(db, company_id)
+    p = await _procedure(db, company_id, procedure_id, inherited=True)
+    company = await _company(db, p.company_id)          # the mail names the procedure's own company
     conf = (await db.execute(select(WorkProcedureConfirmation).where(WorkProcedureConfirmation.procedure_id == p.id,
                                                                      WorkProcedureConfirmation.user_id == user.id))).scalars().first()
     if not conf:

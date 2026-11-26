@@ -6,7 +6,7 @@
  * Writers drag a procedure inside a column or to another one. ?open=<id> (the e-mail / the bell) opens one.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
     Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
     LinearProgress, MenuItem, Paper, Radio, RadioGroup, TextField, Tooltip, Typography,
@@ -39,7 +39,9 @@ const date = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL')
 /* ---------------- a card in a column ---------------- */
 
 const Card: React.FC<{ p: WorkProcedure; canEdit: boolean; onOpen: () => void }> = ({ p, canEdit, onOpen }) => {
-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: p.id, disabled: !canEdit });
+    // a main company's procedure (owner 2026-11-26) is read-only here — never dragged, edited only in its own company
+    const movable = canEdit && !p.inherited;
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: p.id, disabled: !movable });
     const c = p.confirmations;
     return (
         <Paper ref={setNodeRef} variant="outlined" data-testid="wp-card"
@@ -47,9 +49,12 @@ const Card: React.FC<{ p: WorkProcedure; canEdit: boolean; onOpen: () => void }>
                 borderInlineStart: `4px solid ${LEVEL[p.level].color}`, opacity: isDragging ? 0.5 : 1,
                 transform: CSS.Transform.toString(transform), transition, '&:hover': { bgcolor: 'action.hover' } }}
             onClick={onOpen}>
-            {canEdit && <IconButton size="small" {...attributes} {...listeners} onClick={e => e.stopPropagation()} aria-label="גרירה" sx={{ cursor: 'grab', touchAction: 'none', p: 0.25 }}>
+            {movable && <IconButton size="small" {...attributes} {...listeners} onClick={e => e.stopPropagation()} aria-label="גרירה" sx={{ cursor: 'grab', touchAction: 'none', p: 0.25 }}>
                 <DragIcon fontSize="small" /></IconButton>}
-            <Typography variant="body2" fontWeight={600} sx={{ flex: 1, minWidth: 0 }}>{p.title}</Typography>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography variant="body2" fontWeight={600}>{p.title}</Typography>
+                {p.inherited && <Typography variant="caption" color="text.secondary" component="div" data-testid="wp-inherited">מהחברה הראשית «{p.inherited.company}»</Typography>}
+            </Box>
             {p.my && p.my.status !== 'confirmed' && <Tooltip title={p.my.status === 'question' ? 'שאלת שאלה — ממתין לתשובה' : 'ממתין לאישור שלך'}>
                 <PendingIcon fontSize="small" color={p.my.status === 'question' ? 'warning' : 'error'} data-testid="wp-my-pending" /></Tooltip>}
             {p.my?.status === 'confirmed' && <Tooltip title="אישרת את הנוהל"><DoneIcon fontSize="small" color="success" /></Tooltip>}
@@ -213,7 +218,12 @@ const Viewer: React.FC<{ companyId: string; list: WorkProcedure[]; id: string; o
                         </Box>
                         <Box sx={{ p: { xs: 2, md: 3 } }}>
                             <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, mb: 1 }}>
-                                <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }} data-testid="wp-viewer-title">{p.title}</Typography>
+                                <Box sx={{ flex: 1 }}>
+                                    <Typography variant="h5" fontWeight={700} data-testid="wp-viewer-title">{p.title}</Typography>
+                                    {p.inherited && <Typography variant="body2" color="text.secondary" data-testid="wp-viewer-inherited">
+                                        נוהל של החברה הראשית «{p.inherited.company}» — חל גם על החברה הזו. עריכה רק{' '}
+                                        <RouterLink to={`/portfolio/${p.inherited.company_id}/procedures?open=${p.id}`}>בחברה הראשית</RouterLink>.</Typography>}
+                                </Box>
                                 {p.can_edit && <>
                                     <Tooltip title="עריכה"><IconButton onClick={() => onEdit(p)} aria-label="עריכה"><EditIcon /></IconButton></Tooltip>
                                     <Tooltip title="מחיקה"><IconButton color="error" aria-label="מחיקה" onClick={async () => {
@@ -306,7 +316,7 @@ export const WorkProcedures: React.FC<{ companyId: string; canEdit: boolean }> =
     const load = useCallback(() => api.wpList(companyId).then(setList).catch(e => { setList([]); enqueueSnackbar(apiErrorText(e, 'הטעינה נכשלה'), { variant: 'error' }); }),
         [companyId, enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
-    const by = useMemo(() => Object.fromEntries(LEVELS.map(l => [l.key, (list || []).filter(p => p.level === l.key).sort((a, b) => a.order - b.order)])) as Record<WpLevel, WorkProcedure[]>,
+    const by = useMemo(() => Object.fromEntries(LEVELS.map(l => [l.key, (list || []).filter(p => p.level === l.key).sort((a, b) => Number(!!a.inherited) - Number(!!b.inherited) || a.order - b.order)])) as Record<WpLevel, WorkProcedure[]>,
         [list]);
     const ordered = useMemo(() => LEVELS.flatMap(l => by[l.key]), [by]);
     const go = useCallback((id: string | null) => setParams(prev => { const n = new URLSearchParams(prev); if (id) n.set('open', id); else n.delete('open'); return n; }, { replace: true }), [setParams]);
@@ -314,14 +324,15 @@ export const WorkProcedures: React.FC<{ companyId: string; canEdit: boolean }> =
     const dragEnd = async (e: DragEndEvent) => {
         if (!e.over || !list) return;
         const moving = list.find(p => p.id === e.active.id);
-        if (!moving) return;
+        if (!moving || moving.inherited) return;
+        const own = (lvl: WpLevel) => by[lvl].filter(p => !p.inherited);          // the main company's keep their place below
         const overId = String(e.over.id);
         const target: WpLevel = overId.startsWith('col:') ? overId.slice(4) as WpLevel : (list.find(p => p.id === overId)?.level || moving.level);
-        const col = by[target].filter(p => p.id !== moving.id);
+        const col = own(target).filter(p => p.id !== moving.id);
         const at = overId.startsWith('col:') ? col.length : Math.max(0, col.findIndex(p => p.id === overId));
         col.splice(at, 0, { ...moving, level: target });
         const updates = col.map((p, idx) => ({ id: p.id, level: target, order: idx + 1 }));
-        if (moving.level !== target) by[moving.level].filter(p => p.id !== moving.id).forEach((p, idx) => updates.push({ id: p.id, level: moving.level, order: idx + 1 }));
+        if (moving.level !== target) own(moving.level).filter(p => p.id !== moving.id).forEach((p, idx) => updates.push({ id: p.id, level: moving.level, order: idx + 1 }));
         setList(prev => (prev || []).map(p => { const u = updates.find(x => x.id === p.id); return u ? { ...p, level: u.level, order: u.order } : p; }));
         try { await api.wpOrder(companyId, updates); } catch (err) { enqueueSnackbar(apiErrorText(err, 'השמירה נכשלה'), { variant: 'error' }); load(); }
     };

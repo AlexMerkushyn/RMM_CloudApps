@@ -142,6 +142,8 @@ function App() {
 
                       {/* Portfolio (each tab checks its own permission inside PortfolioPage) */}
                       <Route path="/portfolio" element={<RequireAuth permission="portfolio" module="portfolio"><PortfolioPage /></RequireAuth>} />
+                      {/* a bare company link (the ticket's side panel, «עוזר קולי») lands on the company's first tab — it was a blank page (owner 2026-11-26) */}
+                      <Route path="/portfolio/:id" element={<RequireAuth permission="portfolio" module="portfolio"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/home" element={<RequireAuth permission="portfolio" module="portfolio"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/procedures" element={<RequireAuth permission="portfolio.work_procedures"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/employees" element={<RequireAuth permission="portfolio.employees" module="employees"><PortfolioPage /></RequireAuth>} />

@@ -12,9 +12,9 @@ import { apiErrorText } from '../../utils/passwords';
 import type { SvcUrgency } from '../../types/serviceCalls';
 import { SVC } from './svcStyle';
 
-/** the portal's three colours (the SLA chip's): green / yellow / red */
-const URGENCY_COLOR: Record<number, string> = { 1: SVC.ok, 2: SVC.warn, 3: SVC.bad };
-const LABEL: Record<number, string> = { 1: 'נמוכה', 2: 'בינונית', 3: 'גבוהה' };
+/** owner 2026-11-26: «רגילה» green, «גבוהה» brown, «בהול» red (the server's urgency.LEVELS — keep equal) */
+const URGENCY_COLOR: Record<number, string> = { 1: SVC.ok, 2: SVC.brown, 3: SVC.bad };
+const LABEL: Record<number, string> = { 1: 'רגילה', 2: 'גבוהה', 3: 'בהול' };
 
 const tip = (u: SvcUrgency): string => {
     const why = u.why.length ? u.why.join(' · ') : 'אין סיבה להעלות — נפתחה לא מזמן, ה-SLA בזמן';

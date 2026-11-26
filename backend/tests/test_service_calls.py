@@ -1653,6 +1653,32 @@ def test_checklists_procedures_actions(env, monkeypatch):
     assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"]}]
     card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": pid}).json()
     assert {"לכבות", "להחליף"} <= {k["title"] for k in card["tasks"]}
+    # owner 2026-11-26: the main company's procedures too (the ticket's company is its child); an unrelated one's never
+    async def main_company(on: bool):
+        from app.models.company import Company
+        async with AsyncSessionLocal() as db:
+            mine = await db.get(Company, uuid_of(env.cid))
+            if on:
+                m = Company(name=PREFIX + "_main", slug=PREFIX.lower().replace("_", "-") + "-main")
+                db.add(m)
+                await db.flush()
+                mine.parent_id = m.id
+                p = WorkProcedure(company_id=m.id, title="SVT נוהל של הראשית", content="<ul><li>לדווח</li></ul>")
+                db.add(p)
+                await db.commit()
+                return str(p.id)
+            mine.parent_id = None
+            await db.flush()
+            await db.execute(delete(Company).where(Company.name == PREFIX + "_main"))
+            await db.commit()
+    try:
+        mpid = c.portal.call(main_company, True)
+        assert [x["title"] for x in get("lead")["procedures"]] == ["SVT החלפת טונר", "SVT נוהל של הראשית"]
+        card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": mpid}).json()
+        assert "לדווח" in {k["title"] for k in card["tasks"]}
+    finally:
+        c.portal.call(main_company, False)
+    assert c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": mpid}).status_code == 404
     # «פעולות מוכנות»: settings write only, at least one part, known reason
     assert c.post("/api/service-calls/action-templates", headers=h["worker"], json={"title": "SVT x", "task_title": "y"}).status_code == 403
     assert c.post("/api/service-calls/action-templates", headers=h["admin"], json={"title": "SVT x"}).status_code == 422
@@ -3420,6 +3446,8 @@ def test_owner_2026_11_25_queue_urgency_files(env, monkeypatch, tmp_path):
     # ---- (3) urgency: green / yellow by the waiting time / red; VIP one up; by hand only with the right
     rows = {r["docno"]: r for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600035", "state": ""}).json()["rows"]}
     assert {d: rows[d]["urgency"]["level"] for d in rows} == {"SVT26000351": 1, "SVT26000352": 2, "SVT26000353": 3}
+    # owner 2026-11-26: «רגילה» (green) / «גבוהה» (brown) / «בהול» (red)
+    assert {d: rows[d]["urgency"]["label"] for d in rows} == {"SVT26000351": "רגילה", "SVT26000352": "גבוהה", "SVT26000353": "בהול"}
     assert rows["SVT26000353"]["urgency"]["why"] == ["פתוחה 30 שעות"] and not rows["SVT26000353"]["urgency"]["manual"]
     srt = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600035", "state": "", "sort": "urgency", "dir": "desc"}).json()["rows"]
     assert [r["docno"] for r in srt] == ["SVT26000353", "SVT26000352", "SVT26000351"]

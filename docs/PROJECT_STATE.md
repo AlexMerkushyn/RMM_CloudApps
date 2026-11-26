@@ -696,7 +696,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - **Семь пунктов владельца 2026-11-25 (выпущено в v2.51.0; миграция `q4t6v8x0z2b4`).**
     - «פתוחות» / «סגורות» в очереди — `routers/service_calls._open_cond`. «סגורות» = закрыт в портале или в Priority (как в «לוח המנהל»). Тикет, закрытый в портале и открытый в Priority, — в «סגורות» с `prio_open` («עוד פתוחה ב-Priority»).
     - Его закрытие ставится в очередь повторно `actions.resend_close`: карточка (`close_resend`, `POST /tickets/{docno}/resend-close` — владелец, менеджер дня, `bulk_state`) или массовое «נסגרה» (`queue.bulk`). Отказы — `actions.close_resend_refusal`. Ставится только «סוג קריאה» закрытия; тикет и техник не меняются.
-    - «דחיפות» — `services/service_calls/urgency.py`, вычисляется при чтении. Старший из SLA (риск / нарушение) и времени с открытия (`options.urgency.yellow_hours` / `red_hours`), затем VIP +1. Ручной уровень — `svc_tickets.urgency`, только право `service_calls.urgency` (`POST /tickets/{docno}/urgency`, событие `urgency`); в Priority не пишется.
+    - «דחיפות» — `services/service_calls/urgency.py`, вычисляется при чтении. Названия (владелец, 2026-11-26): 1 «רגילה» (зелёный), 2 «גבוהה» (коричневый, `SVC.brown`), 3 «בהול» (красный) — `urgency.LEVELS` и `SvcUrgency.LABEL` держать равными. Старший из SLA (риск / нарушение) и времени с открытия (`options.urgency.yellow_hours` / `red_hours`), затем VIP +1. Ручной уровень — `svc_tickets.urgency`, только право `service_calls.urgency` (`POST /tickets/{docno}/urgency`, событие `urgency`); в Priority не пишется.
     - Сортировка по «דחיפות» — `urgency.sql_level`, держать равной `auto_level`. UI: `SvcUrgency.UrgencyChip` (очередь, шапка карточки), настройки — `SvcSettings.SvcUrgencyPanel` (вкладка «דחיפות»).
     - Мобильный контакта: `contact_mobile` (мобильный связанного сотрудника, `_mobiles`) в карточке и `_ticket_brief`; в «התקשרות» мобильный первый (`_ticket_numbers`).
     - «היציאה שלי» с календарём: `GET /field/my?day=` отдаёт и `cancelled`; во фронтенде отдельная дата `myDay` в `useBoards`, ‹ / › / «היום».
@@ -1236,6 +1236,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - ушедшие из M365 помечаются INACTIVE автоматически ночью (опция);
   - поля настраиваются (always / empty / never); пароль сайта и флаги не трогаются, контакты не удаляются.
 - **UI:**
+  - «משתמשים» — «ייצוא ל-Excel» (2026-11-26): `POST /m365/users/export` (`ids` строк на экране, xlsx / csv, колонки отчёта «כל המשתמשים», `_scope`, аудит `M365_USERS_EXPORT`);
   - `/m365`: обзор, компании, пользователи, лицензии и продления, безопасность и 2FA, 10 отчётов (Excel / CSV), подключение и настройки с пошаговой инструкцией регистрации;
   - вкладка в «תיק לקוח» (`/portfolio/:id/m365`);
   - плитка на «דף הבית».
@@ -1423,6 +1424,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Колокольчик** — kind `procedures`.
 - **Право** `portfolio.work_procedures` (none / read / write). Миграция `l1n3p5r7t9v1` выдала его с уровнем `portfolio.kb`.
 - **«נהלי החברה» в базе знаний** удалены 2026-10-22 (§5.4).
+- **Процедуры главной компании в дочерних** (владелец, 2026-11-26): список дочерней компании включает процедуры всех компаний выше по `parent_id` (`services/company_tree.ancestors`, без циклов, до 10 уровней) с полем `inherited` и `can_edit: false`. Читать и подтверждать можно через дочернюю компанию (`_procedure(..., inherited=True)` только в GET одной процедуры и `confirm`); правка, порядок, удаление, напоминания и ответы — только в своей компании. В тикетах (`routers/service_calls._procedures` / `ticket_checklist`) — то же.
 - **Вкладка заметна, но не сильно** (2026-10-22): мягкий красноватый фон и значок `AssignmentTurnedIn` (`PortfolioPage`, `data-testid=tab-procedures`).
 
 ### 5.26 C-Data — лицензии Microsoft (живой аккаунт закупок): `routers/cdata.py`, `services/cdata/`, `tasks/cdata_tasks.py` (с 2026-10-22, `docs/cdata/README.md`)

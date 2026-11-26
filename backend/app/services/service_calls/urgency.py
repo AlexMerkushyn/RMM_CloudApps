@@ -1,7 +1,7 @@
 """«דחיפות» of a ticket (owner 2026-11-25) — the queue's column, three levels in the portal's three colours.
 
 Automatic (computed on every read, never stored):
-* SLA — an open target past the warning threshold → 2 (yellow), breached → 3 (red); only while `sla` is on in the settings;
+* SLA — an open target past the warning threshold → 2 (brown), breached → 3 (red); only while `sla` is on in the settings;
 * the waiting time — hours since the ticket was opened: from `yellow_hours` → 2, from `red_hours` → 3 (the settings);
 * VIP — one level up (only while `vip` is on).
 The level is the highest of SLA and waiting time, then the VIP step. A person with «קביעת דחיפות» (`service_calls.urgency`) may set
@@ -18,7 +18,7 @@ from sqlalchemy import case, func
 
 from app.models.service_calls import SvcTicket
 
-LEVELS = {1: "נמוכה", 2: "בינונית", 3: "גבוהה"}
+LEVELS = {1: "רגילה", 2: "גבוהה", 3: "בהול"}          # owner 2026-11-26: green / brown / red
 CLOSED = ("closed", "final", "cancelled")
 
 

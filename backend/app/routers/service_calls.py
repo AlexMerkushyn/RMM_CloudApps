@@ -1772,13 +1772,17 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
 # ---------- checklists, «נהלי עבודה» items, «פעולות מוכנות» (stage 2f) ----------
 
 async def _procedures(db: AsyncSession, t: SvcTicket, me: User) -> list[dict]:
-    """The ticket's own company's «נהלי עבודה» — only for who may read them (portfolio.work_procedures)."""
+    """The ticket's company's «נהלי עבודה» and its main company's (owner 2026-11-26, `company_tree`) — only for who may read them
+    (portfolio.work_procedures)."""
     from app.dependencies import user_can
     from app.models.work_procedure import WorkProcedure
+    from app.services import company_tree
     if not t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
         return []
-    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id == t.company_id).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
-    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in rows]
+    ids = await company_tree.with_ancestors(db, t.company_id)
+    rank = {cid: i for i, cid in enumerate(ids)}
+    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id.in_(ids)).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
+    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in sorted(rows, key=lambda p: rank[p.company_id])]
 
 
 class ChecklistIn(BaseModel):
@@ -1910,8 +1914,10 @@ async def ticket_checklist(docno: str, body: TicketChecklistIn, db: AsyncSession
             raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
         title, items = c.title, kits.normalize_items(c.items)
     elif body.procedure_id:
+        from app.services import company_tree
         p = await db.get(WorkProcedure, body.procedure_id)
-        if not p or p.company_id != t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
+        if (not p or not t.company_id or p.company_id not in await company_tree.with_ancestors(db, t.company_id)
+                or not user_can(me, "portfolio.work_procedures", "read")):
             raise HTTPException(status_code=404, detail="הנוהל לא נמצא")
         title = f"נוהל: {p.title}"
         items = [{"text": x, "required": False} for x in kits.procedure_items(p.content)] or [{"text": f"לעבור על הנוהל «{p.title[:200]}»", "required": False}]

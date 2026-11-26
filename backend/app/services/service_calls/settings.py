@@ -370,7 +370,7 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
         if k in ug:
             out["urgency"][k] = bool(ug[k])
     hours = {}
-    for k, label in (("yellow_hours", "צהוב מ-"), ("red_hours", "אדום מ-")):
+    for k, label in (("yellow_hours", "«גבוהה» (חום) מ-"), ("red_hours", "«בהול» (אדום) מ-")):
         if k in ug:
             try:
                 n = int(ug[k])
@@ -384,7 +384,7 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
     if y < r:
         out["urgency"].update(yellow_hours=y, red_hours=r)
     elif strict:
-        raise SettingsError("דחיפות: השעות של «אדום» צריכות להיות יותר מאלה של «צהוב»")
+        raise SettingsError("דחיפות: השעות של «בהול» צריכות להיות יותר מאלה של «גבוהה»")
     if strict and out["survey"]["enabled"] and not out["survey"]["public_url"]:
         raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
     if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:
