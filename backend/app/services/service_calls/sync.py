@@ -283,7 +283,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
         nxt = cfg.follow_priority(t, f, rules, status_map)
         if nxt is not None and (nxt[0] != t.state or (nxt[0] == "waiting" and nxt[1] and nxt[1] != t.wait_reason)):
             new_state, reason = nxt
-            _event(db, t, "state_from_priority", {"before": cfg.STATES.get(t.state), "after": cfg.STATES.get(new_state),
+            _event(db, t, "state_from_priority", {"before": cfg.label_of(t), "after": cfg.state_label(new_state, f["prio_status"], f["prio_active"]),
                                                   **({"reason": cfg.WAIT_REASONS[reason]} if reason else {})}, now)
             if new_state != t.state:
                 t.state_since = now

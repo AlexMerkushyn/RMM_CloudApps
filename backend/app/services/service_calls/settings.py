@@ -248,6 +248,18 @@ def technician_of(login: Optional[str], rules: dict) -> Optional[str]:
     return None if not login or login in rules["unassigned_logins"] else login
 
 
+def state_label(state: Optional[str], prio_status: Optional[str] = None, prio_active: Optional[bool] = True) -> str:
+    """The state's name as shown. Owner 2026-11-26: a ticket cancelled in Priority carries Priority's own status — «ביטול מהלקוח»
+    (or «מבוטלת»), not the generic «בוטלה». The state stays «cancelled» (filters, reports and rules are unchanged)."""
+    if state == "cancelled" and prio_status and prio_active is False:
+        return prio_status
+    return STATES.get(state or "", state or "")
+
+
+def label_of(t: Any) -> str:
+    return state_label(t.state, getattr(t, "prio_status", None), getattr(t, "prio_active", True))
+
+
 def state_for(status: Optional[str], status_map: dict, active: bool = True) -> str:
     if status and status in status_map:
         return status_map[status]

@@ -11,12 +11,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Badge, Box, Button, Checkbox, Chip, Drawer, useMediaQuery, useTheme, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
+    Alert, Badge, Box, Button, Checkbox, Chip, CircularProgress, Drawer, IconButton, useMediaQuery, useTheme, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tab, Tabs, TextField,
     ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel, type GridSortModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
-import { Add as AddIcon, MailOutline as MailIcon, Search as SearchIcon, Star as StarIcon } from '@mui/icons-material';
+import { Add as AddIcon, MailOutline as MailIcon, Refresh as RefreshIcon, Search as SearchIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import type { SvcTicketList, SvcTicketRow } from '../types/serviceCalls';
@@ -37,6 +37,7 @@ import type { SvcViewQuery } from '../types/serviceCalls';
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
 // owner 2026-11-22: the queue opens on «ממתינה להקצאה» (the most important list — its tab is first), «הכול» is the last tab
 const DEFAULT_STATE = 'unassigned';
+const REFRESH_MS = 20000;                   // the queue reads itself (only the portal's DB — no Priority call)
 
 const day = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: '2-digit' }) : '—');
 const time = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
@@ -69,9 +70,19 @@ const ServiceCallsPage: React.FC = () => {
     const [params, setParams] = useSearchParams();
     const [init] = useState(() => fromUrl(params));
     const [data, setData] = useState<SvcTicketList | null>(null);
-    const [fresh, setFresh] = useState<SvcTicketList | null>(null);     // a quiet reload that brought new rows — shown on «הצגה»
+    // owner 2026-11-26: the queue updates itself — new tickets go into the table without a reload. Only while the pointer is over the
+    // grid they wait (rows must not jump under the cursor, owner 2026-11-24): the strip says how many, and they go in when it leaves.
+    const [fresh, setFresh] = useState<SvcTicketList | null>(null);
+    const [added, setAdded] = useState<Set<string>>(() => new Set());   // rows that came in by themselves — marked for a while
+    const [loadedAt, setLoadedAt] = useState<Date | null>(null);
     const dataRef = useRef<SvcTicketList | null>(null);
     dataRef.current = data;
+    const overGrid = useRef(false);
+    const show = useCallback((r: SvcTicketList, was: SvcTicketList | null) => {
+        const ids = was ? r.rows.filter(x => !was.rows.some(y => y.docno === x.docno)).map(x => x.docno) : [];
+        setData(r); setFresh(null);
+        setAdded(ids.length ? new Set(ids) : new Set());
+    }, []);
     const [loading, setLoading] = useState(false);
     const [q, setQ] = useState(init.q);
     const [query, setQuery] = useState(init.q);
@@ -143,11 +154,12 @@ const ServiceCallsPage: React.FC = () => {
                 replied: replied || undefined, tag: tag || undefined,
                 sort: sort[0]?.field, dir: sort[0]?.sort || undefined, page: page.page, page_size: page.pageSize });
             const was = dataRef.current;
-            // owner 2026-11-24: new tickets never jump into the rows under the cursor — a strip offers them
-            if (quiet === true && was && r.rows.some(x => !was.rows.some(y => y.docno === x.docno))) setFresh(r);
-            else { setData(r); setFresh(null); }
+            setLoadedAt(new Date());
+            if (quiet !== true || !was) { setData(r); setFresh(null); setAdded(new Set()); }
+            else if (overGrid.current && r.rows.some(x => !was.rows.some(y => y.docno === x.docno))) setFresh(r);
+            else show(r, was);
         } catch (e) { if (quiet !== true) enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, sla, active, vip, noTech, mine, replied, tag, sort, page, enqueueSnackbar]);
+    }, [query, state, sla, active, vip, noTech, mine, replied, tag, sort, page, enqueueSnackbar, show]);
     // owner 2026-11-22: «הקריאות שלי» on «ממתינה להקצאה» never matches (mine are taken) — it moves to «משויכת», and back when turned off
     const toggleMine = () => {
         const next = !mine;
@@ -156,8 +168,14 @@ const ServiceCallsPage: React.FC = () => {
         else if (!next && state === 'assigned') setState(DEFAULT_STATE);
     };
     useEffect(() => { load(); }, [load]);
-    // the queue reads itself every 30 s (owner 2026-11-23: changes showed only after a manual reload); not while the tab is hidden
-    useEffect(() => { const h = setInterval(() => { if (!document.hidden) load(true); }, 30000); return () => clearInterval(h); }, [load]);
+    // the queue reads itself every 20 s (owner 2026-11-23 / 2026-11-26) — not while the browser tab is hidden, and at once when it is shown again
+    useEffect(() => {
+        const h = setInterval(() => { if (!document.hidden) load(true); }, REFRESH_MS);
+        const v = () => { if (!document.hidden) load(true); };
+        document.addEventListener('visibilitychange', v);
+        return () => { clearInterval(h); document.removeEventListener('visibilitychange', v); };
+    }, [load]);
+    const leaveGrid = () => { overGrid.current = false; if (fresh) show(fresh, dataRef.current); };
 
     const take = useCallback(async (r: SvcTicketRow) => {
         try { await api.svcTake(r.docno, r.version); enqueueSnackbar('הקריאה אצלך', { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); load(); }
@@ -280,9 +298,14 @@ const ServiceCallsPage: React.FC = () => {
                     <Box sx={{ flex: 1 }} />
                     {anyFilter && <Button size="small" color="inherit" onClick={clear} data-testid="svc-clear">ניקוי</Button>}
                     <ViewsMenu current={current} onApply={applyView} />
+                    <Tooltip title={`רענון${loadedAt ? ` · עודכן ב-${loadedAt.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''} · הרשימה מתעדכנת לבד כל ${REFRESH_MS / 1000} שניות`}>
+                        <span><IconButton size="small" onClick={() => load()} disabled={loading} data-testid="svc-refresh" aria-label="רענון הרשימה">
+                            {loading ? <CircularProgress size={18} /> : <RefreshIcon fontSize="small" />}
+                        </IconButton></span>
+                    </Tooltip>
                 </Box>
                 {newRows > 0 && (
-                    <Box role="button" tabIndex={0} onClick={() => { setData(fresh); setFresh(null); }} onKeyDown={e => { if (e.key === 'Enter') { setData(fresh); setFresh(null); } }} data-testid="svc-new-rows"
+                    <Box role="button" tabIndex={0} onClick={() => fresh && show(fresh, data)} onKeyDown={e => { if (e.key === 'Enter' && fresh) show(fresh, data); }} data-testid="svc-new-rows"
                         sx={{ height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', bgcolor: V3.newRows.bg, borderTop: 1, borderColor: V3.newRows.border, color: V3.newRows.fg, fontSize: 13, fontWeight: 500 }}>
                         {newRows === 1 ? 'קריאה חדשה נכנסה' : `${newRows} קריאות חדשות נכנסו`} · הצגה
                     </Box>
@@ -291,14 +314,15 @@ const ServiceCallsPage: React.FC = () => {
                     <BulkBar docnos={selected} canAssign={isManager} canState={checkPermission(user, 'service_calls.bulk_state', 'write')}
                         closeCodes={data?.close_codes} waitReasons={data?.wait_reasons} onClear={() => setSelection(NO_SELECTION)} onDone={() => { setSelection(NO_SELECTION); load(); }} />
                 )}
-                <Box sx={{ height: { xs: 560, md: 'calc(100vh - 330px)' }, minHeight: 420, borderTop: 1, borderColor: SVC.border }}>
+                <Box sx={{ height: { xs: 560, md: 'calc(100vh - 330px)' }, minHeight: 420, borderTop: 1, borderColor: SVC.border }}
+                    onMouseEnter={() => { overGrid.current = true; }} onMouseLeave={leaveGrid}>
                     <DataGrid rows={data?.rows || []} columns={columns} getRowId={r => r.docno} loading={loading} rowCount={data?.total || 0}
                         columnVisibilityModel={compact ? { contact_name: false, started_at: false } : {}}
                         sortingMode="server" sortModel={sort} onSortModelChange={m => setSort(m.slice(0, 1))} sortingOrder={['asc', 'desc', null]}
                         paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100]}
                         checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
                         disableColumnMenu disableRowSelectionOnClick rowHeight={56} columnHeaderHeight={38}
-                        getRowClassName={p => (p.id === open ? 'svc-row-open' : '')} slots={{ noRowsOverlay: NoRows }}
+                        getRowClassName={p => (p.id === open ? 'svc-row-open' : added.has(String(p.id)) ? 'svc-row-new' : '')} slots={{ noRowsOverlay: NoRows }}
                         onRowClick={(p, e) => { if (!(e.target as HTMLElement).closest('.MuiDataGrid-cellCheckbox')) setParams({ t: String(p.id) }); }}
                         localeText={heIL.components.MuiDataGrid.defaultProps.localeText}
                         sx={{
@@ -309,6 +333,7 @@ const ServiceCallsPage: React.FC = () => {
                             '& .MuiDataGrid-row:hover': { bgcolor: SVC.elevated },
                             '& .MuiDataGrid-cell': { borderColor: SVC.rowLine, '&:focus, &:focus-within': { outline: 'none' } },
                             '& .svc-row-open, & .svc-row-open:hover': { bgcolor: SVC.sky, boxShadow: 'inset 3px 0 0 #00A8E8' },
+                            '& .svc-row-new': { bgcolor: V3.newRows.bg, boxShadow: `inset 3px 0 0 ${V3.newRows.fg}` },
                         }} />
                 </Box>
             </Paper>

@@ -148,7 +148,7 @@ async def detail(db: AsyncSession, inc: SvcIncident) -> dict:
     from app.services.service_calls import settings as cfg
     return {"id": inc.id, "title": inc.title, "notes": inc.notes, "state": inc.state, "created_at": inc.created_at.isoformat(),
             "closed_at": inc.closed_at.isoformat() if inc.closed_at else None, "closed_by": inc.closed_by,
-            "tickets": [{"docno": t.docno, "company": t.cust_des, "details": t.details, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+            "tickets": [{"docno": t.docno, "company": t.cust_des, "details": t.details, "state": t.state, "state_label": cfg.label_of(t),
                          "open": t.state not in CLOSED and t.prio_active} for t in tickets],
             "updates": [{"id": u.id, "text": u.text, "sent": u.sent, "skipped": u.skipped, "by": u.by, "at": u.at.isoformat()} for u in ups]}
 

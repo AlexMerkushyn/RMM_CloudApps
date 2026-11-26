@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from app.core import security
 from app.core.permissions import normalize_permissions
@@ -224,6 +224,8 @@ def env(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
             ids = select(SvcTicket.id).where(SvcTicket.docno.like("SVT%"))
+            # the database keeps tickets forever (migration r5u7w9y1a3c5) — only this session's own «SVT…» tickets go
+            await db.execute(text("SET LOCAL svc.allow_ticket_delete = 'on'"))
             await db.execute(delete(SvcEvent).where(SvcEvent.ticket_id.in_(ids)))
             await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
             from app.models.service_calls import SvcTemplate
@@ -3528,3 +3530,44 @@ def test_owner_2026_11_25_queue_urgency_files(env, monkeypatch, tmp_path):
     my = c.get("/api/service-calls/field/my", headers=h["worker"], params={"day": day}).json()
     assert my["day"] == day and [v["status"] for v in my["visits"]] == ["done", "cancelled"] and my["visits"][1]["can_edit"] is False
     assert c.get("/api/service-calls/field/my", headers=h["worker"]).json()["visits"] == []
+
+
+def test_owner_2026_11_26_cancelled_label_and_kept(env):
+    """Owner 2026-11-26: a ticket Priority cancelled shows Priority's own status («ביטול מהלקוח»), not «בוטלה» — the queue, the card,
+    the timeline; and tickets are kept forever — the database refuses to delete one."""
+    from sqlalchemy.exc import DBAPIError
+    from app.services.service_calls import settings as cfg2
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000361", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)))
+    c.portal.call(_run, "full", fake, now)
+    fake.put("SVT26000361", CALLSTATUSCODE="ביטול מהלקוח", ACTIVEFLAG="N", STATUSDATE=_t(now - timedelta(minutes=1)))
+    res, _ = c.portal.call(_run, "delta", fake, now + timedelta(minutes=3))
+    assert res["ok"]
+    t, ev = c.portal.call(_ticket, "SVT26000361")
+    assert t.state == "cancelled" and not t.prio_active and "state_from_priority" in ev
+    card = c.get("/api/service-calls/tickets/SVT26000361", headers=h["worker"]).json()
+    assert card["state"] == "cancelled" and card["state_label"] == "ביטול מהלקוח"
+    rows = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT26000361", "state": "", "active": "false"}).json()["rows"]
+    assert [r["state_label"] for r in rows] == ["ביטול מהלקוח"]
+
+    async def moved():
+        async with AsyncSessionLocal() as db:
+            e = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id, SvcEvent.kind == "state_from_priority"))).scalars().first()
+            return e.data
+    assert c.portal.call(moved)["after"] == "ביטול מהלקוח"
+    assert cfg2.state_label("cancelled", "מבוטלת", False) == "מבוטלת" and cfg2.state_label("cancelled", None, False) == "בוטלה"
+    assert cfg2.state_label("cancelled", "ביטול מהלקוח", True) == "בוטלה" and cfg2.state_label("closed", "נסגרה", False) == "נסגרה"
+
+    async def try_delete():
+        async with AsyncSessionLocal() as db:
+            try:
+                await db.execute(delete(SvcTicket).where(SvcTicket.docno == "SVT26000361"))
+                await db.commit()
+                return "deleted"
+            except DBAPIError as exc:
+                await db.rollback()
+                return str(exc)
+    assert "kept forever" in c.portal.call(try_delete)
+    assert c.portal.call(_ticket, "SVT26000361")[0] is not None
