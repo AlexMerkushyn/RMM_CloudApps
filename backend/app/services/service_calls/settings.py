@@ -248,6 +248,18 @@ def technician_of(login: Optional[str], rules: dict) -> Optional[str]:
     return None if not login or login in rules["unassigned_logins"] else login
 
 
+def state_label(state: Optional[str], prio_status: Optional[str] = None, prio_active: Optional[bool] = True) -> str:
+    """The state's name as shown. Owner 2026-11-26: a ticket cancelled in Priority carries Priority's own status — «ביטול מהלקוח»
+    (or «מבוטלת»), not the generic «בוטלה». The state stays «cancelled» (filters, reports and rules are unchanged)."""
+    if state == "cancelled" and prio_status and prio_active is False:
+        return prio_status
+    return STATES.get(state or "", state or "")
+
+
+def label_of(t: Any) -> str:
+    return state_label(t.state, getattr(t, "prio_status", None), getattr(t, "prio_active", True))
+
+
 def state_for(status: Optional[str], status_map: dict, active: bool = True) -> str:
     if status and status in status_map:
         return status_map[status]
@@ -358,7 +370,7 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
         if k in ug:
             out["urgency"][k] = bool(ug[k])
     hours = {}
-    for k, label in (("yellow_hours", "צהוב מ-"), ("red_hours", "אדום מ-")):
+    for k, label in (("yellow_hours", "«גבוהה» (חום) מ-"), ("red_hours", "«בהול» (אדום) מ-")):
         if k in ug:
             try:
                 n = int(ug[k])
@@ -372,7 +384,7 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
     if y < r:
         out["urgency"].update(yellow_hours=y, red_hours=r)
     elif strict:
-        raise SettingsError("דחיפות: השעות של «אדום» צריכות להיות יותר מאלה של «צהוב»")
+        raise SettingsError("דחיפות: השעות של «בהול» צריכות להיות יותר מאלה של «גבוהה»")
     if strict and out["survey"]["enabled"] and not out["survey"]["public_url"]:
         raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
     if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:

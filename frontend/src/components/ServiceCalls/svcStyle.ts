@@ -30,6 +30,7 @@ export const SVC = {
     mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
     ok: '#00733A',
     warn: '#B26A00',
+    brown: '#8B5A2B',          // «דחיפות» «גבוהה» (owner 2026-11-26)
     bad: '#D32F2F',
 };
 /** The outlined card every block of the module sits in. */

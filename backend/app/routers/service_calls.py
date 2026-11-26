@@ -213,7 +213,7 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "started_at": _iso(t.started_at), "prio_status": t.prio_status, "prio_status_at": _iso(t.prio_status_at),
         "prio_active": t.prio_active, "prio_technician": t.prio_technician, "technician_user": tech_user,
         "technician_assigned": cfg.technician_of(t.prio_technician, rules) is not None,
-        "prio_priority": t.prio_priority, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+        "prio_priority": t.prio_priority, "state": t.state, "state_label": cfg.label_of(t),
         "state_since": _iso(t.state_since), "owner": owner, "owner_id": str(t.owner_id) if t.owner_id else None, "vip": t.vip,
         "synced_at": _iso(t.synced_at), "version": t.version,
         "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
@@ -1062,7 +1062,7 @@ async def _mobiles(db: AsyncSession, employee_ids) -> dict:
 
 def _ticket_brief(t: SvcTicket, company: Optional[str], mobile: Optional[str] = None) -> dict:
     return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "contact_name": t.contact_name,
-            "contact_phone": t.contact_phone, "contact_mobile": mobile, "vip": t.vip, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+            "contact_phone": t.contact_phone, "contact_mobile": mobile, "vip": t.vip, "state": t.state, "state_label": cfg.label_of(t),
             "active": bool(t.prio_active), "started_at": _iso(t.started_at), "version": t.version}
 
 
@@ -1772,13 +1772,17 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
 # ---------- checklists, «נהלי עבודה» items, «פעולות מוכנות» (stage 2f) ----------
 
 async def _procedures(db: AsyncSession, t: SvcTicket, me: User) -> list[dict]:
-    """The ticket's own company's «נהלי עבודה» — only for who may read them (portfolio.work_procedures)."""
+    """The ticket's company's «נהלי עבודה» and its main company's (owner 2026-11-26, `company_tree`) — only for who may read them
+    (portfolio.work_procedures)."""
     from app.dependencies import user_can
     from app.models.work_procedure import WorkProcedure
+    from app.services import company_tree
     if not t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
         return []
-    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id == t.company_id).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
-    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in rows]
+    ids = await company_tree.with_ancestors(db, t.company_id)
+    rank = {cid: i for i, cid in enumerate(ids)}
+    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id.in_(ids)).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
+    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in sorted(rows, key=lambda p: rank[p.company_id])]
 
 
 class ChecklistIn(BaseModel):
@@ -1910,8 +1914,10 @@ async def ticket_checklist(docno: str, body: TicketChecklistIn, db: AsyncSession
             raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
         title, items = c.title, kits.normalize_items(c.items)
     elif body.procedure_id:
+        from app.services import company_tree
         p = await db.get(WorkProcedure, body.procedure_id)
-        if not p or p.company_id != t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
+        if (not p or not t.company_id or p.company_id not in await company_tree.with_ancestors(db, t.company_id)
+                or not user_can(me, "portfolio.work_procedures", "read")):
             raise HTTPException(status_code=404, detail="הנוהל לא נמצא")
         title = f"נוהל: {p.title}"
         items = [{"text": x, "required": False} for x in kits.procedure_items(p.content)] or [{"text": f"לעבור על הנוהל «{p.title[:200]}»", "required": False}]
@@ -2171,7 +2177,7 @@ async def company_view(company_id: UUID, active: Optional[bool] = None, page: in
         "agreement": current, "agreements": rows_ag,
         "can_open": user_can(me, "service_calls.work", "read"), "can_agreements": user_can(me, "service_calls.agreements", "read"),
         "total": total, "page": page, "page_size": page_size,
-        "rows": [{"docno": t.docno, "details": t.details, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state), "vip": t.vip,
+        "rows": [{"docno": t.docno, "details": t.details, "state": t.state, "state_label": cfg.label_of(t), "vip": t.vip,
                   "started_at": _iso(t.started_at), "state_since": _iso(t.state_since), "owner": o, "prio_status": t.prio_status,
                   "contact_name": t.contact_name if contacts else None, "sla": sla.brief(t.sla_status)} for t, o in rows],
     }
@@ -2203,7 +2209,7 @@ async def report_summary(date_from: Optional[date] = None, date_to: Optional[dat
 
 def _report_row(t: SvcTicket, company: Optional[str], owner: Optional[str], contacts: bool) -> dict:
     snap = t.sla or {}
-    return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+    return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "state": t.state, "state_label": cfg.label_of(t),
             "vip": t.vip, "owner": owner, "started_at": _iso(t.started_at), "closed_at": _iso(t.closed_at or (t.state_since if t.state in ("closed", "final") else None)),
             "first_response_at": _iso(t.first_response_at), "level": cfg.SLA_LEVELS.get(snap.get("level")) if snap else None,
             "contact_name": t.contact_name if contacts else None, "sla": sla.brief(t.sla_status)}
@@ -2378,7 +2384,7 @@ async def call_tickets(call_id: UUID, db: AsyncSession = Depends(get_db), me: Us
     c = await _call(db, call_id, me)
     rows = await svc_calls.tickets_for_call(db, c)
     linked = set((await db.execute(select(svc_calls.SvcCallLink.ticket_id).where(svc_calls.SvcCallLink.call_id == c.id))).scalars())
-    return {"tickets": [{"docno": t.docno, "details": t.details, "state_label": cfg.STATES.get(t.state, t.state), "vip": t.vip,
+    return {"tickets": [{"docno": t.docno, "details": t.details, "state_label": cfg.label_of(t), "vip": t.vip,
                          "started_at": _iso(t.started_at), "contact_name": t.contact_name, "linked": t.id in linked} for t in rows]}
 
 
@@ -2426,7 +2432,7 @@ async def device_history(docno: str, link_id: int, db: AsyncSession = Depends(ge
     if row is None or row.ticket_id != t.id:
         raise HTTPException(status_code=404, detail="המכשיר לא מקושר לקריאה")
     rows = await svc_assets.device_tickets(db, link_id)
-    return {"tickets": [{"docno": x.docno, "details": x.details, "state_label": cfg.STATES.get(x.state, x.state), "started_at": _iso(x.started_at),
+    return {"tickets": [{"docno": x.docno, "details": x.details, "state_label": cfg.label_of(x), "started_at": _iso(x.started_at),
                          "current": x.id == t.id} for x in rows]}
 
 

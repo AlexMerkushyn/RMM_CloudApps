@@ -96,8 +96,9 @@ def _apply(settings: dict, employee: Employee, data: Dict[str, Any], extra: Opti
                if f["visible"] and f["required"] and ef.plain_text(values.get(f["key"])) == "" and f["type"] != "checkbox"]
     if missing:
         problems.append("שדות חובה ריקים: " + ", ".join(missing))
-    if settings["display_name_fields"] != ["full_name"]:
-        employee.full_name = ef.display_name(settings, values) or employee.full_name or NO_NAME
+    composed = ef.display_name(settings, values)          # «שם פרטי» + «שם משפחה» when both are there (owner 2026-11-26)
+    if composed:
+        employee.full_name = composed
     elif not (employee.full_name or "").strip():
         employee.full_name = (employee.email or "").split("@")[0] or employee.username or NO_NAME
     return problems
@@ -578,8 +579,8 @@ async def save_settings(company_id: UUID, request: Request, db: AsyncSession = D
     names_changed = settings["display_name_fields"] != previous["display_name_fields"]
     company.employee_settings = settings
     flag_modified(company, "employee_settings")
-    if names_changed and settings["display_name_fields"] != ["full_name"]:
-        # the name is built from other fields now: rebuild it for everybody
+    if names_changed:
+        # the name parts are other fields now: rebuild the name of everybody who has both
         employees = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
         for e in employees:
             values = {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
@@ -606,7 +607,9 @@ def _read(filename: str, data: bytes, sheet: Optional[str], header_row: Optional
 async def import_preview(company_id: UUID, file: UploadFile = File(...), sheet: Optional[str] = Form(None),
                          header_row: Optional[int] = Form(None), db: AsyncSession = Depends(get_db),
                          _user: User = Depends(read_perm)):
-    """Columns of the file with sample values and the suggested portal field for each (nothing is saved)."""
+    """Columns of the file with sample values and the suggested portal field for each (nothing is saved). Also: can this
+    person compare with Microsoft 365 (`m365`, with the fields M365 fills and the company's remembered template) and tie
+    ScreenConnect / Acronis computers (`devices`) — owner 2026-11-26."""
     company = await _company(db, company_id)
     data = await file.read(ei.MAX_BYTES + 1)
     try:
@@ -624,8 +627,13 @@ async def import_preview(company_id: UUID, file: UploadFile = File(...), sheet: 
         filled = sum(1 for row in body if ef.plain_text(row[i]))
         columns.append({"index": i, "header": header, "samples": shown, "filled": filled,
                         "new_type": ef.guess_type(samples[i]), **suggestions[i]})
+    from app.services import employee_devices as devs
+    from app.services import employee_import_m365 as im
+    m365 = await im.availability(db, company_id, _user)
+    m365["fields"] = list(im.field_sources(settings)) if m365["available"] else []
+    m365["template"] = settings.get("import_m365") or {}
     return {"filename": file.filename, "sheets": names, "sheet": name, "header_row": hdr + 1, "rows": len(body),
-            "columns": columns, "settings": settings}
+            "columns": columns, "settings": settings, "m365": m365, "devices": await devs.rights(db, _user)}
 
 
 class MappingItem(BaseModel):
@@ -647,6 +655,15 @@ class ImportOptions(BaseModel):
     match_by: str = Field("auto", pattern="^(auto|email|phone|username|full_name)$")   # auto: e-mail → phone → name (2026-10-19)
     dry_run: bool = False
     remember: bool = True
+    # Microsoft 365 (owner 2026-11-26, only when ticked): new rows are compared with the company's M365 users; `m365_template` =
+    # {field key: file | m365 | none | file_m365 | m365_file} for every row, `m365_rows` = {row: {field key: file | m365 | none,
+    # "__link__": "no"}} what a person changed in one row (services/employee_import_m365.py)
+    m365: bool = False
+    m365_template: Dict[str, str] = Field(default_factory=dict)
+    m365_rows: Dict[str, Dict[str, str]] = Field(default_factory=dict)
+    # computers for the new rows (owner 2026-11-26): {row: [{session_id, mode: share | move}]}, and ScreenConnect → Acronis
+    devices: Dict[str, List[Dict[str, Optional[str]]]] = Field(default_factory=dict)
+    pairs: Dict[str, Optional[str]] = Field(default_factory=dict)
 
 
 def _norm_key(v: Any) -> str:
@@ -712,6 +729,19 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
             added_options.setdefault(field["label"], []).append(text)
 
     existing = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+    from app.services import employee_devices as devs
+    from app.services import employee_import_m365 as im
+    matcher = None
+    template = {k: v for k, v in opts.m365_template.items() if v in ef.SOURCE_MODES}
+    if opts.m365:
+        avail = await im.availability(db, company_id, user)
+        if not avail["available"]:
+            raise HTTPException(status_code=403, detail=avail["reason"])
+        matcher = await im.Matcher.load(db, company_id, existing, settings)
+    if opts.devices or opts.pairs:
+        can = await devs.rights(db, user)
+        if not can["sc"] or (opts.pairs and not can["acronis"]):
+            raise HTTPException(status_code=403, detail="אין הרשאה לשייך מחשבים (ScreenConnect / Acronis)")
     from app.services import employee_proposals as prop
     pctx = await prop.load_context(db, settings)
     # e-mail / user name may live in the company's own fields ("מייל" with the system e-mail hidden)
@@ -801,7 +831,7 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
         if not builtin and not extra and terminated is None:
             continue
         values = dict(builtin) | dict(extra)
-        name = ef.display_name(settings, values) if settings["display_name_fields"] != ["full_name"] else ef.plain_text(builtin.get("full_name"))
+        name = ef.display_name(settings, values) or ef.plain_text(builtin.get("full_name"))
         target, matched_by = find_target(values, name)
         dup_key = next((f"{k}:{key_of(values, k, name)}" for k in match_keys if k != "phone" and key_of(values, k, name)), None)
         entry = {"row": n, "name": name or ef.plain_text(builtin.get("email")) or ef.plain_text(builtin.get("username")) or NO_NAME,
@@ -873,6 +903,25 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                     await links.suggest(db, company_id, target, how, values=links.values_of(row_probe), known=known_pairs)
         else:
             new = Employee(company_id=company_id, extra_data={}, source="excel")
+            m365_user = m365_values = None
+            if matcher is not None:
+                m365_user, how, note = matcher.find(values, name, n)
+                if note:
+                    problems.append(note)
+                row_choice = opts.m365_rows.get(str(n)) or {}
+                if m365_user is not None:
+                    m365_values = matcher.values(m365_user)
+                    rejected = row_choice.get(im.LINK) == "no"
+                    chosen, fields_report = im.choose(settings, values, {} if rejected else m365_values, template, row_choice)
+                    entry["m365"] = {"id": m365_user.object_id, "name": m365_user.display_name, "upn": m365_user.upn,
+                                     "by": em.HOW.get(how, how), "rejected": rejected, "fields": fields_report}
+                    if rejected:
+                        m365_user = None
+                    else:
+                        builtin = {k: v for k, v in chosen.items() if k in ef.BUILTIN_KEYS}
+                        extra = {k: v for k, v in chosen.items() if k not in ef.BUILTIN_KEYS}
+            entry["who"] = {"email": ef.plain_text(builtin.get("email") or extra.get(match_field["email"]) or ""),
+                            "username": ef.plain_text(builtin.get("username") or extra.get(match_field["username"]) or "")}
             data = {k: builtin.get(k) for k in ef.BUILTIN_KEYS}
             data["terminated_date"] = terminated
             missing = _apply(settings, new, data, extra, partial=False)
@@ -883,9 +932,17 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                 entry.update(action="create", name=new.full_name)
                 counts["create"] += 1
                 if not opts.dry_run:
+                    if m365_user is not None:
+                        im.link_new(new, m365_user, m365_values, dict(builtin) | dict(extra), settings, user.username)
                     db.add(new)
                     await db.flush()
-                    hist.changed(db, new, {}, "excel", user.username, "create", settings, note=f"ייבוא Excel: {file.filename}, שורה {n}")
+                    hist.changed(db, new, {}, "excel", user.username, "create", settings, note=f"ייבוא Excel: {file.filename}, שורה {n}"
+                                 + (f"; קושר למשתמש Microsoft 365 «{m365_user.upn}»" if m365_user is not None else ""))
+                    for d in opts.devices.get(str(n)) or []:
+                        try:
+                            await devs.link(db, company_id, new, str(d.get("session_id") or ""), d.get("mode") or "share", user.username)
+                        except devs.DeviceError as exc:
+                            entry["problems"].append(f"מחשב: {exc.detail if isinstance(exc.detail, str) else 'לא שויך'}")
                     for k in index:
                         kv = key_of(values_of(new), k, new.full_name)
                         if kv:
@@ -893,17 +950,26 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
         report.append(entry)
 
     if not opts.dry_run:
+        for sid, rid in opts.pairs.items():
+            try:
+                await devs.pair(db, company_id, sid, rid, user.username)
+            except devs.DeviceError as exc:
+                report.append({"row": 0, "name": "Acronis", "action": "error", "reason": str(exc.detail), "problems": []})
         if opts.remember:
             memory = settings.setdefault("import_mappings", {})
             for i, key in mapping.items():
                 if headers[i]:
                     memory[ef._norm(headers[i])] = key
+            if opts.m365:
+                settings["import_m365"] = template
         company.employee_settings = settings
         flag_modified(company, "employee_settings")
         await db.commit()
         await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_IMPORT", module="portfolio.employees",
                               target_id=str(company_id), status=200, ip_address=client_ip(request),
                               details={"file": file.filename, **counts, "new_fields": [f["label"] for f in new_fields]})
+    if matcher is not None:
+        counts["m365"] = sum(1 for r in report if r.get("m365") and not r["m365"]["rejected"])
     return {"dry_run": opts.dry_run, "counts": counts, "rows": report[:500], "total_rows": len(report),
             "new_fields": [f["label"] for f in new_fields], "added_options": added_options,
             "warnings": sum(1 for r in report if r["problems"])}

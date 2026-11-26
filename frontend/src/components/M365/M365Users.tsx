@@ -1,15 +1,17 @@
 /**
  * Users of one tenant or of all of them: search, quick filters (without 2FA, inactive, admins, blocked with a license,
- * product), a grid with licenses / 2FA / activity / mailbox, and a drawer with everything about one user.
+ * product), a grid with licenses / 2FA / activity / mailbox, and a drawer with everything about one user. «ייצוא» (owner 2026-11-26)
+ * downloads exactly the rows on the screen — Excel or CSV, built by the server from our copy.
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
-    Alert, Box, Chip, Divider, Drawer, IconButton, InputAdornment, MenuItem, Paper, Table, TableBody, TableCell, TableRow, TextField,
+    Alert, Box, Button, Chip, Divider, Drawer, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Table, TableBody, TableCell, TableRow, TextField,
     ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
-import { AdminPanelSettings as AdminIcon, Close as CloseIcon, Search as SearchIcon } from '@mui/icons-material';
+import { AdminPanelSettings as AdminIcon, Close as CloseIcon, FileDownloadOutlined as DownloadIcon, Search as SearchIcon } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { M365UserRow } from '../../types/m365';
 import { apiErrorText } from '../../utils/passwords';
@@ -30,6 +32,9 @@ export const M365Users: React.FC<{ tenant?: number; height?: string; initialQuic
     const [kind, setKind] = useState('people');
     const [product, setProduct] = useState('');
     const [open, setOpen] = useState<M365UserRow | null>(null);
+    const { enqueueSnackbar } = useSnackbar();
+    const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
+    const [exporting, setExporting] = useState(false);
     useEffect(() => { api.m365Users(tenant).then(setRows).catch(e => setError(apiErrorText(e, 'טעינת המשתמשים נכשלה'))); }, [tenant]);
     const products = useMemo(() => [...new Set((rows || []).flatMap(r => r.licenses.filter(l => !l.free).map(l => l.name)))].sort(), [rows]);
     const shown = useMemo(() => {
@@ -90,6 +95,25 @@ export const M365Users: React.FC<{ tenant?: number; height?: string; initialQuic
                     </TextField>
                 )}
                 <Typography variant="body2" color="text.secondary">{shown.length} מתוך {rows?.length ?? 0}</Typography>
+                <Box sx={{ flex: 1 }} />
+                <Tooltip title="הורדת המשתמשים שבטבלה (לפי החיפוש והסינון) — עם רישיונות, 2FA, פעילות ותיבת דואר">
+                    <span><Button size="small" variant="outlined" startIcon={<DownloadIcon />} disabled={!shown.length || exporting}
+                        onClick={e => setExportAnchor(e.currentTarget)} data-testid="m365-users-export">ייצוא ל-Excel</Button></span>
+                </Tooltip>
+                <Menu anchorEl={exportAnchor} open={!!exportAnchor} onClose={() => setExportAnchor(null)}>
+                    {(['xlsx', 'csv'] as const).map(fmt => (
+                        <MenuItem key={fmt} data-testid={`m365-users-export-${fmt}`} onClick={async () => {
+                            setExportAnchor(null);
+                            setExporting(true);
+                            try { await api.m365UsersExport(shown.map(r => r.id), fmt, tenant); }
+                            catch (e) { enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }); }
+                            finally { setExporting(false); }
+                        }}>
+                            <ListItemIcon><DownloadIcon fontSize="small" /></ListItemIcon>
+                            <ListItemText>{fmt === 'xlsx' ? 'Excel ‏(‎.xlsx)' : 'CSV'}</ListItemText>
+                        </MenuItem>
+                    ))}
+                </Menu>
             </Box>
             <Box sx={{ height, minHeight: 380 }} data-testid="m365-users">
                 <DataGrid rows={shown} columns={cols} loading={!rows} density="compact" getRowHeight={() => 'auto'} disableRowSelectionOnClick

@@ -85,10 +85,10 @@ export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full
     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 0.5, fontSize: 13.5, color: 'text.secondary' }}>
         {t.urgency && <span><UrgencyChip docno={t.docno} u={t.urgency} can={!!t.can_urgency} onChanged={onReload} /></span>}
         <span>{t.company_id && t.company
-            ? <Link component={RouterLink} to={`/portfolio/${t.company_id}`}>{t.company}</Link>
+            ? <Link component={RouterLink} to={`/portfolio/${t.company_id}`} data-testid="svc-company-link">{t.company}</Link>
             : (t.company || t.cust_des || '—')}</span>
         {(t.employee || t.contact_name) && <span>· {t.employee && t.company_id
-            ? <><Link component={RouterLink} to={`/portfolio/${t.company_id}/employees`}>{t.employee.name}</Link>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
+            ? <><Link component={RouterLink} to={`/portfolio/${t.company_id}/employees?emp=${t.employee.id}`} data-testid="svc-contact-employee">{t.employee.name}</Link>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
             : t.contact_name}</span>}
         {(t.contact_mobile || t.contact_phone) && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>· <Tooltip describeChild title={t.contact_mobile ? 'נייד של איש הקשר (מ«עובדים»)' + (t.contact_phone && t.contact_phone !== t.contact_mobile ? ` · בקריאה: ${t.contact_phone}` : '') : 'הטלפון שבקריאה ב-Priority'}>
             <bdi dir="ltr" data-testid="svc-contact-phone">{t.contact_mobile || t.contact_phone}</bdi></Tooltip> <DialButton t={t} onDone={onReload} round /></Box>}

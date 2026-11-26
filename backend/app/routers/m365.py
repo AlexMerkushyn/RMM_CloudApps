@@ -520,6 +520,35 @@ async def users(tenant: Optional[int] = None, include_deleted: bool = False, db:
     return [rp.user_row(u, data) for u in data["users"] if include_deleted or u.deleted_at is None]
 
 
+class UsersExportIn(BaseModel):
+    ids: Optional[list[int]] = Field(None, max_length=50000)       # the rows the screen shows (its filters); None = every user
+    title: Optional[str] = Field(None, max_length=200)
+
+
+@router.post("/users/export")
+async def users_export(body: UsersExportIn, request: Request, fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"), tenant: Optional[int] = None,
+                       db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    """«ייצוא ל-Excel» of «משתמשים» (owner 2026-11-26): exactly the rows on the screen (`ids` of its filters), the columns of the
+    «כל המשתמשים» report, only our copy (no call to Microsoft), cells through `safe_row`; audited (personal data)."""
+    _scope(user, tenant)
+    data = await rp.load(db, tenant)
+    rep = rp.build("users", data)
+    if body.ids is not None:
+        wanted = set(body.ids)
+        rep["rows"] = [r for r in rep["rows"] if r.get("id") in wanted]
+        rep["count"] = len(rep["rows"])
+    scope = next(iter(data["company"].values())) if tenant and data["company"] else "כל הלקוחות"
+    rep["title"] = (body.title or "").strip() or "משתמשי Microsoft 365"
+    name = f"{rep['title']} - {scope} - {datetime.now().strftime('%Y-%m-%d')}"
+    await _audit(request, user, "M365_USERS_EXPORT", {"rows": rep["count"], "format": fmt, "scope": scope},
+                 str(tenant) if tenant else None)
+    if fmt == "csv":
+        out, media = rp.to_csv(rep), "text/csv; charset=utf-8"
+    else:
+        out, media = rp.to_xlsx(rep, scope), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(out, media_type=media, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.{fmt}"})
+
+
 @router.get("/licenses")
 async def licenses(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
     _scope(user, tenant)

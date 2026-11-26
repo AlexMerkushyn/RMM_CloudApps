@@ -115,3 +115,60 @@ def test_work_procedures(ctx, monkeypatch):
     assert client.delete(f"{base}/{p['id']}", headers=h["reader"]).status_code == 403
     assert client.delete(f"{base}/{p['id']}", headers=h["writer"]).status_code == 200
     assert client.get("/api/work-procedures/mine", headers=h["reader"]).json() == []
+
+
+async def _family():
+    async with AsyncSessionLocal() as db:
+        main = Company(name=PREFIX + "_main", slug=PREFIX + "-main")
+        db.add(main)
+        await db.flush()
+        child = Company(name=PREFIX + "_child", slug=PREFIX + "-child", parent_id=main.id)
+        db.add(child)
+        await db.flush()
+        grandchild = Company(name=PREFIX + "_grand", slug=PREFIX + "-grand", parent_id=child.id)
+        db.add(grandchild)
+        await db.commit()
+        return str(main.id), str(child.id), str(grandchild.id)
+
+
+def test_main_company_procedures_shown_in_children(ctx, monkeypatch):
+    """Owner 2026-11-26: every procedure of the main company is shown in its child companies too — read and approve there,
+    edited / ordered / deleted only in its own company; an unrelated company does not see it."""
+    client, cid, h, ids = ctx
+    import app.routers.internal_kms as kms
+
+    async def fake_mail(db, to, subject, html):
+        return None
+    monkeypatch.setattr(kms, "_mail", fake_mail)
+    main, child, grand = client.portal.call(_family)
+    r = client.post(f"/api/companies/{main}/work-procedures", headers=h["writer"],
+                    json={"level": "important", "title": "נוהל של הראשית", "content": "<p>לכולם</p>", "assignees": [ids["reader"]]})
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    own = client.post(f"/api/companies/{child}/work-procedures", headers=h["writer"], json={"level": "important", "title": "נוהל של הבת"}).json()
+
+    rows = client.get(f"/api/companies/{child}/work-procedures", headers=h["writer"]).json()
+    assert [x["title"] for x in rows] == ["נוהל של הבת", "נוהל של הראשית"]          # own first
+    inh = rows[1]
+    assert inh["inherited"] == {"company_id": main, "company": PREFIX + "_main"} and inh["can_edit"] is False
+    assert rows[0]["inherited"] is None and rows[0]["can_edit"] is True
+    # a grandchild sees it too; the main company itself shows it as its own; an unrelated company does not
+    assert any(x["id"] == pid and x["inherited"]["company_id"] == main for x in client.get(f"/api/companies/{grand}/work-procedures", headers=h["reader"]).json())
+    assert next(x for x in client.get(f"/api/companies/{main}/work-procedures", headers=h["writer"]).json() if x["id"] == pid)["inherited"] is None
+    assert all(x["id"] != pid for x in client.get(f"/api/companies/{cid}/work-procedures", headers=h["writer"]).json())
+    assert client.get(f"/api/companies/{cid}/work-procedures/{pid}", headers=h["reader"]).status_code == 404
+
+    # read and approve from the child
+    one = client.get(f"/api/companies/{child}/work-procedures/{pid}", headers=h["reader"])
+    assert one.status_code == 200 and "לכולם" in one.json()["content"] and one.json()["inherited"]["company_id"] == main
+    ok = client.post(f"/api/companies/{child}/work-procedures/{pid}/confirm", headers=h["reader"], json={"status": "confirmed"})
+    assert ok.status_code == 200 and ok.json()["ok"] is True
+
+    # never changed from the child
+    assert client.put(f"/api/companies/{child}/work-procedures/{pid}", headers=h["writer"], json={"title": "x"}).status_code == 404
+    assert client.delete(f"/api/companies/{child}/work-procedures/{pid}", headers=h["writer"]).status_code == 404
+    assert client.put(f"/api/companies/{child}/work-procedures/order", headers=h["writer"],
+                      json=[{"id": pid, "level": "critical", "order": 1}]).status_code == 404
+    assert client.put(f"/api/companies/{child}/work-procedures/order", headers=h["writer"],
+                      json=[{"id": own["id"], "level": "important", "order": 1}]).status_code == 200
+    assert client.get(f"/api/companies/{main}/work-procedures/{pid}", headers=h["writer"]).json()["title"] == "נוהל של הראשית"

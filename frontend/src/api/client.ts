@@ -38,7 +38,15 @@ export interface EmpImportPreview {
     rows: number;
     columns: EmpImportColumn[];
     settings: EmpSettings;
+    /** owner 2026-11-26: can this person compare the new rows with Microsoft 365 (and why not), the fields M365 fills, the
+     *  company's remembered template; can they tie ScreenConnect / Acronis computers */
+    m365?: { available: boolean; reason: string | null; users: number; fields: string[]; template: Record<string, EmpSourceMode> };
+    devices?: EmpDeviceRights;
 }
+/** where a field of a new row comes from (services/employee_import_m365.py) */
+export type EmpSourceMode = 'file' | 'm365' | 'none' | 'file_m365' | 'm365_file';
+export type EmpSourceSide = 'file' | 'm365' | 'none';
+export interface EmpImportM365Field { key: string; label: string; file: string; m365: string; choice: EmpSourceSide; manual: boolean }
 export interface EmpImportOptions {
     sheet?: string | null;
     header_row?: number | null;
@@ -50,7 +58,25 @@ export interface EmpImportOptions {
     remember?: boolean;
     /** what a person chose for a matched row in the check step: {row: {action, choices}} */
     decisions?: Record<string, EmpImportDecision>;
+    /** Microsoft 365 (owner 2026-11-26): off unless ticked; the template for every row, a row's choices by hand
+     *  ({row: {field: side, __link__: 'no'}}) */
+    m365?: boolean;
+    m365_template?: Record<string, EmpSourceMode>;
+    m365_rows?: Record<string, Record<string, string>>;
+    /** computers for the new rows and ScreenConnect → Acronis pairs (owner 2026-11-26) */
+    devices?: Record<string, { session_id: string; mode: 'share' | 'move' }[]>;
+    pairs?: Record<string, string | null>;
 }
+/** employees ↔ ScreenConnect computers ↔ Acronis machines (owner 2026-11-26, routers/employee_devices.py) */
+export interface EmpDeviceRights { sc: boolean; acronis: boolean }
+export interface EmpAcronisMachine { resource_id: string; name: string | null; status?: string | null; online?: boolean | null; os_name?: string | null;
+    last_backup?: string | null; last_success?: string | null; gone?: boolean; sc_session_id?: string | null }
+export interface EmpScMachine {
+    session_id: string; name: string | null; machine_name: string | null; user_name: string | null; status: string; os_name: string | null;
+    serial: string | null; model: string | null; is_server: boolean; last_connected_at: string | null; removed: boolean;
+    employees: string[]; acronis?: EmpAcronisMachine | null; acronis_guess?: string | null;
+}
+export interface EmpDevices { rights: EmpDeviceRights; links: Record<string, string[]>; machines: EmpScMachine[]; acronis: EmpAcronisMachine[] }
 export interface EmpImportDecision { action: 'merge' | 'separate' | 'skip'; choices?: Record<string, string> }
 export interface EmpImportRow {
     row: number; name: string; action: 'create' | 'update' | 'skip' | 'error' | 'suggest' | 'merge' | 'same'; reason?: string; problems: string[];
@@ -59,10 +85,14 @@ export interface EmpImportRow {
     /** the existing employee found (owner 2026-10-19: by e-mail → phone → name) and what changes in it, field by field */
     match?: { id: string; name: string; by: string };
     changes?: { label: string; old: string; new: string; priority: boolean }[];
+    /** a new row that looks like a Microsoft 365 user (only with m365) — the source of every field */
+    m365?: { id: string; name: string | null; upn: string | null; by: string; rejected: boolean; fields: EmpImportM365Field[] };
+    /** a new row's e-mail / user name — to suggest its computer */
+    who?: { email: string; username: string };
 }
 export interface EmpImportResult {
     dry_run: boolean;
-    counts: { create: number; update: number; skip: number; error: number; suggest?: number; merge?: number; same?: number };
+    counts: { create: number; update: number; skip: number; error: number; suggest?: number; merge?: number; same?: number; m365?: number };
     rows: EmpImportRow[];
     total_rows: number;
     new_fields: string[];
@@ -497,6 +527,8 @@ export type WpLevel = 'critical' | 'important' | 'other';
 export interface WorkProcedure {
     id: string; company_id: string; level: WpLevel; title: string; order: number; updated_at: string | null; updated_by: string | null;
     confirm_due_at: string | null; has_quiz: boolean; can_edit: boolean;
+    /** a procedure of the company's main company (owner 2026-11-26) — read-only here */
+    inherited?: { company_id: string; company: string } | null;
     my: { status: 'pending' | 'confirmed' | 'question'; comment: string | null; attempts: number } | null;
     confirmations?: { total: number; confirmed: number; question: number; pending: number };
     content?: string; confirm_quiz?: { q: string; options: string[]; correct?: number }[]; assignees?: string[];
@@ -842,6 +874,14 @@ export const api = {
         if (headerRow) form.append('header_row', String(headerRow));
         return client.post<EmpImportPreview>(`/companies/${companyId}/employees/import/preview`, form).then(r => r.data);
     },
+    employeeDevices: (companyId: string) => client.get<EmpDevices>(`/companies/${companyId}/employees/devices`).then(r => r.data),
+    /** 409 {detail: {code: 'device_taken', computer, employees}} — the computer is someone else's: ask share / move */
+    linkEmployeeDevice: (companyId: string, employeeId: string, sessionId: string, mode?: 'share' | 'move') =>
+        client.post<{ ok: boolean; moved_from: string[] }>(`/companies/${companyId}/employees/devices/link`, { employee_id: employeeId, session_id: sessionId, mode }).then(r => r.data),
+    unlinkEmployeeDevice: (companyId: string, employeeId: string, sessionId: string) =>
+        client.post(`/companies/${companyId}/employees/devices/unlink`, { employee_id: employeeId, session_id: sessionId }).then(r => r.data),
+    pairAcronis: (companyId: string, sessionId: string, resourceId: string | null) =>
+        client.put(`/companies/${companyId}/employees/devices/acronis`, { session_id: sessionId, resource_id: resourceId }).then(r => r.data),
     runEmployeeImport: (companyId: string, file: File, options: EmpImportOptions) => {
         const form = new FormData();
         form.append('file', file);
@@ -1121,6 +1161,16 @@ export const api = {
         const a = document.createElement('a');
         a.href = url;
         a.download = `${title}.${fmt}`;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
+    /** «ייצוא» of «משתמשים» — the rows on the screen (owner 2026-11-26) */
+    m365UsersExport: async (ids: number[], fmt: 'xlsx' | 'csv', tenant?: number) => {
+        const r = await client.post('/m365/users/export', { ids }, { params: { fmt, ...(tenant ? { tenant } : {}) }, responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `משתמשי Microsoft 365 - ${new Date().toISOString().slice(0, 10)}.${fmt}`;
         a.click();
         window.URL.revokeObjectURL(url);
     },

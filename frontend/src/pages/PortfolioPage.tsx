@@ -133,6 +133,12 @@ export const PortfolioPage = () => {
     // If path not found or module disabled, fallback to home (index 0)
     const effectiveTabIndex = currentTabIndex === -1 ? 0 : currentTabIndex;
 
+    // /portfolio/<id> without a tab (a link from a ticket / a call) → the company's first tab
+    const bareCompany = !!id && /^\/portfolio\/[^/]+\/?$/.test(location.pathname);
+    useEffect(() => {
+        if (bareCompany) navigate(`/portfolio/${id}/${defaultTabPath}${location.search}`, { replace: true });
+    }, [bareCompany, id, defaultTabPath, location.search, navigate]);
+
     const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
         if (!id) return;
         const targetTab = visibleTabs[newValue];

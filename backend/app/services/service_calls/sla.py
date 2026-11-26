@@ -346,7 +346,7 @@ async def evaluate(db: AsyncSession, now: Optional[datetime] = None, only: Optio
             for pct in [*warn, 100]:
                 if st["pct"] < pct or (pct < 100 and st.get("met_at")):
                     continue
-                data = {"state": t.state, "state_label": cfg.STATES.get(t.state), "wait_reason": t.wait_reason, "owner_id": str(t.owner_id) if t.owner_id else None,
+                data = {"state": t.state, "state_label": cfg.label_of(t), "wait_reason": t.wait_reason, "owner_id": str(t.owner_id) if t.owner_id else None,
                         "target": st["target"], "unit": st["unit"], "level": (t.sla or {}).get("level")}
                 res = await db.execute(pg_insert(SvcSlaMark).values(ticket_id=t.id, target=key, pct=pct, at=now, data=data)
                                        .on_conflict_do_nothing(constraint="uq_svc_sla_mark").returning(SvcSlaMark.id))

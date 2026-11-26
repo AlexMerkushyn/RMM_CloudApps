@@ -96,7 +96,7 @@ async def my_day(db: AsyncSession, user: User) -> dict:
                                .where(SvcVisit.technician_id == user.id, SvcVisit.trip_date == today_il()).order_by(SvcVisit.order_no))).all()
     return {
         "day": today_il().isoformat(), "total_min": total, "time": time_rows, "gaps": gaps,
-        "tickets": [{"docno": t.docno, "details": t.details, "company": t.cust_des, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+        "tickets": [{"docno": t.docno, "details": t.details, "company": t.cust_des, "state": t.state, "state_label": cfg.label_of(t),
                      "vip": t.vip, "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
                      "follow_up_at": t.follow_up_at.isoformat() if t.follow_up_at else None} for t in tickets],
         "tasks": [{"id": k.id, "title": k.title, "docno": t.docno, "due_at": k.due_at.isoformat() if k.due_at else None, "required": k.required,

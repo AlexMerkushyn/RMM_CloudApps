@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, LargeBinary, Boolean, Column, String, ForeignKey, DateTime, Text, func
+from sqlalchemy import BigInteger, LargeBinary, Boolean, Column, String, ForeignKey, DateTime, Text, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 import uuid
@@ -125,3 +125,28 @@ class EmployeeHistory(Base):
     action = Column(String(24), nullable=False)
     changes = Column(JSONB, nullable=True)
     note = Column(Text, nullable=True)
+
+
+class EmployeeDevice(Base):
+    """An employee ↔ a ScreenConnect computer (owner 2026-11-26). Shared computers have a row per employee; nothing is written
+    to ScreenConnect (services/employee_devices.py)."""
+    __tablename__ = "employee_devices"
+    __table_args__ = (UniqueConstraint("employee_id", "sc_session_id", name="uq_employee_device"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id = Column(UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    sc_session_id = Column(String(36), nullable=False, index=True)
+    linked_by = Column(String(255), nullable=True)
+    linked_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class DevicePair(Base):
+    """A ScreenConnect computer ↔ the Acronis machine of the same computer, one to one (owner 2026-11-26)."""
+    __tablename__ = "device_pairs"
+
+    sc_session_id = Column(String(36), primary_key=True)
+    acr_resource_id = Column(String(64), nullable=False, unique=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    linked_by = Column(String(255), nullable=True)
+    linked_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

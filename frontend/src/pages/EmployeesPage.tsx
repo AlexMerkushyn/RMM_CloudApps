@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link as RouterLink, useParams, useSearchParams } from 'react-router-dom';
-import { DataGrid, type GridColDef, type GridRenderCellParams, type GridRowSelectionModel } from '@mui/x-data-grid';
+import { DataGrid, gridExpandedSortedRowIdsSelector, useGridApiRef, type GridColDef, type GridRenderCellParams, type GridRowSelectionModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
     Alert, Badge, Box, Button, Chip, CircularProgress, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
@@ -23,6 +23,7 @@ import {
     HourglassTop as PendingIcon, TaskAlt as ApprovedIcon, History as HistoryIcon, Password as PasswordIcon, MailOutline as MailIcon, PendingActions as StWaitingIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
+import { DevicesCell, EmployeeDevicesDialog } from '../components/Employees/EmployeeDevices';
 import { ExcelSourceIcon, M365SourceIcon, PrioritySourceIcon } from '../components/Employees/sourceIcons';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
 import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
@@ -30,7 +31,7 @@ import type { EmpView } from '../components/Employees/employeeFields';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { useSnackbar } from 'notistack';
-import { api, type Company, type EmpWaiting, type Employee } from '../api/client';
+import { api, type Company, type EmpDevices, type EmpWaiting, type Employee } from '../api/client';
 import { MergeDialog, type MergeTarget } from '../components/Employees/MergeDialog';
 import { EmployeeMailDialog } from '../components/Employees/EmployeeMailDialog';
 import { ConflictDialog, HiddenDialog, HistoryDialog, SuggestionsDialog } from '../components/Employees/EmployeeSyncDialogs';
@@ -168,6 +169,13 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [hiddenOpen, setHiddenOpen] = useState(false);
     const [mailOpen, setMailOpen] = useState(false);
     const [historyFor, setHistoryFor] = useState<Employee | null>(null);
+    // computers (owner 2026-11-26): ScreenConnect ↔ employees, Acronis ↔ ScreenConnect — the column shows only with the ScreenConnect right
+    const [devices, setDevices] = useState<EmpDevices | null>(null);
+    const [devicesFor, setDevicesFor] = useState<Employee | null>(null);
+    const loadDevices = useCallback(() => {
+        if (company) api.employeeDevices(company.id).then(setDevices).catch(() => setDevices(null));
+    }, [company]);
+    useEffect(() => { loadDevices(); }, [loadDevices, employees]);        // again after every reload (a merge moves computers)
     const changesRef = React.useRef(-1);        // the «changes» count the list was read with (the minute check below)
     const load = useCallback(async () => {
         if (!company) return;
@@ -236,6 +244,28 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             return [e.full_name, ...visible.map(f => formatValue(f, fieldValue(e, f)))].some(v => String(v || '').toLowerCase().includes(q));
         });
     }, [employees, search, status, visible]);
+
+    // ?emp=<id> — the contact's link in a ticket (owner 2026-11-26): that employee is shown (search / status cleared if they
+    // hide it), the grid goes to its page and scrolls to it, and the row stays marked
+    const focusId = searchParams.get('emp');
+    const gridApi = useGridApiRef();
+    const focusDone = React.useRef<string | null>(null);
+    useEffect(() => {
+        if (!focusId || focusDone.current === focusId || loading) return;
+        if (!employees.some(e => e.id === focusId)) return;
+        if (!rows.some(r => r.id === focusId)) { setSearch(''); setStatus('all'); return; }
+        focusDone.current = focusId;
+        const go = () => {
+            const api = gridApi.current;
+            if (!api) return;
+            const idx = gridExpandedSortedRowIdsSelector(gridApi).indexOf(focusId);
+            if (idx < 0) return;
+            const size = api.state.pagination.paginationModel.pageSize;
+            api.setPage(Math.floor(idx / size));
+            setTimeout(() => api.scrollToIndexes({ rowIndex: idx }), 50);
+        };
+        setTimeout(go, 50);
+    }, [focusId, loading, employees, rows, gridApi]);
 
     const selectedIds = useMemo(() => {
         if (selection.type === 'exclude') return rows.map(r => r.id).filter(id => !selection.ids.has(id));
@@ -470,6 +500,15 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 );
             },
         },
+        ...(devices?.rights.sc ? [{
+            field: 'devices', headerName: 'מחשבים', description: 'מחשבי ScreenConnect של העובד, וגיבוי Acronis של המחשב', width: 96, sortable: true,
+            valueGetter: (_v: unknown, row: Employee) => (devices.links[row.id] || []).length,
+            renderCell: (p: GridRenderCellParams) => {
+                const e = p.row as Employee;
+                const ids = devices.links[e.id] || [];
+                return <DevicesCell machines={devices.machines.filter(m => ids.includes(m.session_id))} canOpen onOpen={() => setDevicesFor(e)} />;
+            },
+        } as GridColDef] : []),
         {
             field: 'status', headerName: 'סטטוס', width: 130,
             valueGetter: (_v: unknown, row: Employee) => (row.terminated_date ? 1 : 0),
@@ -493,7 +532,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             ),
         } as GridColDef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [colFields, canEdit, canSeePw, canPw, canApprove, syncModuleOn, company, waiting, pushing]);
+    ], [colFields, canEdit, canSeePw, canPw, canApprove, syncModuleOn, company, waiting, pushing, devices]);
 
     if (!company || !settings) {
         return <Box display="flex" justifyContent="center" mt={6}>{loading || !company ? <CircularProgress /> : null}</Box>;
@@ -625,13 +664,16 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         rowSelectionModel={selection}
                         onRowSelectionModelChange={setSelection}
                         onRowDoubleClick={p => canEdit && setEditing(p.row as Employee)}
-                        getRowClassName={p => ((p.row as Employee).delete_due_at ? 'emp-del' : (p.row as Employee).terminated_date ? 'emp-left' : '')}
+                        apiRef={gridApi}
+                        getRowClassName={p => [(p.row as Employee).delete_due_at ? 'emp-del' : (p.row as Employee).terminated_date ? 'emp-left' : '',
+                            p.id === focusId ? 'emp-focus' : ''].filter(Boolean).join(' ')}
                         initialState={{ pagination: { paginationModel: { pageSize: 50 } } }}
                         pageSizeOptions={[25, 50, 100]}
                         localeText={{ ...heIL.components.MuiDataGrid.defaultProps.localeText,
                             noRowsLabel: employees.length ? 'אין עובדים מתאימים' : 'אין עדיין עובדים — הוסיפו עובד או ייבאו מ-Excel' }}
                         sx={{ border: 0, '& .emp-left': { bgcolor: 'rgba(225, 29, 72, 0.05)', color: 'text.secondary' },
                             '& .emp-del': { bgcolor: 'rgba(245, 158, 11, 0.10)', color: 'text.secondary', textDecoration: 'line-through' },
+                            '& .emp-focus, & .emp-focus:hover': { bgcolor: 'rgba(250, 204, 21, 0.28)', boxShadow: 'inset 4px 0 0 #f59e0b', fontWeight: 600 },
                             '& .MuiDataGrid-columnHeaderTitle': { fontWeight: 700 } }}
                     />
                 </Paper>
@@ -671,8 +713,10 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     recipients={employees.filter(e => selectedIds.includes(e.id)).map(e => ({ id: e.id, full_name: e.full_name, email: e.email }))} />}
                 <HiddenDialog companyId={company.id} open={hiddenOpen} canEdit={canEdit} onClose={() => setHiddenOpen(false)} onChanged={load} />
                 <HistoryDialog companyId={company.id} employee={historyFor} onClose={() => setHistoryFor(null)} />
+                <EmployeeDevicesDialog companyId={company.id} employee={devicesFor} data={devices} canEdit={canEdit}
+                    names={Object.fromEntries(employees.map(e => [e.id, e.full_name]))} onClose={() => setDevicesFor(null)} onChanged={loadDevices} />
                 <EmployeeImportDialog open={importOpen} companyId={company.id} settings={settings}
-                    onClose={() => setImportOpen(false)} onDone={() => { load(); onCompanyUpdate?.(); }} />
+                    onClose={() => setImportOpen(false)} onDone={() => { load(); loadDevices(); onCompanyUpdate?.(); }} />
             </Box>
         </LocalizationProvider>
     );

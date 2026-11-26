@@ -111,6 +111,9 @@ async def apply(db: AsyncSession, company: Company, source: str, people: list, p
             if wants(key, v.get(label)) and (not secondary or not extra.get(key)):
                 extra[key] = v[label]
         emp.extra_data = extra
+        composed = ef.display_name(settings, {k: getattr(emp, k) for k in ef.BUILTIN_KEYS} | extra)
+        if composed and not emp.priority_linked:         # a Priority contact keeps Priority's NAME (the sync owns it)
+            emp.full_name = composed                     # «שם פרטי» + «שם משפחה», not the Display Name (owner 2026-11-26)
         diverted = prop.divert(emp, pctx, shown, source) if not created else []
         setattr(emp, own_attr, p.id.lower() if source == "ad" else p.id)
         if secondary:

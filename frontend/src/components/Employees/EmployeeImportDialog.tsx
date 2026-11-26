@@ -1,5 +1,8 @@
 /**
- * Employee import wizard: file → column mapping → check (dry run) → import → report.
+ * Employee import wizard: file → column mapping → check (dry run) → computers (with ScreenConnect) → import → report.
+ * Owner 2026-11-26: Microsoft 365 only when ticked — a new row that looks like an M365 user takes every field from the source the
+ * template / the person chose (ImportM365.tsx); the «מחשבים» step ties a ScreenConnect computer (and its Acronis machine) to
+ * every new employee (ImportDevicesStep.tsx).
  * The server suggests a portal field for every Excel column (POST /employees/import/preview):
  *   saved   — the same header was mapped this way in an earlier import of this company
  *   label   — the header is the name of a portal field
@@ -16,7 +19,11 @@ import {
 import { CloudUpload as UploadIcon, Download as TemplateIcon } from '@mui/icons-material';
 import { CallMerge as MergeIcon } from '@mui/icons-material';
 import { applyBulk, bulkRows, type BulkFrom } from './bulkChoices';
-import { api, type EmpImportDecision, type EmpImportPreview, type EmpImportResult, type EmpImportRow } from '../../api/client';
+import { api, type EmpDevices, type EmpImportDecision, type EmpImportOptions, type EmpImportPreview, type EmpImportResult, type EmpImportRow, type EmpSourceMode } from '../../api/client';
+import { ImportDevicesStep, type RowDevice } from './ImportDevicesStep';
+import { M365RowDialog, M365TemplatePanel } from './ImportM365';
+import { applyTemplate, templateKeys } from './importSources';
+import { M365SourceIcon } from './sourceIcons';
 import { MergeDialog } from './MergeDialog';
 import { FIELD_TYPES, TERMINATED, type EmpSettings, type FieldType } from './employeeFields';
 
@@ -65,10 +72,26 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     const [error, setError] = useState('');
     const [dragOver, setDragOver] = useState(false);
     const inputRef = React.useRef<HTMLInputElement>(null);
+    // Microsoft 365 (owner 2026-11-26): off by default; the template for every row, a row's choices by hand
+    const [useM365, setUseM365] = useState(false);
+    const [template, setTemplate] = useState<Record<string, EmpSourceMode>>({});
+    const [m365Rows, setM365Rows] = useState<Record<string, Record<string, string>>>({});
+    const [m365Row, setM365Row] = useState<EmpImportRow | null>(null);
+    // computers of the new rows (owner 2026-11-26)
+    const [devData, setDevData] = useState<EmpDevices | null>(null);
+    const [devError, setDevError] = useState('');
+    const [devNames, setDevNames] = useState<Record<string, string>>({});
+    const [rowDevices, setRowDevices] = useState<Record<string, RowDevice>>({});
+    const [pairs, setPairs] = useState<Record<string, string | null>>({});
 
     React.useEffect(() => {
-        if (open) { setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('suggest'); setMatchBy('auto'); setDecisions({}); }
+        if (open) {
+            setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('suggest'); setMatchBy('auto'); setDecisions({});
+            setUseM365(false); setTemplate({}); setM365Rows({}); setDevData(null); setDevError(''); setRowDevices({}); setPairs({});
+        }
     }, [open]);
+    const hasDevices = !!preview?.devices?.sc;
+    const DONE = hasDevices ? 4 : 3;
 
     const fields = (preview?.settings ?? settings).fields.filter(f => f.visible);
 
@@ -78,6 +101,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
         try {
             const p = await api.previewEmployeeImport(companyId, f, sheet, headerRow);
             setPreview(p);
+            setTemplate(p.m365?.template || {});
             setMapping(Object.fromEntries(p.columns.map(c => [c.index, { target: c.target, label: c.header || `עמודה ${c.index + 1}`, type: (c.new_type || 'text') as FieldType }])));
             setResult(null);
             setStep(1);
@@ -97,28 +121,63 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     const nameMapped = nameKeys.some(k => chosen.includes(k));
     const unmapped = fields.filter(f => !chosen.includes(f.key));
 
-    const options = (dry: boolean) => ({
+    const options = (dry: boolean, over: Partial<EmpImportOptions> = {}): EmpImportOptions => ({
         sheet: preview?.sheet, header_row: preview?.header_row,
         mapping: Object.entries(mapping).map(([index, m]) => ({ index: Number(index), target: m.target, label: m.label, type: m.type })),
         mode, match_by: matchBy, dry_run: dry, remember, decisions,
+        m365: useM365, m365_template: template, m365_rows: m365Rows,
+        ...(dry ? {} : {
+            devices: Object.fromEntries(Object.entries(rowDevices).map(([row, d]) => [row, [d]])),
+            // only the Acronis pairs a person set for a chosen computer
+            pairs: Object.fromEntries(Object.entries(pairs).filter(([sid]) => Object.values(rowDevices).some(d => d.session_id === sid))),
+        }),
+        ...over,
     });
-    const run = async (dry: boolean) => {
+    const run = async (dry: boolean, over: Partial<EmpImportOptions> = {}) => {
         if (!file) return;
         setBusy(true);
         setError('');
         try {
-            const r = await api.runEmployeeImport(companyId, file, options(dry));
+            const r = await api.runEmployeeImport(companyId, file, options(dry, over));
             if (dry) {
                 setDecisions(d => Object.fromEntries(Object.entries(d).filter(([row]) => r.rows.some(x => String(x.row) === row && x.compare))));
                 setBulk(new Set());
             }
             setResult(r);
-            setStep(dry ? 2 : 3);
+            setStep(dry ? 2 : DONE);
             if (!dry) onDone();
         } catch (e) {
             setError(errText(e, 'שגיאה בייבוא'));
         } finally {
             setBusy(false);
+        }
+    };
+
+    const newRows = (result?.rows || []).filter(r => r.action === 'create');
+    const m365Keys = preview ? templateKeys((preview.settings ?? settings).fields.map(f => f.key), chosen, preview.m365?.fields || []) : [];
+    const labels = Object.fromEntries((preview?.settings ?? settings).fields.map(f => [f.key, f.label]));
+    const applyToAll = (t: Record<string, EmpSourceMode>) => {
+        const rows = applyTemplate(m365Rows);
+        setTemplate(t);
+        setM365Rows(rows);
+        run(true, { m365_template: t, m365_rows: rows });
+    };
+    const saveRow = (row: number, choices: Record<string, string>) => {
+        const rows = { ...m365Rows };
+        if (Object.keys(choices).length) rows[String(row)] = choices; else delete rows[String(row)];
+        setM365Rows(rows);
+        setM365Row(null);
+        run(true, { m365_rows: rows });
+    };
+    const toDevices = async () => {
+        setStep(3);
+        if (devData) return;
+        try {
+            const [d, emps] = await Promise.all([api.employeeDevices(companyId), api.getEmployees(companyId, 'all')]);
+            setDevData(d);
+            setDevNames(Object.fromEntries(emps.map(e => [e.id, e.full_name])));
+        } catch (e) {
+            setDevError(errText(e, 'לא ניתן לטעון את מחשבי החברה — אפשר להמשיך לייבוא בלי מחשבים'));
         }
     };
 
@@ -157,7 +216,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
             <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>ייבוא עובדים מ-Excel</DialogTitle>
             <DialogContent dividers>
                 <Stepper activeStep={step} alternativeLabel sx={{ mb: 2.5 }}>
-                    {['בחירת קובץ', 'התאמת עמודות', 'בדיקה', 'סיום'].map(l => <Step key={l}><StepLabel>{l}</StepLabel></Step>)}
+                    {['בחירת קובץ', 'התאמת עמודות', 'בדיקה', ...(hasDevices ? ['מחשבים'] : []), 'סיום'].map(l => <Step key={l}><StepLabel>{l}</StepLabel></Step>)}
                 </Stepper>
 
                 {step === 0 && (
@@ -291,11 +350,22 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                             </TextField>
                             <FormControlLabel sx={{ mt: 1 }} control={<Checkbox size="small" checked={remember} onChange={e => setRemember(e.target.checked)} />}
                                 label={<Typography variant="body2">לזכור את ההתאמה לייבוא הבא של החברה</Typography>} />
+                            <Tooltip title={preview.m365?.available ? '' : preview.m365?.reason || ''}>
+                                <FormControlLabel sx={{ display: 'flex' }} disabled={!preview.m365?.available}
+                                    control={<Checkbox size="small" checked={useM365} onChange={e => setUseM365(e.target.checked)} data-testid="import-m365" />}
+                                    label={<Box>
+                                        <Typography variant="body2" sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}><M365SourceIcon sx={{ fontSize: 18 }} /> לבדוק התאמה מול Microsoft 365</Typography>
+                                        <Typography variant="caption" color="text.secondary">
+                                            {preview.m365?.available ? `עובדים חדשים יושוו ל-${preview.m365.users} משתמשי Microsoft 365 של החברה, ותבחרו מאיפה לקחת כל שדה`
+                                                : preview.m365?.reason}
+                                        </Typography>
+                                    </Box>} />
+                            </Tooltip>
                         </Box>
                     </Box>
                 )}
 
-                {step >= 2 && result && (
+                {(step === 2 || step === DONE) && result && (
                     <>
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
                             {summary!.map(([l, n, tone]) => <Chip key={l} color={tone} variant={n ? 'filled' : 'outlined'} label={`${l}: ${n}`} />)}
@@ -306,6 +376,10 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                             {result.new_fields.length > 0 && <> {result.dry_run ? 'ייווצרו' : 'נוצרו'} שדות חדשים: {result.new_fields.join(', ')}.</>}
                             {Object.keys(result.added_options).length > 0 && <> נוספו אפשרויות: {Object.entries(result.added_options).map(([f, o]) => `${f} (${o.join(', ')})`).join('; ')}.</>}
                         </Alert>
+                        {result.dry_run && useM365 && m365Keys.length > 0 && (
+                            <M365TemplatePanel keys={m365Keys} labels={labels} template={template} busy={busy} matched={result.counts.m365 || 0}
+                                manual={Object.values(m365Rows).filter(r => Object.keys(r).some(k => k !== '__link__')).length} onApply={applyToAll} />
+                        )}
                         {result.dry_run && result.rows.some(r => r.compare) && (
                             <Alert severity="info" sx={{ mb: 1.5 }} action={fillOnly.length > 0 && <Button size="small" onClick={() => fillOnly.forEach(r => decide(r.row, { action: 'merge', choices: {} }))}
                                 data-testid="import-merge-fill">לאחד את כל ההשלמות ({fillOnly.length})</Button>}>
@@ -343,6 +417,15 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                                                 </TableCell>
                                                 <TableCell sx={{ fontSize: 13, color: 'text.secondary' }}>
                                                     {r.match && <div>נמצא עובד קיים לפי {r.match.by}: <b>{r.match.name}</b></div>}
+                                                    {r.m365 && (
+                                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', mb: 0.25 }} data-testid="import-m365-row">
+                                                            <M365SourceIcon sx={{ fontSize: 18, opacity: r.m365.rejected ? 0.4 : 1 }} />
+                                                            <span>{r.m365.rejected ? 'לא יקושר ל-Microsoft 365 (סימנתם «לא אותו אדם»)'
+                                                                : <>Microsoft 365 לפי {r.m365.by}: <b><bdi>{r.m365.name}</bdi></b>
+                                                                    {r.m365.fields.some(f => f.manual) && <i> · נבחר ידנית</i>}</>}</span>
+                                                            {result.dry_run && <Button size="small" onClick={() => setM365Row(r)} data-testid="import-m365-choose">בחירת מקור</Button>}
+                                                        </Box>
+                                                    )}
                                                     {(r.changes || []).map(ch => <div key={ch.label}>{ch.label}: <s style={{ opacity: 0.6 }}><bdi>{ch.old || '(ריק)'}</bdi></s> ← <bdi>{ch.new || '(ריק)'}</bdi>
                                                         {ch.priority && <i> — מקושר ל-Priority: יחכה ל«שליחה ל-Priority»</i>}</div>)}
                                                     {r.action === 'update' && r.changes && !r.changes.length && <div>אין שינוי</div>}
@@ -359,8 +442,13 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                         )}
                     </>
                 )}
+                {step === 3 && hasDevices && (
+                    <ImportDevicesStep data={devData} error={devError} rows={newRows} names={devNames} devices={rowDevices} pairs={pairs}
+                        onDevices={setRowDevices} onPairs={setPairs} />
+                )}
                 {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
             </DialogContent>
+            <M365RowDialog row={m365Row} onClose={() => setM365Row(null)} onSave={c => m365Row && saveRow(m365Row.row, c)} />
             <MergeDialog companyId={companyId} onClose={() => setComparing(null)} onDone={() => setComparing(null)}
                 target={comparing?.compare ? { kind: 'local', preview: comparing.compare, title: `שורה ${comparing.row} בקובץ מול «${comparing.match?.name || ''}»`,
                     initial: decisions[String(comparing.row)]?.choices } : null}
@@ -368,8 +456,9 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
             <DialogActions sx={{ p: 2 }}>
                 {step === 1 && <Button onClick={() => setStep(0)} disabled={busy}>קובץ אחר</Button>}
                 {step === 2 && <Button onClick={() => setStep(1)} disabled={busy}>חזרה להתאמה</Button>}
+                {step === 3 && hasDevices && <Button onClick={() => setStep(2)} disabled={busy}>חזרה לבדיקה</Button>}
                 <Box sx={{ flex: 1 }} />
-                <Button onClick={onClose} disabled={busy}>{step === 3 ? 'סגירה' : 'ביטול'}</Button>
+                <Button onClick={onClose} disabled={busy}>{step === DONE ? 'סגירה' : 'ביטול'}</Button>
                 {step === 1 && (
                     <Tooltip title={dupTargets.length ? 'אותו שדה נבחר לשתי עמודות' : emptyNew ? 'לשדה חדש צריך שם' : ''}>
                         <span>
@@ -378,7 +467,12 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                         </span>
                     </Tooltip>
                 )}
-                {step === 2 && (
+                {step === 2 && hasDevices && newRows.length > 0 && (
+                    <Button variant="contained" disabled={busy || !result} onClick={toDevices} data-testid="import-to-devices">
+                        הבא: מחשבים ({newRows.length} עובדים חדשים)
+                    </Button>
+                )}
+                {(step === 2 && !(hasDevices && newRows.length > 0) || step === 3 && hasDevices) && (
                     <Button variant="contained" color="success" disabled={busy || !result || toImport === 0}
                         onClick={() => run(false)} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <UploadIcon />}>
                         ייבוא ({toImport})

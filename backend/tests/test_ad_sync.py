@@ -172,7 +172,7 @@ def test_secondary_to_m365_and_approval(ctx, monkeypatch):
         {"guid": "77777777-7777-7777-7777-777777777777", "sam": "onlyad", "given_name": "רק", "surname": "בדומיין", "enabled": True}]})
     assert r.status_code == 200, r.text
     emps, _s = _emps(client, cid)
-    ron = emps["רון מ-365"]
+    ron = emps["Ron Levi"]          # AD filled the empty «שם פרטי» / «שם משפחה» → «שם מלא» is built from them (owner 2026-11-26)
     assert ron.source == "m365" and ron.position == "מהנדס" and "Ron AD" not in emps and "רק בדומיין" not in emps
 
     # the approval (generic: M365 or AD) — through the one Priority writer
@@ -344,14 +344,15 @@ def test_one_person_one_row_and_the_core_list(ctx):
     assert name["state"] == "conflict" and {v["value"] for v in name["values"]} >= {"Eli AD", "Eli Cohen"} and "בחרו" in name["explain"]
     m365_side = next(sd["id"] for sd in pv["sides"] if sd["label"] == "Microsoft 365")
     r = client.post(f"{base}/merge", headers=hw, json={"ids": [eli["employee_id"], eli["other_id"]], "choices": {"full_name": m365_side}})
-    assert r.status_code == 200 and r.json()["name"] == "Eli Cohen", r.text
+    # «שם פרטי» Eli + «שם משפחה» AD (only AD has them) → «שם מלא» is built from them (owner 2026-11-26), whatever was chosen
+    assert r.status_code == 200 and r.json()["name"] == "Eli AD", r.text
 
     async def eli_rows():
         async with AsyncSessionLocal() as db:
             return [(e.full_name, e.m365_id, e.ad_guid, e.decisions) for e in (await db.execute(select(Employee).where(
                 Employee.company_id == uuid.UUID(cid), Employee.email == "eli@dup.co.il"))).scalars().all()]
     rows = client.portal.call(eli_rows)
-    assert len(rows) == 1 and rows[0][:3] == ("Eli Cohen", "m-eli", g2) and rows[0][3]["full_name"]["ad"] == "Eli AD", rows
+    assert len(rows) == 1 and rows[0][:3] == ("Eli AD", "m-eli", g2) and rows[0][3]["full_name"]["ad"] == "Eli AD", rows
 
 
 def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch):

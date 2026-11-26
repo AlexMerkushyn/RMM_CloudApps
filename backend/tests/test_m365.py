@@ -216,6 +216,17 @@ def test_demo_tenant_sync_and_screens(ctx):
     x = client.get(f"/api/m365/reports/users/export?fmt=xlsx&tenant={tid}", headers=h["viewer"])
     wb = openpyxl.load_workbook(io.BytesIO(x.content))
     assert wb.active.sheet_view.rightToLeft and wb.active["A1"].value == "כל המשתמשים"
+    # «ייצוא ל-Excel» of «משתמשים» (owner 2026-11-26): exactly the rows on the screen
+    some = [u for u in users if u["kind"] == "person"][:3]
+    x = client.post(f"/api/m365/users/export?fmt=xlsx&tenant={tid}", headers=h["tab"], json={"ids": [u["id"] for u in some] + [-1]})
+    assert x.status_code == 200, x.text
+    ws = openpyxl.load_workbook(io.BytesIO(x.content)).active
+    assert ws["A1"].value == "משתמשי Microsoft 365" and ws.sheet_view.rightToLeft
+    upns = {c.value for c in ws["C"][4:]}
+    assert upns == {u["upn"] for u in some}
+    csv_all = client.post(f"/api/m365/users/export?fmt=csv&tenant={tid}", headers=h["viewer"], json={})
+    assert csv_all.status_code == 200 and csv_all.content.decode("utf-8-sig").count("\n") == 1 + len(users)
+    assert client.post("/api/m365/users/export", headers=h["tab"], json={"ids": []}).status_code == 403      # never all tenants
     # the home page tile
     home = client.get(f"/api/portfolio-home/{c1}", headers=h["admin"]).json()
     assert home["m365"]["connected"] and home["m365"]["people"] == 23

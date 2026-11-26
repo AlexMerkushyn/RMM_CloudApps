@@ -127,7 +127,7 @@ ___________________________
 - Priority stores text in cp1255: characters outside it (Cyrillic, emoji, Arabic) are sent as HTML entities `&#NNNN;`, otherwise they turn into `?`. Known limitation: Priority wraps lines at ~57 characters, so a space may appear inside very long Cyrillic words (≈ 9+ letters).
 
 ### Step 5. IMAP Rewrite rules
-- The email is copied in memory, the prefix is added to the beginning of the subject, the copy is uploaded via `mailbox.append(...)` with the `\Seen` flag, the original is flagged `\Deleted`, and `EXPUNGE` runs at the end of the cycle.
+- The email is copied in memory, the prefix is added to the beginning of the subject, the copy is uploaded via `mailbox.append(...)` with the `\Seen` flag, the original is first marked `\Seen` (its own STORE) and only then flagged `\Deleted`, and `EXPUNGE` runs at the end of the cycle. Owner 2026-11-26: an original deleted while still unread made Exchange send a sender who asked for a read receipt «Not read: … was deleted without being read» from support@ — read before deleted, no such notice.
 - The `Message-ID`, `In-Reply-To`, `References` headers are preserved unchanged.
 - If the prefix is already in the subject, it is not duplicated, but the email is still moved.
 - Old service prefixes (`[No client]`, `[Many Companies]`, `[Error]`) at the start of the subject are removed before adding the new one (reprocessing).
