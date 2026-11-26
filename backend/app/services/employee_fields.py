@@ -7,8 +7,12 @@ Version 2 (2026-10-01) — an ordered list of fields:
      "page_title": "",                       # empty = "ניהול עובדים"
      "fields": [{"key": "full_name", "label": "שם מלא", "type": "text", "builtin": true,
                  "visible": true, "in_table": true, "required": false, "options": []}, ...],
-     "display_name_fields": ["full_name"],   # the employee's name = these values joined with a space
+     "display_name_fields": [<first>, <last>],   # «שם מלא» = «שם פרטי» + «שם משפחה» (owner 2026-11-26), always these two
      "import_mappings": {"<normalized excel header>": "<field key>"}}   # remembered from earlier imports
+
+«שם מלא» (owner 2026-11-26, every company, as in Priority): the two own fields «שם פרטי» / «שם משפחה» always exist and are
+visible (`NAME_PARTS`; added with the fixed keys first_name / last_name where a company had none). When BOTH have a value the
+name is «first last» and cannot be typed; otherwise the typed / imported / synced `full_name` stays (`display_name`).
 
 A field may carry "priority": "<column>" — the Priority contact column it syncs with (services/priority_sync/). It is set
 only by the sync (`priority_sync.engine.ensure_fields`), never by the dialog, and survives renaming the field.
@@ -36,6 +40,9 @@ BUILTIN_FIELDS = [
 BUILTIN_KEYS = tuple(f["key"] for f in BUILTIN_FIELDS)
 # A pseudo field of the import: the termination date column
 TERMINATED = "terminated_date"
+# «שם מלא» = «שם פרטי» + «שם משפחה» (owner 2026-11-26): part → (fixed key when added, label, Priority column, names it is known by)
+NAME_PARTS = {"first": ("first_name", "שם פרטי", "FIRSTNAME", ("שם פרטי", "first name", "firstname", "given name")),
+              "last": ("last_name", "שם משפחה", "LASTNAME", ("שם משפחה", "last name", "lastname", "surname", "family name"))}
 
 MAX_FIELDS = 120         # the Priority contact alone brings ~45 own fields (services/priority_sync)
 MAX_OPTIONS = 100
@@ -60,6 +67,35 @@ def new_field_key() -> str:
     return "cf_" + secrets.token_hex(4)
 
 
+def name_part_field(fields: list, part: str) -> Optional[dict]:
+    """The own field of «שם פרטי» / «שם משפחה»: linked to its Priority column, else the fixed key, else a field named like it."""
+    key, _label, col, names = NAME_PARTS[part]
+    norm = {_norm(n) for n in names}
+    own = [f for f in fields if not f["builtin"]]
+    return (next((f for f in own if f.get("priority") == col), None)
+            or next((f for f in own if f["key"] == key), None)
+            or next((f for f in own if f["visible"] and _norm(f["label"]) in norm), None)
+            or next((f for f in own if _norm(f["label"]) in norm), None))
+
+
+def _with_name_parts(fields: list) -> list:
+    """Makes sure both name parts exist and are visible (in place); returns [first key, last key]."""
+    keys = []
+    for part in ("first", "last"):
+        f = name_part_field(fields, part)
+        if f is None:
+            key, label, _col, _names = NAME_PARTS[part]
+            if any(x["visible"] and _norm(x["label"]) == _norm(label) for x in fields):
+                label = f"{label} (שם מלא)"            # a built-in field renamed «שם פרטי» — never two visible fields with one name
+            f = _field(key, label, "text", False, visible=True, in_table=False)
+            at = next((i for i, x in enumerate(fields) if x["key"] == "full_name"), len(fields) - 1)
+            fields.insert(at + 1 + len(keys), f)
+        elif not f["visible"]:
+            f["visible"] = True
+        keys.append(f["key"])
+    return keys
+
+
 def normalize_settings(raw: Optional[dict]) -> dict:
     """Any stored shape (empty, v1, v2) → a complete v2 document. Never raises."""
     raw = raw if isinstance(raw, dict) else {}
@@ -80,11 +116,12 @@ def normalize_settings(raw: Optional[dict]) -> dict:
         for b in BUILTIN_FIELDS:           # a built-in field is never lost, at worst hidden
             if b["key"] not in seen:
                 fields.append(_field(b["key"], b["label"], b["type"], True, visible=False))
-        display = [k for k in (raw.get("display_name_fields") or []) if k in seen] or ["full_name"]
+        display = _with_name_parts(fields)
+        seen |= set(display)
         views, default_view = normalize_views(raw.get("views"), raw.get("default_view"), seen)
         return {"version": 2, "page_title": str(raw.get("page_title") or "")[:MAX_LABEL], "fields": fields,
                 "display_name_fields": display, "import_mappings": dict(raw.get("import_mappings") or {}),
-                "views": views, "default_view": default_view}
+                "import_m365": _import_m365(raw.get("import_m365")), "views": views, "default_view": default_view}
 
     # version 1 or nothing
     labels = raw.get("labels") or {}
@@ -101,15 +138,10 @@ def normalize_settings(raw: Optional[dict]) -> dict:
     for f in fields:
         if f["builtin"] and not f["visible"] and _norm(f["label"]) in custom_labels:
             f["label"] = f"{f['label']} (שדה מערכת)"[:MAX_LABEL]
-    # The name hidden and first / last name kept as own fields (seen in real data): the name is built from them
-    display = ["full_name"]
-    if "full_name" in hidden:
-        first = next((c for c in customs if _norm(c) in ("שם פרטי", "first name")), None)
-        last = next((c for c in customs if _norm(c) in ("שם משפחה", "last name")), None)
-        if first or last:
-            display = [k for k in (first, last) if k]
+    # «שם מלא» = «שם פרטי» + «שם משפחה» (owner 2026-11-26; own fields with these names are used, else added)
+    display = _with_name_parts(fields)
     return {"version": 2, "page_title": str(labels.get("page_title") or "")[:MAX_LABEL], "fields": fields,
-            "display_name_fields": display, "import_mappings": {}, "views": [], "default_view": ""}
+            "display_name_fields": display, "import_mappings": {}, "import_m365": {}, "views": [], "default_view": ""}
 
 
 def validate_settings(body: dict, previous: dict) -> dict:
@@ -161,17 +193,20 @@ def validate_settings(body: dict, previous: dict) -> dict:
             raise FieldSchemaError(f"לא ניתן למחוק את שדה המערכת «{b['label']}» — אפשר להסתיר אותו")
     if len(fields) > MAX_FIELDS:
         raise FieldSchemaError(f"עד {MAX_FIELDS} שדות")
-    display = [k for k in (body.get("display_name_fields") or []) if k in keys]
-    if not display:
-        display = ["full_name"]
-    visible_keys = {f["key"] for f in fields if f["visible"]}
-    if not any(k in visible_keys for k in display):
-        raise FieldSchemaError("שם העובד מורכב רק משדות מוסתרים — בחרו שדה גלוי לשם העובד")
+    before = {part: name_part_field((previous or {}).get("fields", []), part) for part in NAME_PARTS}
+    for part, was in before.items():
+        f = next((x for x in fields if was and x["key"] == was["key"]), None)
+        if was and f is None:
+            raise FieldSchemaError(f"לא ניתן למחוק את השדה «{was['label']}» — ממנו נבנה «שם מלא»")
+        if f is not None and not f["visible"]:
+            raise FieldSchemaError(f"לא ניתן להסתיר את השדה «{f['label']}» — ממנו נבנה «שם מלא»")
+    display = _with_name_parts(fields)
     mappings = {h: k for h, k in (previous.get("import_mappings") or {}).items() if k in keys or k == TERMINATED}
     # the saved column views stay (they are changed only by save_views); a deleted field leaves them
     views, default_view = normalize_views(previous.get("views"), previous.get("default_view"), set(keys))
     return {"version": 2, "page_title": str(body.get("page_title") or "").strip()[:MAX_LABEL], "fields": fields,
-            "display_name_fields": display, "import_mappings": mappings, "views": views, "default_view": default_view}
+            "display_name_fields": display, "import_mappings": mappings, "import_m365": _import_m365(previous.get("import_m365")),
+            "views": views, "default_view": default_view}
 
 
 # Saved column views of «עובדים» (owner 2026-10-13): {id, name, columns: [field keys, in order]}; `default_view` = the
@@ -316,9 +351,24 @@ def coerce(field: dict, value: Any, *, add_option=None) -> Tuple[Any, Optional[s
 
 
 def display_name(settings: dict, values: Dict[str, Any]) -> str:
-    """The employee's name from the display-name fields (values: key → value, built-in and custom)."""
+    """«שם פרטי» + «שם משפחה» when BOTH have a value (owner 2026-11-26, as in Priority), else "" — then the typed / imported /
+    synced `full_name` stays (values: key → value, built-in and custom)."""
     parts = [plain_text(values.get(k)) for k in settings["display_name_fields"]]
-    return " ".join(p for p in parts if p).strip()
+    if len(parts) != 2 or not all(parts):
+        return ""
+    return " ".join(parts).strip()
+
+
+# The Excel import with Microsoft 365 (owner 2026-11-26): where each field's value comes from — per field of the company,
+# remembered as the company's template (`import_m365`). file / m365 = only that side (empty stays empty), none = leave empty,
+# file_m365 / m365_file = that side, and the other one when it is empty.
+SOURCE_MODES = ("file", "m365", "none", "file_m365", "m365_file")
+DEFAULT_SOURCE_MODE = "file_m365"
+
+
+def _import_m365(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    return {str(k)[:40]: v for k, v in raw.items() if v in SOURCE_MODES}
 
 
 # ─── Excel header matching ─────────────────────────────────────────────────────

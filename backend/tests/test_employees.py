@@ -33,7 +33,10 @@ def test_v1_settings_are_converted_without_losing_data_keys():
     assert s["display_name_fields"] == ["שם פרטי", "שם משפחה"]    # the hidden name is built from first + last name
     s2 = ef.normalize_settings({"hidden": ["work_phone"], "labels": {"email": "מייל"}, "custom_fields": ["הערות"]})
     assert next(f for f in s2["fields"] if f["key"] == "email")["label"] == "מייל"
-    assert s2["display_name_fields"] == ["full_name"]
+    # «שם מלא» = «שם פרטי» + «שם משפחה» everywhere (owner 2026-11-26): a company without them gets the two fields
+    assert s2["display_name_fields"] == ["first_name", "last_name"]
+    parts = [f for f in s2["fields"] if f["key"] in ("first_name", "last_name")]
+    assert [f["label"] for f in parts] == ["שם פרטי", "שם משפחה"] and all(f["visible"] and not f["builtin"] for f in parts)
     assert ef.normalize_settings(None)["fields"][0]["key"] == "full_name"
     assert ef.normalize_settings(s) == s                           # v2 is stable
     # a hidden system field and an own field with the same name («תפקיד»): the settings can be saved
@@ -52,9 +55,25 @@ def test_validate_settings_rules():
         ef.validate_settings({**base, "fields": base["fields"] + [{"label": "אימייל"}]}, base)  # duplicate name
     with pytest.raises(ef.FieldSchemaError):
         ef.validate_settings({**base, "fields": base["fields"] + [{"label": "רמה", "type": "select", "options": []}]}, base)
-    hidden_name = [dict(f, visible=False) if f["key"] == "full_name" else f for f in base["fields"]]
-    with pytest.raises(ef.FieldSchemaError):
-        ef.validate_settings({**base, "fields": hidden_name}, base)                           # the name only from hidden fields
+    no_last = [f for f in base["fields"] if f["key"] != "last_name"]
+    with pytest.raises(ef.FieldSchemaError, match="שם משפחה"):
+        ef.validate_settings({**base, "fields": no_last}, base)                                # a name part is never deleted
+    hidden_first = [dict(f, visible=False) if f["key"] == "first_name" else f for f in base["fields"]]
+    with pytest.raises(ef.FieldSchemaError, match="להסתיר"):
+        ef.validate_settings({**base, "fields": hidden_first}, base)                           # nor hidden
+    assert ef.validate_settings({**base, "display_name_fields": ["full_name"]}, base)["display_name_fields"] == ["first_name", "last_name"]
+
+
+def test_full_name_is_first_plus_last_only_when_both():
+    """Owner 2026-11-26: «שם מלא» = «שם פרטי» + «שם משפחה» (as in Priority) when both are there; otherwise the typed name stays."""
+    s = ef.normalize_settings({})
+    assert ef.display_name(s, {"first_name": "דנה", "last_name": "כהן", "full_name": "x"}) == "דנה כהן"
+    assert ef.display_name(s, {"first_name": "דנה", "full_name": "x"}) == ""
+    # an own field named «שם פרטי» (or linked to FIRSTNAME) is the part — no second field
+    v1 = ef.normalize_settings({"custom_fields": ["שם פרטי", "Last name"]})
+    assert v1["display_name_fields"] == ["שם פרטי", "Last name"]
+    linked = {"version": 2, "fields": [{"key": "cf_1", "label": "פרטי", "priority": "FIRSTNAME"}]}
+    assert ef.normalize_settings(linked)["display_name_fields"][0] == "cf_1"
 
 
 def test_coerce_values():
@@ -298,7 +317,7 @@ def test_saved_column_views(ctx):
     base = f"/api/companies/{c}/employees"
     s = client.get(f"{base}/settings", headers=h["r"]).json()
     assert s["views"] == [] and s["default_view"] == "" and s["priority_order"][0] == "NAME"
-    keys = [f["key"] for f in s["fields"] if f["visible"]]
+    keys = [f["key"] for f in s["fields"] if f["visible"] and f["key"] not in s["display_name_fields"]]   # the name parts stay
     body = {"views": [{"id": "v_0000aaaa", "name": "קצר", "columns": [keys[1], keys[0], "nope"]}], "default_view": "v_0000aaaa"}
     assert client.put(f"{base}/views", headers=h["r"], json=body).status_code == 403
     r = client.put(f"{base}/views", headers=h["w"], json=body)

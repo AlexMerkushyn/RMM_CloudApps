@@ -129,7 +129,6 @@ export const EmployeeFieldsDialog: React.FC<Props> = ({ open, companyId, setting
         const n = used[row.key] || 0;
         if (n && !window.confirm(`למחוק את השדה «${row.label}»?\nהערכים שלו אצל ${n} עובדים יימחקו בשמירה.`)) return;
         setRows(rs => rs.filter(r => r.uid !== row.uid));
-        setNameFields(nf => nf.filter(k => k !== row.key));
     };
 
     const save = async () => {
@@ -152,7 +151,6 @@ export const EmployeeFieldsDialog: React.FC<Props> = ({ open, companyId, setting
         }
     };
 
-    const nameOptions = rows.filter(r => r.key && r.visible && ['text', 'email', 'number', 'select'].includes(r.type));
     return (
         <Dialog open={open} onClose={onClose} fullWidth maxWidth="md" PaperProps={{ sx: { borderRadius: 3 } }}>
             <DialogTitle sx={{ fontWeight: 700 }}>שדות העובדים</DialogTitle>
@@ -173,11 +171,10 @@ export const EmployeeFieldsDialog: React.FC<Props> = ({ open, companyId, setting
 
                 <Divider sx={{ my: 2.5 }} />
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
-                    <Autocomplete multiple options={nameOptions.map(r => r.key)} value={nameFields.filter(k => rows.some(r => r.key === k))}
-                        getOptionLabel={k => rows.find(r => r.key === k)?.label || k}
-                        onChange={(_, v) => setNameFields(v)}
-                        renderInput={p => <TextField {...p} size="small" label="שם העובד מורכב מ…"
-                            helperText="למשל «שם פרטי» + «שם משפחה». השם משמש לחיפוש, למיון ולזיהוי עובדים קיימים בייבוא" />} />
+                    <Alert severity="info" icon={false} sx={{ py: 0.5 }}>
+                        <b>שם מלא</b> = {nameFields.map(k => rows.find(r => r.key === k)?.label || k).join(' + ')}, כמו ב-Priority — כששני השדות מלאים.
+                        את שני השדות האלה אי אפשר למחוק או להסתיר.
+                    </Alert>
                     <TextField size="small" label="כותרת הדף" value={title} onChange={e => setTitle(e.target.value)} placeholder="ניהול עובדים" inputProps={{ maxLength: 60 }} />
                 </Box>
                 {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}

@@ -272,6 +272,8 @@ def preview(settings: dict, rows: list, contact: Optional[dict] = None) -> dict:
             if col and linked_side is not None:
                 item["explain"] += (" ערך שונה מ-Priority יישלח ל-Priority בלחיצה על «שליחה ל-Priority»."
                                     if COLUMNS[col][3] else " העמודה נקבעת ב-Priority בלבד — יישאר הערך של Priority.")
+            if f["key"] == "full_name" and not (linked_side is not None):
+                item["explain"] += " אם אחרי האיחוד יהיו «שם פרטי» ו«שם משפחה» — השם המלא ייבנה מהם."
         else:
             item["choice"] = next(iter(distinct.values()))
         fields.append(item)
@@ -364,9 +366,8 @@ async def merge(db: AsyncSession, company: Company, rows: list, choices: dict, u
         keep.m365_pending = None
     elif (keep.source or "") in ident.IMPORTED and not ident.approved(keep):
         keep.m365_pending = {"approved": {"by": user_name, "at": _now().isoformat()}}      # merged by a person: on «עובדים»
-    if settings["display_name_fields"] != ["full_name"]:
-        vals = {k: getattr(keep, k) for k in ef.BUILTIN_KEYS} | dict(keep.extra_data or {})
-        keep.full_name = ef.display_name(settings, vals) or keep.full_name
+    vals = {k: getattr(keep, k) for k in ef.BUILTIN_KEYS} | dict(keep.extra_data or {})
+    keep.full_name = ef.display_name(settings, vals) or keep.full_name        # «שם פרטי» + «שם משפחה» when both are there
     keep.decisions = decisions or None
     pf = dict(keep.priority_fields or {})
     pf["_merged"] = (pf.get("_merged") or [])[-9:] + [{"by": user_name, "at": _now().isoformat(),
@@ -384,6 +385,8 @@ async def merge(db: AsyncSession, company: Company, rows: list, choices: dict, u
     names = [e.full_name for e in others] + ([contact.get("NAME")] if contact else [])
     hist.changed(db, keep, before, source, user_name, "merge", settings,
                  note=note or (("קושר לאיש קשר ב-Priority: " if contact is not None else "אוחד עם: ") + ", ".join(n or "" for n in names)))
+    from app.services import employee_devices as devs
+    await devs.move_links(db, [e.id for e in others if inspect(e).persistent], keep.id)     # their computers stay with the person
     for e in others:
         if inspect(e).persistent:
             await db.delete(e)

@@ -33,7 +33,8 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
     const fields = settings.fields.filter(f => f.visible);
-    const autoName = settings.display_name_fields.join() !== 'full_name';
+    // «שם מלא» = «שם פרטי» + «שם משפחה» when both are filled (owner 2026-11-26); otherwise it is typed
+    const [firstKey, lastKey] = settings.display_name_fields;
 
     useEffect(() => {
         if (!open) return;
@@ -46,6 +47,8 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
     }, [open, employee, settings.fields]);
 
     const set = (key: string, v: unknown) => setValues(prev => ({ ...prev, [key]: v }));
+    const part = (k?: string) => String((k && values[k]) ?? '').trim();
+    const autoName = !!(firstKey && lastKey && part(firstKey) && part(lastKey));
     const missing = fields.filter(f => f.required && f.type !== 'checkbox' && (values[f.key] === undefined || String(values[f.key] ?? '').trim() === ''));
 
     const save = async () => {
@@ -105,10 +108,11 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
                 return <TextField {...common} type="number" value={(v as string) ?? ''} onChange={e => set(f.key, e.target.value === '' ? '' : Number(e.target.value))} inputProps={{ dir: 'ltr' }} />;
             default:
                 return <TextField {...common} type={f.type === 'email' ? 'email' : f.type === 'url' ? 'url' : 'text'}
-                    value={(v as string) ?? ''} onChange={e => set(f.key, e.target.value)}
+                    onChange={e => set(f.key, e.target.value)}
                     inputProps={['email', 'phone', 'url'].includes(f.type) ? { dir: 'ltr' } : undefined}
-                    helperText={f.key === 'full_name' && autoName ? 'השם נבנה אוטומטית משדות שם העובד' : tooLong(f, v)}
+                    helperText={f.key === 'full_name' ? (autoName ? 'נבנה אוטומטית: «שם פרטי» + «שם משפחה»' : 'כשממלאים «שם פרטי» ו«שם משפחה» — השם נבנה מהם') : tooLong(f, v)}
                     FormHelperTextProps={tooLong(f, v) ? { sx: { color: 'warning.main' } } : undefined}
+                    value={f.key === 'full_name' && autoName ? `${part(firstKey)} ${part(lastKey)}` : (v as string) ?? ''}
                     disabled={f.key === 'full_name' && autoName} />;
         }
     };

@@ -23,6 +23,7 @@ import {
     HourglassTop as PendingIcon, TaskAlt as ApprovedIcon, History as HistoryIcon, Password as PasswordIcon, MailOutline as MailIcon, PendingActions as StWaitingIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
+import { DevicesCell, EmployeeDevicesDialog } from '../components/Employees/EmployeeDevices';
 import { ExcelSourceIcon, M365SourceIcon, PrioritySourceIcon } from '../components/Employees/sourceIcons';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
 import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
@@ -30,7 +31,7 @@ import type { EmpView } from '../components/Employees/employeeFields';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { useSnackbar } from 'notistack';
-import { api, type Company, type EmpWaiting, type Employee } from '../api/client';
+import { api, type Company, type EmpDevices, type EmpWaiting, type Employee } from '../api/client';
 import { MergeDialog, type MergeTarget } from '../components/Employees/MergeDialog';
 import { EmployeeMailDialog } from '../components/Employees/EmployeeMailDialog';
 import { ConflictDialog, HiddenDialog, HistoryDialog, SuggestionsDialog } from '../components/Employees/EmployeeSyncDialogs';
@@ -168,6 +169,13 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [hiddenOpen, setHiddenOpen] = useState(false);
     const [mailOpen, setMailOpen] = useState(false);
     const [historyFor, setHistoryFor] = useState<Employee | null>(null);
+    // computers (owner 2026-11-26): ScreenConnect ↔ employees, Acronis ↔ ScreenConnect — the column shows only with the ScreenConnect right
+    const [devices, setDevices] = useState<EmpDevices | null>(null);
+    const [devicesFor, setDevicesFor] = useState<Employee | null>(null);
+    const loadDevices = useCallback(() => {
+        if (company) api.employeeDevices(company.id).then(setDevices).catch(() => setDevices(null));
+    }, [company]);
+    useEffect(() => { loadDevices(); }, [loadDevices, employees]);        // again after every reload (a merge moves computers)
     const changesRef = React.useRef(-1);        // the «changes» count the list was read with (the minute check below)
     const load = useCallback(async () => {
         if (!company) return;
@@ -470,6 +478,15 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 );
             },
         },
+        ...(devices?.rights.sc ? [{
+            field: 'devices', headerName: 'מחשבים', description: 'מחשבי ScreenConnect של העובד, וגיבוי Acronis של המחשב', width: 96, sortable: true,
+            valueGetter: (_v: unknown, row: Employee) => (devices.links[row.id] || []).length,
+            renderCell: (p: GridRenderCellParams) => {
+                const e = p.row as Employee;
+                const ids = devices.links[e.id] || [];
+                return <DevicesCell machines={devices.machines.filter(m => ids.includes(m.session_id))} canOpen onOpen={() => setDevicesFor(e)} />;
+            },
+        } as GridColDef] : []),
         {
             field: 'status', headerName: 'סטטוס', width: 130,
             valueGetter: (_v: unknown, row: Employee) => (row.terminated_date ? 1 : 0),
@@ -493,7 +510,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             ),
         } as GridColDef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [colFields, canEdit, canSeePw, canPw, canApprove, syncModuleOn, company, waiting, pushing]);
+    ], [colFields, canEdit, canSeePw, canPw, canApprove, syncModuleOn, company, waiting, pushing, devices]);
 
     if (!company || !settings) {
         return <Box display="flex" justifyContent="center" mt={6}>{loading || !company ? <CircularProgress /> : null}</Box>;
@@ -671,8 +688,10 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     recipients={employees.filter(e => selectedIds.includes(e.id)).map(e => ({ id: e.id, full_name: e.full_name, email: e.email }))} />}
                 <HiddenDialog companyId={company.id} open={hiddenOpen} canEdit={canEdit} onClose={() => setHiddenOpen(false)} onChanged={load} />
                 <HistoryDialog companyId={company.id} employee={historyFor} onClose={() => setHistoryFor(null)} />
+                <EmployeeDevicesDialog companyId={company.id} employee={devicesFor} data={devices} canEdit={canEdit}
+                    names={Object.fromEntries(employees.map(e => [e.id, e.full_name]))} onClose={() => setDevicesFor(null)} onChanged={loadDevices} />
                 <EmployeeImportDialog open={importOpen} companyId={company.id} settings={settings}
-                    onClose={() => setImportOpen(false)} onDone={() => { load(); onCompanyUpdate?.(); }} />
+                    onClose={() => setImportOpen(false)} onDone={() => { load(); loadDevices(); onCompanyUpdate?.(); }} />
             </Box>
         </LocalizationProvider>
     );

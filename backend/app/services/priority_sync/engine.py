@@ -584,7 +584,7 @@ class _Run:
         e.priority_fields.pop("_kept", None)
         flag_modified(e, "priority_fields")
         e.priority_synced_at = self.now
-        if pull and "NAME" not in pull and self.settings["display_name_fields"] != ["full_name"]:   # Priority's NAME stays
+        if pull and "NAME" not in pull:            # Priority's NAME stays; else «שם פרטי» + «שם משפחה» when both are there
             vals = {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
             e.full_name = ef.display_name(self.settings, vals) or e.full_name
 

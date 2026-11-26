@@ -2,7 +2,7 @@ from .base import Base
 from .company import Company
 from .smtp import SmtpConfig
 from .user import User
-from .employee import Employee, EmployeeHistory, EmployeeLinkSuggestion
+from .employee import DevicePair, Employee, EmployeeDevice, EmployeeHistory, EmployeeLinkSuggestion
 from .knowledge_article import KnowledgeArticle
 from .knowledge_folder import KnowledgeFolder
 from .article_version import ArticleVersion
