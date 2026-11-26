@@ -1066,6 +1066,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Шаблон сайта** включает gzip для JS/CSS/JSON/SVG.
 
 ### 5.15 Mail2Priority (почта → заявки Priority): `routers/mail2priority.py`, `services/mail2priority/`, `tasks/mail2priority_tasks.py`
+- **2026-11-26 (владелец, `beta`):** оригинал письма перед удалением помечается прочитанным (`\Seen` отдельным STORE, потом `\Deleted`) — иначе Exchange отправлял клиенту, запросившему уведомление о прочтении, «Not read: … was deleted without being read» от support@.
 Добавлен 2026-09-29 из отдельного сервиса `AlexMerkushyn/Mail2Priority` (версия 14). Бизнес-правила перенесены без изменений и описаны в оригинальной документации, скопированной в `docs/mail2priority/`: `PLAN.md` (правила маршрутизации, v14), `PRIORITY_API.md` (особенности OData Priority), `OVERVIEW.md` (обзор для руководства). Эти три файла описывают логику; инфраструктура в портале другая, см. ниже.
 
 **Что делает.** Сервис по расписанию сканирует IMAP-ящик поддержки:

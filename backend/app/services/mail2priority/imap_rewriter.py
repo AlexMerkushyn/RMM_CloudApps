@@ -25,7 +25,7 @@ SOLUTION: rewrite_subject(mailbox, msg_uid, prefix, raw_email_bytes, target_fold
      - References: chain of IDs used to build the thread.
      Losing these headers breaks threads in Outlook/Thunderbird/Gmail.
   4. APPEND: upload the new email via mailbox.append() with flag_set=[r'\\Seen'].
-  5. Only if APPEND succeeded, flag the original as \\Deleted.
+  5. Only if APPEND succeeded, mark the original \\Seen (no «Not read» receipt to the sender), then flag it \\Deleted.
   6. mail_worker calls mailbox.expunge() after all emails are processed.
 
 IMPORTANT: all of this is synchronous via imap_tools.MailBox,
@@ -83,7 +83,7 @@ def rewrite_subject(
       2. Protection against adding the prefix twice.
       3. Change Subject via replace_header() preserving the threading headers.
       4. APPEND the new email to target_folder with flag_set=[r'\\Seen'].
-      5. Flag the original \\Deleted (mail_worker calls EXPUNGE).
+      5. Mark the original \\Seen, then flag it \\Deleted (mail_worker calls EXPUNGE).
 
     Args:
         mailbox:         Active imap_tools MailBox (inside the context manager).
@@ -156,9 +156,12 @@ def rewrite_subject(
         mailbox.append(modified_bytes, target_folder, flag_set=[r"\Seen"])
         logger.debug("APPEND succeeded for UID=%s in folder %r", msg_uid, target_folder)
 
-        # Step 5: flag the original as \Deleted (mail_worker will call EXPUNGE)
+        # Step 5: the original is marked READ first, in its own STORE, and only then \Deleted (mail_worker will call EXPUNGE).
+        # Owner 2026-11-26: an unread email whose sender asked for a read receipt, deleted unread, made Exchange send the
+        # customer «Not read: … was deleted without being read» from support@. Read before deleted — no such notice.
         # imap_tools 1.15.0: flag(uid_list, flag_set, value)
-        logger.debug("imap_tools FLAG \\Deleted: marking original UID=%s", msg_uid)
+        logger.debug("imap_tools FLAG \\Seen then \\Deleted: marking original UID=%s", msg_uid)
+        mailbox.flag([msg_uid], [r"\Seen"], True)
         mailbox.flag([msg_uid], [r"\Deleted"], True)
 
         logger.info(

@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
   - Тикеты хранятся вечно: в коде удаления тикетов не было и нет, а теперь база отказывает в `DELETE` / `TRUNCATE` для `svc_tickets` (триггеры `svc_tickets_no_delete` / `svc_tickets_no_truncate`, функция `svc_tickets_keep`). Сообщения, события, файлы и время держатся на тикете через `ON DELETE CASCADE` и тоже сохраняются. Обойти может только сессия с `svc.allow_ticket_delete = on` — это делает лишь очистка тестов (свои тикеты «SVT…»).
   - Тикет, отменённый в Priority, показывает статус Priority — «ביטול מהלקוח» (или «מבוטלת»), а не общее «בוטלה»: очередь, карточка, «היום שלי», инциденты, «תיק לקוח», отчёты, событие «state_from_priority». Состояние остаётся `cancelled` (вкладка «בוטלה», фильтры и отчёты не меняются). Только `settings.state_label` / `label_of`.
   - Справка: «קריאות שירות: מבט כללי».
+- **Mail2Priority** (владелец, 2026-11-26): клиент, запросивший уведомление о прочтении, получал от support@ «Not read: … was deleted without being read» — Exchange отправлял его, потому что мы удаляли оригинал письма непрочитанным (через несколько секунд после прихода). Теперь оригинал сначала помечается прочитанным (`\Seen`, отдельный STORE), а затем `\Deleted` (`imap_rewriter.rewrite_subject`). Папки, темы и копии — как раньше. Тест `test_new_ticket_created_and_moved` проверяет порядок.
 
 ## [2.51.1] - 2026-11-25
 

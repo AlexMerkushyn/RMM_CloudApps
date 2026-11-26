@@ -22,6 +22,7 @@ class FakeMailbox:
     def __init__(self):
         self.appended = []   # (subject, folder, flags, message)
         self.flags = {}      # uid -> set
+        self.stores = []     # (uid, flags) in the order the STOREs were sent
 
     def append(self, message, folder, dt=None, flag_set=None):
         msg = email.message_from_bytes(message)
@@ -31,6 +32,7 @@ class FakeMailbox:
     def flag(self, uids, flag_set, value):
         for uid in uids:
             self.flags.setdefault(uid, set()).update(flag_set)
+            self.stores.append((uid, tuple(flag_set)))
 
 
 class FakeClient:
@@ -131,6 +133,8 @@ def test_new_ticket_created_and_moved(db):
     assert copy["In-Reply-To"] == "<parent@test>"
     assert copy["References"] == "<root@test> <parent@test>"
     assert "\\Deleted" in mb.flags["1"]
+    # owner 2026-11-26: read first, in its own STORE, then deleted — Exchange sends no «Not read» receipt to the sender
+    assert mb.stores == [("1", ("\\Seen",)), ("1", ("\\Deleted",))]
     assert (rec.status, rec.action, rec.ticket_no) == ("done", "ticket_created", "SC26000100")
 
 
