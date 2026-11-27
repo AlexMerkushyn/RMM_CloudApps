@@ -290,6 +290,35 @@ def test_import_preview_dry_run_and_modes(ctx):
     assert {col["header"]: col["reason"] for col in p2["columns"]}["תחביב"] in ("saved", "label")
 
 
+def test_import_compare_existing_label_and_empty_choice(ctx):
+    """Owner 2026-11-27: the portal's employee is «העובד הקיים» (its source apart — «Microsoft 365» read as a lookup in M365);
+    a filled field may be left empty («ריק»), not the name and not a required field."""
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+    data = _xlsx([["שם פרטי", "שם משפחה", "מייל"], ["אבי", "לוי", "avi@x.com"]])
+    files = lambda: {"file": ("e.xlsx", data, "application/octet-stream")}  # noqa: E731
+    cols = client.post(f"{base}/import/preview", headers=h["r"], files=files()).json()["columns"]
+    opts = {"mapping": [{"index": x["index"], "target": x["target"]} for x in cols], "mode": "suggest", "dry_run": True}
+    dry = client.post(f"{base}/import", headers=h["w"], files=files(), data={"options": json.dumps(opts)}).json()
+    pv = dry["rows"][0]["compare"]
+    existing = next(s for s in pv["sides"] if s["id"] != "file")
+    assert existing["label"] == "העובד הקיים" and existing["origin"] == "Excel", pv["sides"]
+    by_label = {f["label"]: f for f in pv["fields"]}
+    hobby = by_label["תחביב"]
+    assert hobby["state"] == "filled" and hobby["can_empty"], hobby
+    assert hobby["explain"] == "ריק בצד אחד — יושלם מהעובד הקיים"
+    assert not by_label["תעודת זהות"]["can_empty"]                     # required (an earlier test)
+    assert all(not f["can_empty"] for f in pv["fields"] if f["key"] == "full_name")
+    first = by_label["שם פרטי"]["key"]
+    real = client.post(f"{base}/import", headers=h["w"], files=files(), data={"options": json.dumps({
+        **opts, "dry_run": False, "decisions": {"1": {"action": "merge", "choices": {first: "file", hobby["key"]: "empty"}}}})}).json()
+    assert real["counts"]["merge"] == 1, real
+    emp = next(e for e in client.get(f"{base}/", headers=h["r"]).json() if e["email"] == "avi@x.com" or
+               (e["extra_data"] or {}).get("מייל") == "avi@x.com")
+    assert emp["full_name"] == "אבי לוי" and hobby["key"] not in (emp["extra_data"] or {}), emp
+    assert emp["extra_data"]["תעודת זהות"] == "123456782"                # a field not chosen empty is kept
+
+
 def test_template_and_export_follow_the_field_order(ctx):
     client, c, h = ctx
     base = f"/api/companies/{c}/employees"

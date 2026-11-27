@@ -86,7 +86,9 @@ export interface EmpImportRow {
     match?: { id: string; name: string; by: string };
     changes?: { label: string; old: string; new: string; priority: boolean }[];
     /** a new row that looks like a Microsoft 365 user (only with m365) — the source of every field */
-    m365?: { id: string; name: string | null; upn: string | null; by: string; rejected: boolean; fields: EmpImportM365Field[] };
+    m365?: { id: string; name: string | null; upn: string | null; by: string; rejected: boolean; fields: EmpImportM365Field[];
+        /** the user waits on «אישור לעובדים»: the import approves that row (owner 2026-11-27) */
+        waiting?: boolean };
     /** a new row's e-mail / user name — to suggest its computer */
     who?: { email: string; username: string };
 }
@@ -512,11 +514,15 @@ export interface Employee {
 }
 
 /** «הצעת קישור» (backend services/employee_links.py): two rows / an employee and a Priority contact that look alike */
-export interface EmpSide { id?: string; name: string; email: string; phone: string; position: string; label: string; inactive: boolean; linked?: boolean; source?: string }
+export interface EmpSide { id?: string; name: string; email: string; phone: string; position: string; label: string; inactive: boolean; linked?: boolean; source?: string;
+    /** next to an Excel row: where «העובד הקיים» came from («Microsoft 365», «Priority»…) */
+    origin?: string | null }
 export interface EmpSuggestion { id: string; kind: 'employee' | 'contact'; matched_by: string; how: string; why: string; employee: EmpSide; other: EmpSide; created_at: string | null }
 export interface EmpMergeField {
     key: string; label: string; priority: string | null; state: 'same' | 'filled' | 'conflict';
     values: { side: string; label: string; value: string }[]; choice: string; explain?: string;
+    /** «ריק» may be chosen (owner 2026-11-27) — the choice is then `EMPTY_SIDE` */
+    can_empty?: boolean;
 }
 export interface EmpMergePreview {
     blocked: string | null; keep: string; sides: (EmpSide & { id: string })[]; fields: EmpMergeField[]; status: EmpMergeField | null;

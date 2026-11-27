@@ -728,16 +728,26 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
             field["options"].append(text)
             added_options.setdefault(field["label"], []).append(text)
 
-    existing = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+    rows_all = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
     from app.services import employee_devices as devs
+    from app.services import employee_identity as ident
     from app.services import employee_import_m365 as im
+    # only the people on «עובדים» are «existing» (owner 2026-11-27): M365 / AD users still waiting on «אישור לעובדים» are not
+    # there — a match with them read as a comparison with Microsoft 365. With «לבדוק התאמה מול Microsoft 365» such a user is
+    # free to match a new row, and the import approves that waiting row instead of adding a second one (approve right only).
+    uses = await ident.uses_priority(db, company)
+    existing = [e for e in rows_all if ident.is_core(e, uses)]
+    waiting = [e for e in rows_all if not ident.is_core(e, uses) and e.hidden_at is None]
+    from app.dependencies import user_can
+    can_approve = user_can(user, "portfolio.employee_approve", "write")
+    adoptable = {e.m365_id: e for e in waiting if e.m365_id} if can_approve else {}
     matcher = None
     template = {k: v for k, v in opts.m365_template.items() if v in ef.SOURCE_MODES}
     if opts.m365:
         avail = await im.availability(db, company_id, user)
         if not avail["available"]:
             raise HTTPException(status_code=403, detail=avail["reason"])
-        matcher = await im.Matcher.load(db, company_id, existing, settings)
+        matcher = await im.Matcher.load(db, company_id, [e for e in rows_all if e.m365_id not in adoptable], settings)
     if opts.devices or opts.pairs:
         can = await devs.rights(db, user)
         if not can["sc"] or (opts.pairs and not can["acronis"]):
@@ -793,11 +803,21 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                         "new": "לא פעיל" if probe.terminated_date else "פעיל", "priority": target.priority_linked})
         return out
     pctx_cols = {col for col, _f in pctx.values()}
+    waiting_pool = [(e, em.of_employee(e, settings)) for e in waiting]
+
+    def waiting_hint(values: Dict[str, Any], name: str) -> Optional[str]:
+        """A new row that looks like a user waiting on «אישור לעובדים» (not on «עובדים», so not compared)."""
+        probe_e = Employee(full_name=name, extra_data={k: v for k, v in values.items() if k not in ef.BUILTIN_KEYS},
+                           **{k: values.get(k) for k in ef.BUILTIN_KEYS if k != "full_name"})
+        hits, _how = em.find(em.of_employee(probe_e, settings), waiting_pool)
+        if not hits:
+            return None
+        src = "Active Directory" if (hits[0].source or "") == "ad" else "Microsoft 365"
+        tip = " — סמנו «לבדוק התאמה מול Microsoft 365» כדי לקשר אותו" if src == "Microsoft 365" and matcher is None else ""
+        return f"«{hits[0].full_name}» ממתין ב«אישור לעובדים» ({src}) ולא מופיע ב«עובדים»{tip}"
 
     report: List[dict] = []
     counts = {"create": 0, "update": 0, "skip": 0, "error": 0, "suggest": 0, "merge": 0, "same": 0}
-    from app.dependencies import user_can
-    from app.services import employee_identity as ident
     from app.services import employee_links as links
     known_pairs = await links.pairs(db, company_id)
     if not opts.dry_run:
@@ -903,7 +923,7 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                     await links.suggest(db, company_id, target, how, values=links.values_of(row_probe), known=known_pairs)
         else:
             new = Employee(company_id=company_id, extra_data={}, source="excel")
-            m365_user = m365_values = None
+            m365_user = m365_values = adopt = None
             if matcher is not None:
                 m365_user, how, note = matcher.find(values, name, n)
                 if note:
@@ -918,8 +938,15 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                     if rejected:
                         m365_user = None
                     else:
+                        adopt = adoptable.get(m365_user.object_id)
+                        if adopt is not None:
+                            entry["m365"]["waiting"] = True
                         builtin = {k: v for k, v in chosen.items() if k in ef.BUILTIN_KEYS}
                         extra = {k: v for k, v in chosen.items() if k not in ef.BUILTIN_KEYS}
+            if adopt is None and waiting_pool:
+                hint = waiting_hint(values, name)
+                if hint and not (m365_user is not None and m365_user.object_id in adoptable):
+                    problems.append(hint)
             entry["who"] = {"email": ef.plain_text(builtin.get("email") or extra.get(match_field["email"]) or ""),
                             "username": ef.plain_text(builtin.get("username") or extra.get(match_field["username"]) or "")}
             data = {k: builtin.get(k) for k in ef.BUILTIN_KEYS}
@@ -932,12 +959,22 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                 entry.update(action="create", name=new.full_name)
                 counts["create"] += 1
                 if not opts.dry_run:
-                    if m365_user is not None:
-                        im.link_new(new, m365_user, m365_values, dict(builtin) | dict(extra), settings, user.username)
-                    db.add(new)
-                    await db.flush()
-                    hist.changed(db, new, {}, "excel", user.username, "create", settings, note=f"ייבוא Excel: {file.filename}, שורה {n}"
-                                 + (f"; קושר למשתמש Microsoft 365 «{m365_user.upn}»" if m365_user is not None else ""))
+                    if adopt is not None:              # the waiting row of this M365 user takes the chosen values and is approved
+                        before = hist.snapshot(adopt)
+                        _apply(settings, adopt, data, extra, partial=False)
+                        im.link_new(adopt, m365_user, m365_values, dict(builtin) | dict(extra), settings, user.username)
+                        flag_modified(adopt, "extra_data")
+                        adoptable.pop(m365_user.object_id, None)
+                        new = adopt
+                        hist.changed(db, new, before, "excel", user.username, "update", settings,
+                                     note=f"ייבוא Excel: {file.filename}, שורה {n}; אושר לעובדים וקושר למשתמש Microsoft 365 «{m365_user.upn}»")
+                    else:
+                        if m365_user is not None:
+                            im.link_new(new, m365_user, m365_values, dict(builtin) | dict(extra), settings, user.username)
+                        db.add(new)
+                        await db.flush()
+                        hist.changed(db, new, {}, "excel", user.username, "create", settings, note=f"ייבוא Excel: {file.filename}, שורה {n}"
+                                     + (f"; קושר למשתמש Microsoft 365 «{m365_user.upn}»" if m365_user is not None else ""))
                     for d in opts.devices.get(str(n)) or []:
                         try:
                             await devs.link(db, company_id, new, str(d.get("session_id") or ""), d.get("mode") or "share", user.username)

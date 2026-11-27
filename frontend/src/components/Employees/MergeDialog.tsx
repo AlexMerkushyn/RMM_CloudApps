@@ -4,6 +4,8 @@
  * other («יושלם»); a differing one is a choice, with its explanation. «איחוד» applies the choices; for a suggestion
  * «לא אותו אדם» rejects it for good. Nothing goes to Priority here: a value chosen against Priority's waits for
  * «שליחה ל-Priority» on «עובדים».
+ * Owner 2026-11-27: a filled or differing field may be left empty («ריק», where the server allows it — `can_empty`); in the
+ * import, «לאחד ולהחיל על כל השורות» repeats this row's choices on the other matched rows (bulkChoices.ts `applyPattern`).
  */
 import React, { useEffect, useState } from 'react';
 import {
@@ -14,12 +16,19 @@ import { CallMerge as MergeIcon, PersonOff as NotSameIcon } from '@mui/icons-mat
 import { useSnackbar } from 'notistack';
 import { api, type EmpMergeField, type EmpMergePreview } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
+import { EMPTY_SIDE } from './bulkChoices';
 
 export type MergeTarget = { kind: 'suggestion'; id: string } | { kind: 'ids'; ids: string[] }
     /** an Excel row in the import's check step (2026-10-20): the comparison is given, the choice goes back to the wizard */
-    | { kind: 'local'; preview: EmpMergePreview; title: string; initial?: Record<string, string> };
+    | { kind: 'local'; preview: EmpMergePreview; title: string; initial?: Record<string, string>; others?: number };
 
-export interface LocalChoice { action: 'merge' | 'separate' | 'skip'; choices?: Record<string, string> }
+/** `all`: the same choices for the other matched rows of the file */
+export interface LocalChoice { action: 'merge' | 'separate' | 'skip'; choices?: Record<string, string>; all?: boolean }
+
+/** a person picks in a differing field, and in a filled one when it may be left empty */
+const choosable = (f: EmpMergeField) => f.state === 'conflict' || (f.state === 'filled' && !!f.can_empty);
+const defaults = (r: EmpMergePreview) =>
+    Object.fromEntries([...r.fields, ...(r.status ? [r.status] : [])].filter(choosable).map(f => [f.key, f.choice]));
 
 const STATE: Record<string, { label: string; color: 'default' | 'success' | 'warning' }> = {
     same: { label: 'זהה', color: 'default' }, filled: { label: 'יושלם', color: 'success' }, conflict: { label: 'בחירה', color: 'warning' },
@@ -37,7 +46,7 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
         let alive = true;
         const local = (r: EmpMergePreview, initial?: Record<string, string>) => {
             setPv(r); setError('');
-            setChoices({ ...Object.fromEntries([...r.fields, ...(r.status ? [r.status] : [])].filter(f => f.state === 'conflict').map(f => [f.key, f.choice])), ...(initial || {}) });
+            setChoices({ ...defaults(r), ...(initial || {}) });
         };
         if (target.kind === 'local') {
             Promise.resolve().then(() => alive && local(target.preview, target.initial));
@@ -47,14 +56,14 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
         p.then(r => {
             if (!alive) return;
             setPv(r); setError('');
-            setChoices(Object.fromEntries([...r.fields, ...(r.status ? [r.status] : [])].filter(f => f.state === 'conflict').map(f => [f.key, f.choice])));
+            setChoices(defaults(r));
         }).catch(e => alive && setError(apiErrorText(e, 'ההשוואה נכשלה')));
         return () => { alive = false; setPv(null); setError(''); };
     }, [companyId, target]);
     if (!target) return null;
 
-    const merge = async () => {
-        if (target.kind === 'local') { onChoose?.({ action: 'merge', choices }); return; }
+    const merge = async (all = false) => {
+        if (target.kind === 'local') { onChoose?.({ action: 'merge', choices, all }); return; }
         setBusy(true);
         try {
             const r = target.kind === 'suggestion' ? await api.suggestionMerge(companyId, target.id, choices)
@@ -75,25 +84,36 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
         setBusy(false);
     };
-    const row = (f: EmpMergeField) => (
-        <TableRow key={f.key} sx={{ bgcolor: f.state === 'conflict' ? 'rgba(245, 158, 11, 0.07)' : undefined, verticalAlign: 'top' }}>
-            <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{f.label}<Box><Chip size="small" label={STATE[f.state].label} color={STATE[f.state].color} variant="outlined" sx={{ height: 18, mt: 0.5 }} /></Box></TableCell>
-            {pv!.sides.map(s => {
-                const v = f.values.find(x => x.side === s.id)?.value || '';
-                const chosen = (f.state === 'conflict' ? choices[f.key] : f.choice) === s.id;
-                return (
-                    <TableCell key={s.id} sx={{ minWidth: 150 }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                            {f.state === 'conflict' && v && <Radio size="small" checked={chosen} onChange={() => setChoices(c => ({ ...c, [f.key]: s.id }))}
-                                inputProps={{ 'aria-label': `${f.label}: ${v}` }} data-testid={`merge-pick-${f.key}-${s.id}`} />}
-                            <Typography variant="body2" sx={{ fontWeight: chosen && v ? 700 : 400, color: v ? 'text.primary' : 'text.disabled' }}><bdi>{v || '(ריק)'}</bdi></Typography>
-                        </Box>
-                    </TableCell>
-                );
-            })}
-            <TableCell sx={{ fontSize: 12, color: 'text.secondary', maxWidth: 280 }}>{f.explain}</TableCell>
-        </TableRow>
-    );
+    const anyEmpty = !!pv && [...pv.fields, ...(pv.status ? [pv.status] : [])].some(f => f.can_empty);
+    const row = (f: EmpMergeField) => {
+        const pick = choosable(f) ? choices[f.key] ?? f.choice : f.choice;
+        const empty = pick === EMPTY_SIDE;
+        return (
+            <TableRow key={f.key} sx={{ bgcolor: f.state === 'conflict' ? 'rgba(245, 158, 11, 0.07)' : undefined, verticalAlign: 'top' }}>
+                <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{f.label}<Box><Chip size="small" label={empty ? 'יישאר ריק' : STATE[f.state].label}
+                    color={empty ? 'default' : STATE[f.state].color} variant="outlined" sx={{ height: 18, mt: 0.5 }} /></Box></TableCell>
+                {pv!.sides.map(s => {
+                    const v = f.values.find(x => x.side === s.id)?.value || '';
+                    const chosen = pick === s.id;
+                    return (
+                        <TableCell key={s.id} sx={{ minWidth: 150 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                {choosable(f) && v && <Radio size="small" checked={chosen} onChange={() => setChoices(c => ({ ...c, [f.key]: s.id }))}
+                                    inputProps={{ 'aria-label': `${f.label}: ${v}` }} data-testid={`merge-pick-${f.key}-${s.id}`} />}
+                                <Typography variant="body2" sx={{ fontWeight: chosen && v ? 700 : 400, color: v && !empty ? 'text.primary' : 'text.disabled',
+                                    textDecoration: empty && v ? 'line-through' : undefined }}><bdi>{v || '(ריק)'}</bdi></Typography>
+                            </Box>
+                        </TableCell>
+                    );
+                })}
+                {anyEmpty && <TableCell sx={{ width: 64 }}>
+                    {f.can_empty && <Radio size="small" checked={empty} onChange={() => setChoices(c => ({ ...c, [f.key]: EMPTY_SIDE }))}
+                        inputProps={{ 'aria-label': `${f.label}: ריק` }} data-testid={`merge-pick-${f.key}-empty`} />}
+                </TableCell>}
+                <TableCell sx={{ fontSize: 12, color: 'text.secondary', maxWidth: 280 }}>{empty ? 'השדה יישאר ריק.' : f.explain}</TableCell>
+            </TableRow>
+        );
+    };
     return (
         <Dialog open onClose={() => !busy && onClose()} maxWidth="lg" fullWidth data-testid="merge-dialog">
             <DialogTitle>{target.kind === 'local' ? target.title : target.kind === 'suggestion' ? 'הצעת קישור — השוואה' : 'איחוד עובדים — השוואה'}</DialogTitle>
@@ -105,12 +125,15 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
                     {pv.blocked && <Alert severity="error" sx={{ mb: 1.5 }} data-testid="merge-blocked">{pv.blocked}</Alert>}
                     <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                         שדה ריק בצד אחד יושלם מהצד השני. בשדה שהערכים בו שונים — בחרו איזה ערך להשאיר ({pv.conflicts} בחירות).
+                        {anyEmpty && ' כדי שהשדה יישאר ריק — בחרו בעמודה «ריק».'}
                     </Typography>
                     <Box sx={{ overflow: 'auto' }}>
                         <Table size="small">
                             <TableHead><TableRow>
                                 <TableCell>שדה</TableCell>
-                                {pv.sides.map(s => <TableCell key={s.id}><b>{s.label}</b><Typography variant="caption" display="block" color="text.secondary">{s.name}</Typography></TableCell>)}
+                                {pv.sides.map(s => <TableCell key={s.id}><b>{s.label}</b><Typography variant="caption" display="block" color="text.secondary">
+                                    {s.name}{s.origin ? ` · מקור: ${s.origin}` : ''}</Typography></TableCell>)}
+                                {anyEmpty && <TableCell><b>ריק</b></TableCell>}
                                 <TableCell>הסבר</TableCell>
                             </TableRow></TableHead>
                             <TableBody>
@@ -130,7 +153,11 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
                     <Button color="inherit" onClick={() => onChoose?.({ action: 'skip' })} data-testid="merge-local-skip">לדלג על השורה</Button>
                     <Button color="inherit" startIcon={<NotSameIcon />} onClick={() => onChoose?.({ action: 'separate' })} data-testid="merge-local-separate">לא אותו אדם — עובד נפרד</Button>
                 </>}
-                <Button variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <MergeIcon />} onClick={merge}
+                {target.kind === 'local' && !!target.others && (
+                    <Button variant="outlined" startIcon={<MergeIcon />} onClick={() => merge(true)} disabled={busy || !pv || !!pv.blocked}
+                        data-testid="merge-local-all">לאחד ולהחיל על כל השורות ({target.others + 1})</Button>
+                )}
+                <Button variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <MergeIcon />} onClick={() => merge()}
                     disabled={busy || !pv || !!pv.blocked} data-testid="merge-confirm">{target.kind === 'local' ? 'לאחד בייבוא' : 'איחוד'}</Button>
             </DialogActions>
         </Dialog>
