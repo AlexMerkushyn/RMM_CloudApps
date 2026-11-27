@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.52.3] - 2026-11-27
+
+- **Deploy:** backend first (restart), then the frontend; no migrations; no new permissions; `scripts/tls/` unchanged.
+
 ### Changed
 - Employees, «השוואה ובחירה» (owner 2026-11-27, 3rd round: «part has the empty option and part doesn't»): every «(ריק)» now has a radio. Where the empty value is not allowed — «שם מלא», a required field, a column only Priority sets for a linked employee («מזהה הלקוח (FIRM)», «מזהה איש הקשר ב-Priority», «סטטוס ב-Priority») — the radio is disabled, with the reason in a tooltip and in «הסבר» (backend `empty_why`). Those columns stay non-emptiable: emptying them would change nothing, and the customer / contact ids would cut the Priority link.
 
