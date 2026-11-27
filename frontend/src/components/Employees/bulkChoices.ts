@@ -8,8 +8,9 @@
  * «השוואה ובחירה». A row a person decided by hand (skip / separate / own merge choices) is left alone.
  *
  * Owner 2026-11-27: «לאחד ולהחיל על כל השורות» in «השוואה ובחירה» turns one row's choices into a rule (`patternOf`: per field
- * the file, the existing employee or «ריק») and applies it to the same rows (`applyPattern`); a side without a value, or
- * «ריק» where the server does not allow it, keeps the server's choice. The status stays out here too.
+ * the column — the file or the existing employee — and whether its empty value was chosen) and applies it to the same rows
+ * (`applyPattern`): that column's value; where it is empty there — «ריק» only when the empty side was chosen and the
+ * server allows it (`can_empty`), otherwise the server's choice. The status stays out here too.
  */
 import type { EmpImportDecision, EmpImportRow, EmpMergePreview } from '../../api/client';
 
@@ -19,8 +20,8 @@ export const STATUS_KEY = '__status__';
 /** «ריק» — the field is left empty (backend `employee_links.EMPTY_SIDE`, owner 2026-11-27) */
 export const EMPTY_SIDE = 'empty';
 export type BulkFrom = 'file' | 'existing';
-/** one row's choices as a rule for the others: per field — the file, the existing employee or «ריק» */
-export type Pattern = Record<string, BulkFrom | 'empty'>;
+/** one row's choices as a rule for the others: per field the column, and `empty` when its empty value was chosen («ריק») */
+export type Pattern = Record<string, { from: BulkFrom; empty?: boolean }>;
 
 /** The choices of one comparison, or null when the row cannot be merged / has no other side. */
 export function bulkChoices(pv: EmpMergePreview, from: BulkFrom): Record<string, string> | null {
@@ -53,27 +54,37 @@ export function applyBulk(rows: EmpImportRow[], decisions: Record<string, EmpImp
     return { decisions: next, bulk: marked };
 }
 
-/** The choices of one row («השוואה ובחירה») as a rule (owner 2026-11-27: «להחיל על כל השורות»). The status is left out. */
+/** The choices of one row («השוואה ובחירה») as a rule (owner 2026-11-27: «להחיל על כל השורות»). The status is left out;
+ *  «ריק» is the column that had no value (the dialog's radio of the empty side). */
 export function patternOf(pv: EmpMergePreview, choices: Record<string, string>): Pattern {
     const out: Pattern = {};
+    const fromOf = (side: string): BulkFrom | null => side === FILE_SIDE ? 'file' : pv.sides.some(s => s.id === side) ? 'existing' : null;
     Object.entries(choices).forEach(([key, side]) => {
         if (key === STATUS_KEY) return;
-        const from = side === EMPTY_SIDE ? 'empty' : side === FILE_SIDE ? 'file' : pv.sides.some(s => s.id === side) ? 'existing' : null;
-        if (from) out[key] = from;
+        if (side === EMPTY_SIDE) {
+            const f = pv.fields.find(x => x.key === key);
+            const blank = f && pv.sides.find(s => !f.values.find(v => v.side === s.id)?.value);
+            const from = blank ? fromOf(blank.id) : null;
+            if (from) out[key] = { from, empty: true };
+            return;
+        }
+        const from = fromOf(side);
+        if (from) out[key] = { from };
     });
     return out;
 }
 
-/** A rule applied to another row: a side without a value, or «ריק» where it is not allowed, keeps the server's choice. */
+/** A rule applied to another row: the column's value; an empty one is «ריק» only when the empty side was chosen and the
+ *  server allows it there, otherwise the server's choice. */
 export function choicesFrom(pv: EmpMergePreview, pattern: Pattern): Record<string, string> | null {
     if (pv.blocked) return null;
     const existing = pv.sides.find(s => s.id !== FILE_SIDE)?.id;
     const choices: Record<string, string> = {};
     pv.fields.filter(f => f.state !== 'same').forEach(f => {
         const want = pattern[f.key];
-        const side = want === 'file' ? FILE_SIDE : want === 'existing' ? existing : undefined;
-        if (want === 'empty' && f.can_empty) choices[f.key] = EMPTY_SIDE;
-        else if (side && f.values.find(v => v.side === side)?.value) choices[f.key] = side;
+        const side = want?.from === 'file' ? FILE_SIDE : want?.from === 'existing' ? existing : undefined;
+        if (side && f.values.find(v => v.side === side)?.value) choices[f.key] = side;
+        else if (side && want?.empty && f.can_empty) choices[f.key] = EMPTY_SIDE;
         else choices[f.key] = f.choice;
     });
     return choices;

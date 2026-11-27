@@ -83,11 +83,14 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     const [devNames, setDevNames] = useState<Record<string, string>>({});
     const [rowDevices, setRowDevices] = useState<Record<string, RowDevice>>({});
     const [pairs, setPairs] = useState<Record<string, string | null>>({});
+    // «רק שורות עם התאמה» (owner 2026-11-27): the check step shows only rows like an existing employee or a Microsoft 365 user
+    const [onlyMatched, setOnlyMatched] = useState(false);
 
     React.useEffect(() => {
         if (open) {
             setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('suggest'); setMatchBy('auto'); setDecisions({});
             setUseM365(false); setTemplate({}); setM365Rows({}); setDevData(null); setDevError(''); setRowDevices({}); setPairs({});
+            setOnlyMatched(false);
         }
     }, [open]);
     const hasDevices = !!preview?.devices?.sc;
@@ -210,6 +213,9 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
         setBulk(r.bulk);
     };
     const fillOnly = (result?.rows || []).filter(r => r.compare && !r.compare.blocked && r.compare.conflicts === 0 && !decisions[String(r.row)]);
+    const isMatched = (r: EmpImportRow) => !!(r.match || r.compare || (r.m365 && !r.m365.rejected));
+    const matchedCount = (result?.rows || []).filter(isMatched).length;
+    const shownRows = (result?.rows || []).filter(r => !onlyMatched || isMatched(r));
 
     return (
         <Dialog open={open} onClose={() => !busy && onClose()} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3 } }}>
@@ -397,11 +403,15 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                                 </Typography>
                             </Box>
                         )}
+                        {matchedCount > 0 && (
+                            <FormControlLabel sx={{ mb: 0.5 }} label={`להציג רק שורות עם התאמה — לעובד קיים או ל-Microsoft 365 (${matchedCount} מתוך ${result.rows.length})`}
+                                control={<Checkbox size="small" checked={onlyMatched} onChange={e => setOnlyMatched(e.target.checked)} data-testid="import-only-matched" />} />
+                        )}
                         <TableContainer sx={{ border: 1, borderColor: 'divider', borderRadius: 2, maxHeight: '45vh' }}>
                             <Table size="small" stickyHeader>
                                 <TableHead><TableRow><TableCell>שורה</TableCell><TableCell>עובד</TableCell><TableCell>פעולה</TableCell><TableCell>הערות</TableCell></TableRow></TableHead>
                                 <TableBody>
-                                    {result.rows.map(r => {
+                                    {shownRows.map(r => {
                                         const [label, tone] = ACTION[r.action] || [r.action, 'default'];
                                         const dec = decisions[String(r.row)];
                                         return (

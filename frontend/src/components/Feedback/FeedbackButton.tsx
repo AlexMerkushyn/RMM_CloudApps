@@ -70,6 +70,7 @@ async function captureScreen(): Promise<Blob> {
  * automatic screenshot of the current screen, markup, pasted images and technical data.
  * Backend: POST /api/feedback (routers/feedback.py) — stored and e-mailed to Creator.
  * The button can be dragged anywhere (owner 2026-11-18: it covered things); the place is kept only in memory — a reload puts it back.
+ * It stays above open dialogs (owner 2026-11-27) so a report can be made from inside one — the screenshot then shows the dialog.
  */
 export default function FeedbackButton() {
     const { user } = useAuth();
@@ -235,7 +236,10 @@ export default function FeedbackButton() {
                     // the dragged place as inline style: physical left / top, untouched by the RTL flip of `sx`
                     style={pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : undefined}
                     sx={{
-                        position: 'fixed', bottom: 44, right: 20, zIndex: 1250, width: FAB, height: FAB, touchAction: 'none', cursor: 'grab',
+                        // above every open dialog (owner 2026-11-27: it was under the backdrop and could not be pressed),
+                        // except its own form; under snackbars (1400) and tooltips (1500)
+                        position: 'fixed', bottom: 44, right: 20, zIndex: t => (open || editing ? 1250 : t.zIndex.modal + 1),
+                        width: FAB, height: FAB, touchAction: 'none', cursor: 'grab',
                         '&:active': { cursor: 'grabbing' },
                         bgcolor: '#fff', border: '2px solid #D65A2A', boxShadow: '0 4px 14px rgba(214,90,42,.35)',
                         '&:hover': { bgcolor: '#fff4ee' },
