@@ -287,9 +287,11 @@ def preview(settings: dict, rows: list, contact: Optional[dict] = None) -> dict:
         else:
             item["choice"] = next(iter(distinct.values()))
         # «ריק» (owner 2026-11-27): a filled or differing field may be left empty — not the name (it is built from the
-        # first and last name), not a required field, not a Priority column of a linked employee (Priority is the base)
+        # first and last name), not a required field, not a column Priority alone sets for a linked employee. A writable
+        # Priority column of a linked employee may be emptied too (owner 2026-11-27, 2nd round): Priority keeps its value
+        # and the empty one waits as a proposal for «שליחה ל-Priority», like every other chosen value (`merge`)
         item["can_empty"] = state != "same" and f["key"] != "full_name" and not f.get("required") and \
-            not (col and linked_side is not None)
+            not (col and linked_side is not None and not COLUMNS[col][3])
         fields.append(item)
     statuses = {s.id: s.terminated for s in sides if s.terminated is not None}
     status = None

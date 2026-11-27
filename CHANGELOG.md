@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.52.2] - 2026-11-27
+
+- **Deploy:** backend first (restart), then the frontend; no migrations; no new permissions; `scripts/tls/` unchanged.
+
+### Changed
+- Employees import, «השוואה ובחירה» (owner 2026-11-27, 2nd round): no separate «ריק» column — the empty value is chosen with the radio next to «(ריק)» on the side that has none (e.g. «שורה 81 בקובץ»). It is now allowed for a writable Priority column of a linked employee too: Priority keeps its value and the empty one waits for «שליחה ל-Priority» (sent as an empty value); a column only Priority sets still cannot be emptied. «לאחד ולהחיל על כל השורות» repeats the chosen column: another row gets that column's value, and an empty one becomes «ריק» only if «(ריק)» was chosen.
+
+### Added
+- Employees import, check step: «להציג רק שורות עם התאמה — לעובד קיים או ל-Microsoft 365» hides the new rows (decisions and the import are unchanged).
+
+### Fixed
+- The red panda (feedback) could not be pressed while a dialog was open — it was under the backdrop. It now stays above open dialogs (not above its own form), and its screenshot includes the dialog.
+
 ## [2.52.1] - 2026-11-27
 
 - **Deploy:** backend first (restart), then the frontend; no migrations; no new permissions; `scripts/tls/` unchanged.

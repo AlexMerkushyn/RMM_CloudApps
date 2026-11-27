@@ -253,11 +253,14 @@ def test_sync_rules(ctx, monkeypatch):
     fields = {f["label"]: f for f in pv["fields"]}
     assert fields["מחלקה"]["state"] == "filled" and fields["תפקיד"]["state"] == "filled" and fields["אימייל"]["state"] == "same"
     assert not pv["blocked"] and pv["notes"] and "secret" not in str(pv)
-    r = client.post(f"{base}/suggestions/{sug[0]['id']}/merge", headers=h["emp"], json={"choices": {}})
-    assert r.status_code == 200 and r.json()["proposals"] == ["POSITIONDES"], r.text      # the portal's «מנהל» goes to Priority
+    # owner 2026-11-27: a writable Priority column may be left empty too — Priority keeps «IT» until «שליחה ל-Priority»
+    assert fields["מחלקה"]["can_empty"] and fields["תפקיד"]["can_empty"]
+    r = client.post(f"{base}/suggestions/{sug[0]['id']}/merge", headers=h["emp"], json={"choices": {fields["מחלקה"]["key"]: "empty"}})
+    assert r.status_code == 200 and r.json()["proposals"] == ["DEPARTMENT", "POSITIONDES"], r.text  # the portal's «מנהל» goes to Priority
     emps, _s = _emps(client, cid)
     avi = emps["אבי כהן"]
     assert avi.priority_key["NAME"] == "אבי כהן" and avi.priority_key["id"] == "1" and avi.extra_data[by_col["DEPARTMENT"]["key"]] == "IT"
+    assert avi.proposed["DEPARTMENT"]["new"] is None
     assert not writes() and client.get(f"{base}/suggestions", headers=h["emp"]).json() == []
 
     # «שליחה ל-Priority» for both: the proposal (PATCH), a new contact with «גישה לאתר» and a made password (POST)
@@ -266,7 +269,7 @@ def test_sync_rules(ctx, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["counts"]["create"] == 1 and r.json()["counts"]["update"] == 1, r.json()
     patch = next(c for c in writes() if c[0] == "PATCH")
-    assert patch[3] == {"POSITIONDES": "מנהל"}                                  # Priority has a password: none is made
+    assert patch[3] == {"POSITIONDES": "מנהל", "DEPARTMENT": ""}               # Priority has a password: none is made
     created = next(c for c in writes() if c[0] == "POST")[2]
     pw = created["EPIL_SITEPASS"]
     assert created["EPIL_SITESERV"] == "Y" and len(pw) == 8 and pw not in str(r.json())

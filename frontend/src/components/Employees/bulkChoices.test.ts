@@ -67,25 +67,29 @@ describe('«לאחד ולהחיל על כל השורות» (owner 2026-11-27)', 
         sides: [{ id: EX2 } as never, { id: 'file' } as never] });
     const filled = (key: string, existing: string): EmpMergeField => ({ ...field(key, '', existing, 'filled'), can_empty: true });
 
-    it('one row\'s choices become a rule per field: the file, the existing employee or «ריק»; the status is left out', () => {
+    it('one row\'s choices become a rule per field: the column, and «ריק» as the column that was empty; the status is left out', () => {
         const pv = preview([field('תפקיד', 'מנהל', 'מורה'), filled('מספר עובד', 'aaront'), field('טלפון', '050', '052')], statusField());
         expect(patternOf(pv, { 'תפקיד': 'file', 'מספר עובד': EMPTY_SIDE, 'טלפון': EX, [STATUS_KEY]: 'file' }))
-            .toEqual({ 'תפקיד': 'file', 'מספר עובד': 'empty', 'טלפון': 'existing' });
+            .toEqual({ 'תפקיד': { from: 'file' }, 'מספר עובד': { from: 'file', empty: true }, 'טלפון': { from: 'existing' } });
     });
     it('the rule on another row uses that row\'s own existing employee', () => {
         const pv = other([field('תפקיד', 'מנהל', 'מורה'), filled('מספר עובד', 'abbyk'), field('טלפון', '050', '052')]);
-        expect(choicesFrom(pv, { 'תפקיד': 'file', 'מספר עובד': 'empty', 'טלפון': 'existing' }))
+        expect(choicesFrom(pv, { 'תפקיד': { from: 'file' }, 'מספר עובד': { from: 'file', empty: true }, 'טלפון': { from: 'existing' } }))
             .toEqual({ 'תפקיד': 'file', 'מספר עובד': EMPTY_SIDE, 'טלפון': EX2 });
     });
-    it('a side without a value, or «ריק» where it is not allowed, keeps the server\'s choice', () => {
-        const pv = other([field('תפקיד', '', 'מורה'), { ...field('שם', 'a', 'b'), can_empty: false }]);
-        expect(choicesFrom(pv, { 'תפקיד': 'file', 'שם': 'empty' })).toEqual({ 'תפקיד': EX2, 'שם': EX2 });
+    it('the chosen column with a value on another row gives that value, also when «ריק» was chosen on the first row', () => {
+        const pv = other([field('מספר עובד', '17', 'abbyk')]);
+        expect(choicesFrom(pv, { 'מספר עובד': { from: 'file', empty: true } })).toEqual({ 'מספר עובד': 'file' });
+    });
+    it('an empty column keeps the server\'s choice unless «ריק» was chosen and is allowed', () => {
+        const pv = other([field('תפקיד', '', 'מורה'), { ...field('שם', '', 'b', 'filled'), can_empty: false }]);
+        expect(choicesFrom(pv, { 'תפקיד': { from: 'file' }, 'שם': { from: 'file', empty: true } })).toEqual({ 'תפקיד': EX2, 'שם': EX2 });
     });
     it('applies to the other undecided rows and leaves rows decided by hand alone', () => {
         const rows = [row(1, preview([filled('מספר עובד', 'x')])), row(2, other([filled('מספר עובד', 'y')])),
             row(3, other([filled('מספר עובד', 'z')]))];
         const hand: Record<string, EmpImportDecision> = { '3': { action: 'skip' } };
-        const r = applyPattern(rows, hand, new Set(), { 'מספר עובד': 'empty' }, 1);
+        const r = applyPattern(rows, hand, new Set(), { 'מספר עובד': { from: 'file', empty: true } }, 1);
         expect(r.decisions).toEqual({ '2': { action: 'merge', choices: { 'מספר עובד': EMPTY_SIDE } }, '3': { action: 'skip' } });
         expect([...r.bulk]).toEqual(['2']);
     });
