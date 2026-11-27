@@ -6,13 +6,13 @@
  * «שליחה ל-Priority» on «עובדים».
  * Owner 2026-11-27: a filled or differing field may be left empty (where the server allows it — `can_empty`): the side
  * without a value has its own radio next to «(ריק)» (2nd round — no separate «ריק» column); choosing it sends
- * `EMPTY_SIDE`. In the import, «לאחד ולהחיל על כל השורות» repeats this row's choices on the other matched rows
+ * `EMPTY_SIDE`; where it is not allowed (`empty_why`) the radio is disabled with the reason (3rd round). In the import, «לאחד ולהחיל על כל השורות» repeats this row's choices on the other matched rows
  * (bulkChoices.ts `applyPattern`).
  */
 import React, { useEffect, useState } from 'react';
 import {
     Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Radio, Table, TableBody, TableCell,
-    TableHead, TableRow, Typography,
+    TableHead, TableRow, Tooltip, Typography,
 } from '@mui/material';
 import { CallMerge as MergeIcon, PersonOff as NotSameIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -90,8 +90,9 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
     const row = (f: EmpMergeField) => {
         const pick = choosable(f) ? choices[f.key] ?? f.choice : f.choice;
         const empty = pick === EMPTY_SIDE;
-        // «ריק» is the radio of the (first) side without a value — one radio for it even when several sides are empty
-        const emptySide = f.can_empty ? pv!.sides.find(s => !f.values.find(x => x.side === s.id)?.value)?.id : undefined;
+        // «ריק» is the radio of the (first) side without a value — one radio for it even when several sides are empty;
+        // where the server does not allow it (`empty_why`) the radio is there but disabled, with the reason (owner 2026-11-27)
+        const emptySide = f.can_empty || f.empty_why ? pv!.sides.find(s => !f.values.find(x => x.side === s.id)?.value)?.id : undefined;
         return (
             <TableRow key={f.key} sx={{ bgcolor: f.state === 'conflict' ? 'rgba(245, 158, 11, 0.07)' : undefined, verticalAlign: 'top' }}>
                 <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{f.label}<Box><Chip size="small" label={empty ? 'יישאר ריק' : STATE[f.state].label}
@@ -107,13 +108,17 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
                                     onChange={() => setChoices(c => ({ ...c, [f.key]: isEmpty ? EMPTY_SIDE : s.id }))}
                                     inputProps={{ 'aria-label': `${f.label}: ${v || 'ריק'}` }}
                                     data-testid={isEmpty ? `merge-pick-${f.key}-empty` : `merge-pick-${f.key}-${s.id}`} />}
+                                {!f.can_empty && f.empty_why && isEmpty && <Tooltip title={f.empty_why}><span>
+                                    <Radio size="small" checked={false} disabled inputProps={{ 'aria-label': `${f.label}: ריק — ${f.empty_why}` }}
+                                        data-testid={`merge-pick-${f.key}-empty-off`} /></span></Tooltip>}
                                 <Typography variant="body2" sx={{ fontWeight: chosen ? 700 : 400, color: v && !empty ? 'text.primary' : 'text.disabled',
                                     textDecoration: empty && v ? 'line-through' : undefined }}><bdi>{v || '(ריק)'}</bdi></Typography>
                             </Box>
                         </TableCell>
                     );
                 })}
-                <TableCell sx={{ fontSize: 12, color: 'text.secondary', maxWidth: 280 }}>{empty ? 'השדה יישאר ריק.' : f.explain}</TableCell>
+                <TableCell sx={{ fontSize: 12, color: 'text.secondary', maxWidth: 280 }}>{empty ? 'השדה יישאר ריק.' : f.explain}
+                    {!f.can_empty && f.empty_why && emptySide && <Box sx={{ mt: 0.25 }}>{f.empty_why}</Box>}</TableCell>
             </TableRow>
         );
     };

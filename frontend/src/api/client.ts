@@ -523,6 +523,8 @@ export interface EmpMergeField {
     values: { side: string; label: string; value: string }[]; choice: string; explain?: string;
     /** «ריק» may be chosen (owner 2026-11-27) — the choice is then `EMPTY_SIDE` */
     can_empty?: boolean;
+    /** why «ריק» may not be chosen (a required field, the full name, a column only Priority sets) — the radio is shown disabled */
+    empty_why?: string | null;
 }
 export interface EmpMergePreview {
     blocked: string | null; keep: string; sides: (EmpSide & { id: string })[]; fields: EmpMergeField[]; status: EmpMergeField | null;

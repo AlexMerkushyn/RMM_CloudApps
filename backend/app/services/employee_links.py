@@ -290,8 +290,14 @@ def preview(settings: dict, rows: list, contact: Optional[dict] = None) -> dict:
         # first and last name), not a required field, not a column Priority alone sets for a linked employee. A writable
         # Priority column of a linked employee may be emptied too (owner 2026-11-27, 2nd round): Priority keeps its value
         # and the empty one waits as a proposal for «שליחה ל-Priority», like every other chosen value (`merge`)
-        item["can_empty"] = state != "same" and f["key"] != "full_name" and not f.get("required") and \
-            not (col and linked_side is not None and not COLUMNS[col][3])
+        prio_only = bool(col and linked_side is not None and not COLUMNS[col][3])
+        item["can_empty"] = state != "same" and f["key"] != "full_name" and not f.get("required") and not prio_only
+        # why «(ריק)» is not offered (owner 2026-11-27, 3rd round: «part has the empty option and part doesn't») — the dialog
+        # shows the radio disabled with this reason, so every field with an empty side looks the same
+        item["empty_why"] = None if item["can_empty"] or state == "same" else \
+            "השם המלא נבנה מ«שם פרטי» ו«שם משפחה» — אי אפשר להשאיר אותו ריק." if f["key"] == "full_name" else \
+            "שדה חובה — אי אפשר להשאיר אותו ריק." if f.get("required") else \
+            "השדה נקבע ב-Priority בלבד — אי אפשר להשאיר אותו ריק." if prio_only else None
         fields.append(item)
     statuses = {s.id: s.terminated for s in sides if s.terminated is not None}
     status = None

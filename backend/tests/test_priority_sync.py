@@ -255,6 +255,9 @@ def test_sync_rules(ctx, monkeypatch):
     assert not pv["blocked"] and pv["notes"] and "secret" not in str(pv)
     # owner 2026-11-27: a writable Priority column may be left empty too — Priority keeps «IT» until «שליחה ל-Priority»
     assert fields["מחלקה"]["can_empty"] and fields["תפקיד"]["can_empty"]
+    # a column only Priority sets (the contact's id, FIRM, status) cannot be emptied — the reason is shown (3rd round)
+    only = [f for f in pv["fields"] if f["priority"] and not COLUMNS[f["priority"]][3] and f["state"] != "same"]
+    assert only and all(f["empty_why"] == "השדה נקבע ב-Priority בלבד — אי אפשר להשאיר אותו ריק." and not f["can_empty"] for f in only), only
     r = client.post(f"{base}/suggestions/{sug[0]['id']}/merge", headers=h["emp"], json={"choices": {fields["מחלקה"]["key"]: "empty"}})
     assert r.status_code == 200 and r.json()["proposals"] == ["DEPARTMENT", "POSITIONDES"], r.text  # the portal's «מנהל» goes to Priority
     emps, _s = _emps(client, cid)
