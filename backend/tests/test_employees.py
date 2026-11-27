@@ -309,6 +309,10 @@ def test_import_compare_existing_label_and_empty_choice(ctx):
     assert hobby["explain"] == "ריק בצד אחד — יושלם מהעובד הקיים"
     assert not by_label["תעודת זהות"]["can_empty"]                     # required (an earlier test)
     assert all(not f["can_empty"] for f in pv["fields"] if f["key"] == "full_name")
+    # owner 2026-11-27, 3rd round: where «(ריק)» is not allowed the dialog shows why (a disabled radio)
+    assert hobby["empty_why"] is None
+    tz = by_label["תעודת זהות"]
+    assert tz["empty_why"] == ("שדה חובה — אי אפשר להשאיר אותו ריק." if tz["state"] != "same" else None), tz
     first = by_label["שם פרטי"]["key"]
     real = client.post(f"{base}/import", headers=h["w"], files=files(), data={"options": json.dumps({
         **opts, "dry_run": False, "decisions": {"1": {"action": "merge", "choices": {first: "file", hobby["key"]: "empty"}}}})}).json()

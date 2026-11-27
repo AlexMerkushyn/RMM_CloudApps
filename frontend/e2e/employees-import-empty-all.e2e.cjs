@@ -70,6 +70,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('«מספר עובד» (empty in the file) can be left empty', await cmp.getByTestId('merge-pick-מספר עובד-empty').count() === 1);
         const cell = await cmp.getByTestId('merge-pick-מספר עובד-empty').locator('xpath=ancestor::td[1]').innerText();
         check('the «ריק» radio is next to the file\'s «(ריק)»', cell.includes('(ריק)'), cell);
+        // owner 2026-11-27, 3rd round: every «(ריק)» has a radio — enabled, or disabled with the reason where it is not allowed
+        const blanks = await cmp.locator('tbody td').filter({ hasText: /^\(ריק\)$/ }).all();
+        const radios = await Promise.all(blanks.map(td => td.locator('input[type=radio]').count()));
+        check('every «(ריק)» in the comparison has a radio', blanks.length > 0 && radios.every(n => n === 1), `${blanks.length} cells, radios ${radios}`);
         await cmp.getByTestId('merge-pick-תפקיד-file').locator('input').check();
         await cmp.getByTestId('merge-pick-מספר עובד-empty').locator('input').check();
         check('«לאחד ולהחיל על כל השורות (2)» is offered', (await cmp.getByTestId('merge-local-all').innerText()).includes('(2)'));
