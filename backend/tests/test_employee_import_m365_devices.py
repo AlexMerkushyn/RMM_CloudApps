@@ -265,3 +265,38 @@ def test_import_ties_computers_to_new_rows(ctx):
         async with AsyncSessionLocal() as db:
             return len((await db.execute(select(EmployeeDevice).where(EmployeeDevice.employee_id == ron.id))).scalars().all())
     assert client.portal.call(rows) == 1
+
+
+def test_users_waiting_for_approval_are_not_existing(ctx):
+    """Owner 2026-11-27: an M365 user waiting on «אישור לעובדים» is not on «עובדים» — the import does not compare a row with
+    it; without the M365 tick the row is new with a note, with it the waiting row is approved with the chosen values."""
+    client, cid, h = ctx
+
+    async def add_waiting():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == uuid.UUID(cid)))).scalars().first()
+            db.add(M365User(tenant_ref=t.id, object_id="m-wait", upn="wait@corp.co.il", mail="wait@corp.co.il", display_name="Aaron T",
+                            given_name="Aaron", surname="T", kind="person", enabled=True))
+            db.add(Employee(company_id=uuid.UUID(cid), full_name="Aaron T", email="wait@corp.co.il", source="m365", m365_id="m-wait",
+                            m365_pending={"new": True}, extra_data={}))
+            await db.commit()
+    client.portal.call(add_waiting)
+    base = f"/api/companies/{cid}/employees"
+    data = _xlsx([["שם פרטי", "שם משפחה", "מייל"], ["אהרון", "טייטלבאום", "wait@corp.co.il"]])
+    files = lambda: {"file": ("w.xlsx", data, XLSX)}  # noqa: E731
+    pv = client.post(f"{base}/import/preview", headers=h["c"], files=files()).json()
+    opts = {"mapping": [{"index": c["index"], "target": c["target"]} for c in pv["columns"]], "dry_run": True, "mode": "suggest"}
+
+    r = client.post(f"{base}/import", headers=h["c"], files=files(), data={"options": json.dumps(opts)}).json()
+    row = r["rows"][0]
+    assert row["action"] == "create" and "compare" not in row and "match" not in row, row
+    assert any("ממתין ב«אישור לעובדים»" in p and "לבדוק התאמה מול Microsoft 365" in p for p in row["problems"]), row["problems"]
+
+    r = client.post(f"{base}/import", headers=h["c"], files=files(), data={"options": json.dumps({**opts, "m365": True})}).json()
+    row = r["rows"][0]
+    assert row["m365"]["id"] == "m-wait" and row["m365"]["waiting"] and not row["problems"], row
+
+    real = {**opts, "m365": True, "dry_run": False}
+    assert client.post(f"{base}/import", headers=h["c"], files=files(), data={"options": json.dumps(real)}).status_code == 200
+    mine = [e for e in _employees(client, cid).values() if e.m365_id == "m-wait"]
+    assert len(mine) == 1 and mine[0].m365_pending.get("approved") and mine[0].full_name == "אהרון טייטלבאום", mine

@@ -28,6 +28,8 @@ from app.services import employee_match as em
 SOURCE_LABEL = {"priority": "Priority", "m365": "Microsoft 365", "ad": "Active Directory", "excel": "Excel", "": "הוזן בפורטל"}
 STATUS_KEY = "__status__"
 FILE_SIDE = "file"
+EMPTY_SIDE = "empty"                 # «ריק»: the field is left empty (owner 2026-11-27)
+EXISTING_LABEL = "העובד הקיים"       # the portal's employee next to an Excel row (its source is shown apart, owner 2026-11-27)
 PASSWORD_COLUMN = "EPIL_SITEPASS"
 
 
@@ -37,6 +39,11 @@ class MergeError(Exception):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _from(label: str) -> str:
+    """«מ-Priority», «מהעובד הקיים»."""
+    return f"מ{label}" if label.startswith("ה") else f"מ-{label}"
 
 
 def side_label(e: Employee) -> str:
@@ -195,9 +202,12 @@ class Side:
 def _sides(settings: dict, rows: list, contact: Optional[dict]) -> list:
     from app.services.priority_sync.engine import contact_value, field_map
     out = []
+    with_file = any(getattr(e, "_label", None) for e in rows)
     for e in rows:
         sid = FILE_SIDE if getattr(e, "_label", None) else str(e.id)      # an Excel row: the same id in the check and the import
-        out.append(Side(sid, side_label(e), {f["key"]: _raw(e, f) for f in settings["fields"]}, e.terminated_date is not None, employee=e))
+        # next to an Excel row the portal's employee is «העובד הקיים» — its source («Microsoft 365») read as a lookup in M365
+        label = EXISTING_LABEL if with_file and sid != FILE_SIDE else side_label(e)
+        out.append(Side(sid, label, {f["key"]: _raw(e, f) for f in settings["fields"]}, e.terminated_date is not None, employee=e))
     if contact is not None:
         fmap = field_map(settings)
         vals = {f["key"]: None for f in settings["fields"]}
@@ -262,7 +272,7 @@ def preview(settings: dict, rows: list, contact: Optional[dict] = None) -> dict:
         if state == "filled":
             src = next(s for s in sides if _canon(f, s.values.get(f["key"])))
             item["choice"] = src.id
-            item["explain"] = f"ריק בצד אחד — יושלם מ-{src.label}"
+            item["explain"] = f"ריק בצד אחד — יושלם {_from(src.label)}"
         elif state == "conflict":
             default = linked_side.id if linked_side is not None and _canon(f, linked_side.values.get(f["key"])) else \
                 next(iter(distinct.values()))
@@ -276,6 +286,10 @@ def preview(settings: dict, rows: list, contact: Optional[dict] = None) -> dict:
                 item["explain"] += " אם אחרי האיחוד יהיו «שם פרטי» ו«שם משפחה» — השם המלא ייבנה מהם."
         else:
             item["choice"] = next(iter(distinct.values()))
+        # «ריק» (owner 2026-11-27): a filled or differing field may be left empty — not the name (it is built from the
+        # first and last name), not a required field, not a Priority column of a linked employee (Priority is the base)
+        item["can_empty"] = state != "same" and f["key"] != "full_name" and not f.get("required") and \
+            not (col and linked_side is not None)
         fields.append(item)
     statuses = {s.id: s.terminated for s in sides if s.terminated is not None}
     status = None
@@ -291,7 +305,8 @@ def preview(settings: dict, rows: list, contact: Optional[dict] = None) -> dict:
     if any(s.employee is not None and (s.employee.source or "") in ("m365", "ad") for s in sides):
         notes.append("ערך שלא נבחר מ-Microsoft 365 / Active Directory לא יחזור בסנכרון הבא (אלא אם ישתנה שם).")
     return {"blocked": blocked, "keep": str(keep.id), "sides": [{
-            **(_employee_summary(s.employee) if s.employee is not None else _contact_summary(s.contact or {})), "id": s.id, "label": s.label}
+            **(_employee_summary(s.employee) if s.employee is not None else _contact_summary(s.contact or {})), "id": s.id, "label": s.label,
+            "origin": side_label(s.employee) if s.employee is not None and s.label == EXISTING_LABEL else None}
             for s in sides],
             "fields": fields, "status": status, "notes": notes, "conflicts": sum(1 for x in fields if x["state"] == "conflict") + (1 if status else 0)}
 
@@ -323,10 +338,13 @@ async def merge(db: AsyncSession, company: Company, rows: list, choices: dict, u
     decisions = dict(keep.decisions or {})
     for item in plan["fields"]:
         f = by_key[item["key"]]
-        pick = choices.get(f["key"], item["choice"]) if item["state"] == "conflict" else item["choice"]
-        if pick not in sides:
+        pick = choices.get(f["key"], item["choice"]) if item["state"] in ("conflict", "filled") else item["choice"]
+        if pick == EMPTY_SIDE and item["can_empty"]:
+            chosen = None
+        elif pick in sides and (item["can_empty"] or _canon(f, sides[pick].values.get(f["key"]))):
+            chosen = sides[pick].values.get(f["key"])                  # an empty side is a «ריק» — only where that is allowed
+        else:
             raise MergeError(f"בחירה לא תקינה בשדה «{f['label']}»")
-        chosen = sides[pick].values.get(f["key"])
         col = item["priority"]
         if linked and col and prio_side is not None:
             pv = prio_side.values.get(f["key"])

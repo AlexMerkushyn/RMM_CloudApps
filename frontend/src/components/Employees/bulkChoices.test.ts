@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EmpImportDecision, EmpImportRow, EmpMergeField, EmpMergePreview } from '../../api/client';
-import { applyBulk, bulkChoices, bulkRows, STATUS_KEY } from './bulkChoices';
+import { applyBulk, applyPattern, bulkChoices, bulkRows, choicesFrom, EMPTY_SIDE, patternOf, STATUS_KEY } from './bulkChoices';
 
 const EX = 'emp-1';
 const field = (key: string, file: string, existing: string, state: EmpMergeField['state'] = 'conflict', choice = EX): EmpMergeField => ({
@@ -57,5 +57,36 @@ describe('applyBulk', () => {
         const hand = { ...first.decisions, '1': { action: 'merge', choices: { a: EX } } as EmpImportDecision };
         const bulk = new Set([...first.bulk].filter(x => x !== '1'));
         expect(applyBulk(rows, hand, bulk, 'file').decisions['1']).toEqual({ action: 'merge', choices: { a: EX } });
+    });
+});
+
+describe('«לאחד ולהחיל על כל השורות» (owner 2026-11-27)', () => {
+    const EX2 = 'emp-2';
+    const other = (fields: EmpMergeField[]): EmpMergePreview => ({ ...preview(fields.map(f => ({
+        ...f, choice: f.choice === EX ? EX2 : f.choice, values: f.values.map(v => v.side === EX ? { ...v, side: EX2 } : v) }))),
+        sides: [{ id: EX2 } as never, { id: 'file' } as never] });
+    const filled = (key: string, existing: string): EmpMergeField => ({ ...field(key, '', existing, 'filled'), can_empty: true });
+
+    it('one row\'s choices become a rule per field: the file, the existing employee or «ריק»; the status is left out', () => {
+        const pv = preview([field('תפקיד', 'מנהל', 'מורה'), filled('מספר עובד', 'aaront'), field('טלפון', '050', '052')], statusField());
+        expect(patternOf(pv, { 'תפקיד': 'file', 'מספר עובד': EMPTY_SIDE, 'טלפון': EX, [STATUS_KEY]: 'file' }))
+            .toEqual({ 'תפקיד': 'file', 'מספר עובד': 'empty', 'טלפון': 'existing' });
+    });
+    it('the rule on another row uses that row\'s own existing employee', () => {
+        const pv = other([field('תפקיד', 'מנהל', 'מורה'), filled('מספר עובד', 'abbyk'), field('טלפון', '050', '052')]);
+        expect(choicesFrom(pv, { 'תפקיד': 'file', 'מספר עובד': 'empty', 'טלפון': 'existing' }))
+            .toEqual({ 'תפקיד': 'file', 'מספר עובד': EMPTY_SIDE, 'טלפון': EX2 });
+    });
+    it('a side without a value, or «ריק» where it is not allowed, keeps the server\'s choice', () => {
+        const pv = other([field('תפקיד', '', 'מורה'), { ...field('שם', 'a', 'b'), can_empty: false }]);
+        expect(choicesFrom(pv, { 'תפקיד': 'file', 'שם': 'empty' })).toEqual({ 'תפקיד': EX2, 'שם': EX2 });
+    });
+    it('applies to the other undecided rows and leaves rows decided by hand alone', () => {
+        const rows = [row(1, preview([filled('מספר עובד', 'x')])), row(2, other([filled('מספר עובד', 'y')])),
+            row(3, other([filled('מספר עובד', 'z')]))];
+        const hand: Record<string, EmpImportDecision> = { '3': { action: 'skip' } };
+        const r = applyPattern(rows, hand, new Set(), { 'מספר עובד': 'empty' }, 1);
+        expect(r.decisions).toEqual({ '2': { action: 'merge', choices: { 'מספר עובד': EMPTY_SIDE } }, '3': { action: 'skip' } });
+        expect([...r.bulk]).toEqual(['2']);
     });
 });

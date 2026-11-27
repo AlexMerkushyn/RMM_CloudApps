@@ -18,7 +18,7 @@ import {
 } from '@mui/material';
 import { CloudUpload as UploadIcon, Download as TemplateIcon } from '@mui/icons-material';
 import { CallMerge as MergeIcon } from '@mui/icons-material';
-import { applyBulk, bulkRows, type BulkFrom } from './bulkChoices';
+import { applyBulk, applyPattern, bulkRows, patternOf, type BulkFrom } from './bulkChoices';
 import { api, type EmpDevices, type EmpImportDecision, type EmpImportOptions, type EmpImportPreview, type EmpImportResult, type EmpImportRow, type EmpSourceMode } from '../../api/client';
 import { ImportDevicesStep, type RowDevice } from './ImportDevicesStep';
 import { M365RowDialog, M365TemplatePanel } from './ImportM365';
@@ -422,7 +422,8 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                                                             <M365SourceIcon sx={{ fontSize: 18, opacity: r.m365.rejected ? 0.4 : 1 }} />
                                                             <span>{r.m365.rejected ? 'לא יקושר ל-Microsoft 365 (סימנתם «לא אותו אדם»)'
                                                                 : <>Microsoft 365 לפי {r.m365.by}: <b><bdi>{r.m365.name}</bdi></b>
-                                                                    {r.m365.fields.some(f => f.manual) && <i> · נבחר ידנית</i>}</>}</span>
+                                                                    {r.m365.fields.some(f => f.manual) && <i> · נבחר ידנית</i>}
+                                                                    {r.m365.waiting && <i> · ממתין ב«אישור לעובדים» — יאושר בייבוא</i>}</>}</span>
                                                             {result.dry_run && <Button size="small" onClick={() => setM365Row(r)} data-testid="import-m365-choose">בחירת מקור</Button>}
                                                         </Box>
                                                     )}
@@ -451,8 +452,18 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
             <M365RowDialog row={m365Row} onClose={() => setM365Row(null)} onSave={c => m365Row && saveRow(m365Row.row, c)} />
             <MergeDialog companyId={companyId} onClose={() => setComparing(null)} onDone={() => setComparing(null)}
                 target={comparing?.compare ? { kind: 'local', preview: comparing.compare, title: `שורה ${comparing.row} בקובץ מול «${comparing.match?.name || ''}»`,
-                    initial: decisions[String(comparing.row)]?.choices } : null}
-                onChoose={c => { if (comparing) decide(comparing.row, c); setComparing(null); }} />
+                    initial: decisions[String(comparing.row)]?.choices, others: bulkable.filter(r => r.row !== comparing.row).length } : null}
+                onChoose={c => {
+                    if (!comparing) return;
+                    if (c.all && comparing.compare) {           // «לאחד ולהחיל על כל השורות» (owner 2026-11-27)
+                        const r = applyPattern(result?.rows || [], decisions, bulk, patternOf(comparing.compare, c.choices || {}), comparing.row);
+                        r.decisions[String(comparing.row)] = { action: 'merge', choices: c.choices };
+                        r.bulk.delete(String(comparing.row));
+                        setDecisions(r.decisions);
+                        setBulk(r.bulk);
+                    } else decide(comparing.row, { action: c.action, choices: c.choices });
+                    setComparing(null);
+                }} />
             <DialogActions sx={{ p: 2 }}>
                 {step === 1 && <Button onClick={() => setStep(0)} disabled={busy}>קובץ אחר</Button>}
                 {step === 2 && <Button onClick={() => setStep(1)} disabled={busy}>חזרה להתאמה</Button>}
