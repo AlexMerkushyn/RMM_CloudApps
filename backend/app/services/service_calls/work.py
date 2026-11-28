@@ -37,15 +37,24 @@ def _event(db: AsyncSession, ticket_id: int, user: User, kind: str, data: dict) 
     db.add(SvcEvent(ticket_id=ticket_id, kind=kind, source="portal", user_id=user.id, data=data, at=datetime.now(timezone.utc)))
 
 
-async def add_task(db: AsyncSession, t: SvcTicket, user: User, title: str, assignee: Optional[User], due_at: Optional[datetime], required: bool) -> SvcTask:
+async def add_task(db: AsyncSession, t: SvcTicket, user: User, title: str, assignee: Optional[User], due_at: Optional[datetime], required: bool,
+                   description: Optional[str] = None, priority: str = "normal") -> SvcTask:
+    """A task of the ticket — on the card it may go right away to anyone of the portal (owner 2026-11-28), with a description."""
+    from app.services.service_calls import tasks as task_center
     title = (title or "").strip()
     if not title:
         raise ActionError(422, "מה המשימה?")
     if assignee is not None and not assignee.is_active:
         raise ActionError(422, "המשתמש לא פעיל")
-    task = SvcTask(ticket_id=t.id, title=title[:300], assignee_id=assignee.id if assignee else None, due_at=due_at, required=bool(required), created_by=user.id)
+    if priority not in task_center.PRIORITIES:
+        raise ActionError(422, "עדיפות לא מוכרת")
+    text = (description or "").strip()[:task_center.TEXT_MAX] or None
+    task = SvcTask(ticket_id=t.id, company_id=t.company_id, title=title[:300], description=text, priority=priority,
+                   assignee_id=assignee.id if assignee else None, due_at=due_at, required=bool(required), created_by=user.id)
     db.add(task)
+    await db.flush()
     _event(db, t.id, user, "task_add", {"title": title[:120], **({"to": assignee.username} if assignee else {}), **({"required": True} if required else {})})
+    task_center.history(db, task, user, "נוצרה בקריאה" + (f" ונמסרה ל{assignee.full_name or assignee.username}" if assignee else ""))
     await db.commit()
     return task
 

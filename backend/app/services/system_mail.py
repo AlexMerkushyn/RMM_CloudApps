@@ -39,6 +39,7 @@ USAGE = [
     {"key": "release_mail", "label": "דוח גרסה — מה חדש בכל גרסה של הפורטל (פעם אחת לכל גרסה)", "source": "system"},
     {"key": "employee_mail", "label": "מייל לעובדים — מיילים שנשלחים מדף «עובדים» (פרטי כניסה, הודעות) עם הקבצים המצורפים", "source": "system"},
     {"key": "priority_sync", "label": "סנכרון עובדים ↔ Priority — מחיקות ממתינות (לקבוצת Creator)", "source": "system"},
+    {"key": "svc_tasks", "label": "משימות — המייל היומי «המשימות שלך» והודעה על משימה שהוסלמה", "source": "system"},
 ]
 
 

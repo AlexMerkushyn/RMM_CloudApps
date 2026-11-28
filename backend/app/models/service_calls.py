@@ -335,6 +335,77 @@ class SvcTask(Base):
     call_id = Column(UUID(as_uuid=True), ForeignKey("pbx_calls.id", ondelete="SET NULL"), nullable=True, unique=True)   # «לחזור» for a missed call (stage 4a)
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # 2nd round (owner 2026-11-28, migration w1a3c5e7g9i2)
+    status = Column(String(8), nullable=False, default="new", server_default="new")       # an open task on the board: new | doing | waiting
+    parent_id = Column(BigInteger, ForeignKey("svc_tasks.id", ondelete="SET NULL"), nullable=True, index=True)   # a sub-task
+    checklist = Column(JSONB, nullable=False, default=list, server_default="[]")             # [{id, text, done, by, at}]
+    escalated_at = Column(DateTime(timezone=True), nullable=True)                           # an overdue task escalated (once)
+    recurrence_id = Column(Integer, ForeignKey("svc_task_recurrences.id", ondelete="SET NULL"), nullable=True)
+    last_activity_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class SvcTaskNote(Base):
+    """A task's comment or a line of its history (who changed what, owner 2026-11-28) — never deleted, like the task."""
+    __tablename__ = "svc_task_notes"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    task_id = Column(BigInteger, ForeignKey("svc_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(12), nullable=False, default="comment", server_default="comment")     # comment | change
+    text = Column(Text, nullable=True)
+    data = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcTaskRecurrence(Base):
+    """«משימות קבועות» (owner 2026-11-28): every day / week / month at `at_time` (Israel) a new task — made by the tick
+    (`task_recurring.run`), once per occurrence (`source_key` rec:<id>:<date>)."""
+    __tablename__ = "svc_task_recurrences"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(300), nullable=False)
+    description = Column(Text, nullable=True)
+    assignee_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True)
+    priority = Column(String(8), nullable=False, default="normal", server_default="normal")
+    every = Column(String(8), nullable=False, default="week", server_default="week")          # day | week | month
+    weekdays = Column(JSONB, nullable=False, default=list, server_default="[]")               # 0 = Sunday … 6
+    month_day = Column(Integer, nullable=True)                                               # 1…28 / 0 = the last day
+    at_time = Column(String(5), nullable=False, default="08:00", server_default="08:00")
+    due_hours = Column(Integer, nullable=False, default=8, server_default="8")
+    checklist = Column(JSONB, nullable=False, default=list, server_default="[]")
+    active = Column(Boolean, nullable=False, default=True, server_default="true")
+    next_at = Column(DateTime(timezone=True), nullable=True)
+    last_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcTaskTemplate(Base):
+    """«תבניות משימה» (owner 2026-11-28): a ready task — chosen in «משימה חדשה» (the module's settings, tab «משימות»)."""
+    __tablename__ = "svc_task_templates"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(120), nullable=False)
+    title = Column(String(300), nullable=False)
+    description = Column(Text, nullable=True)
+    priority = Column(String(8), nullable=False, default="normal", server_default="normal")
+    due_hours = Column(Integer, nullable=False, default=0, server_default="0")
+    assignee_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    checklist = Column(JSONB, nullable=False, default=list, server_default="[]")
+    active = Column(Boolean, nullable=False, default=True, server_default="true")
+    updated_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcTaskPref(Base):
+    """A user's own choice in «משימות»: the morning digest e-mail (owner 2026-11-28)."""
+    __tablename__ = "svc_task_prefs"
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    digest = Column(Boolean, nullable=False, default=True, server_default="true")
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class SvcOutbox(Base):
@@ -662,6 +733,7 @@ class SvcFile(Base):
     visit_id = Column(BigInteger, ForeignKey("svc_visits.id", ondelete="CASCADE"), nullable=True, index=True)
     # owner 2026-11-25: a file attached to a reply to the customer (kind «reply») — the reply it went with; it goes to Priority
     message_id = Column(BigInteger, ForeignKey("svc_messages.id", ondelete="SET NULL"), nullable=True, index=True)
+    task_id = Column(BigInteger, ForeignKey("svc_tasks.id", ondelete="CASCADE"), nullable=True, index=True)   # kind «task» (2026-11-28)
     filename = Column(String(255), nullable=False)
     stored = Column(String(64), nullable=False, unique=True)
     size = Column(BigInteger, nullable=False)

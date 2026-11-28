@@ -13,6 +13,7 @@ import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcAgreementRow, SvcCompanyView } from '../../types/serviceCalls';
 import { SlaChip, SvcAgreementsPanel } from './SvcSla';
+import { CompanyTasks } from './SvcCompanyTasks';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const hours = (m: number) => (Math.round((m / 60) * 10) / 10).toLocaleString('he-IL');
@@ -140,6 +141,7 @@ export const SvcCompanyTab: React.FC<{ companyId: string }> = ({ companyId }) =>
                 <TablePagination component="div" count={d.total} page={page} rowsPerPage={25} rowsPerPageOptions={[25]} onPageChange={(_, p) => setPage(p)}
                     labelDisplayedRows={({ from, to, count }) => `${from}–${to} מתוך ${count}`} />
             </Paper>
+            <Box sx={{ mt: 2 }}><CompanyTasks companyId={companyId} /></Box>
         </Box>
     );
 };

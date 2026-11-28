@@ -495,4 +495,16 @@ async def task_items(db: AsyncSession, user) -> list[dict]:
         out.append({"key": f"svc:task:{k.id}" + ("" if late else ":new"), "kind": "service_calls", "severity": "warn",
                     "title": f"משימה: {k.title[:60]}", "text": (f"קריאה {t.docno} · " if t else "") + ("הזמן עבר" if late else "משימה חדשה בשבילך"),
                     "link": f"/service-calls/tasks?open={k.id}", "at": (k.due_at if late else k.created_at).isoformat()})
+    # escalated to me (owner 2026-11-28, task_digest.escalate) — while the task is open, for 3 days
+    from app.models.service_calls import SvcTaskNote
+    seen = {k.id for k, _ in rows}
+    esc = (await db.execute(select(SvcTask, SvcTaskNote.at).join(SvcTaskNote, SvcTaskNote.task_id == SvcTask.id)
+                            .where(SvcTask.done_at.is_(None), SvcTaskNote.kind == "change", SvcTaskNote.at >= now - timedelta(days=3),
+                                   SvcTaskNote.data["escalated_to"].astext == str(user.id)).limit(20))).all()
+    for k, at in esc:
+        if k.id in seen:
+            continue
+        seen.add(k.id)
+        out.append({"key": f"svc:task:{k.id}:esc", "kind": "service_calls", "severity": "error", "title": f"משימה הוסלמה אליך: {k.title[:60]}",
+                    "text": "עבר המועד שלה", "link": f"/service-calls/tasks?open={k.id}", "at": at.isoformat()})
     return out

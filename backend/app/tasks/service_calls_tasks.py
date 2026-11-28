@@ -108,12 +108,18 @@ async def _sla() -> str:
         from app.services.service_calls import calls
         if await calls.telephony_on(db):            # «לחזור» for missed calls of a ticket's contact (stage 4a) — the portal's journal only
             res += f"; calls: {await calls.missed_tasks(db)}"
-        try:                                        # «משימות» (owner 2026-11-28): what must not be forgotten becomes a task
-            from app.services.service_calls import tasks
-            res += f"; tasks: {await tasks.sweep(db)}"
-        except Exception as e:                      # never stops the tick
-            await db.rollback()
-            res += f"; tasks failed: {e}"
+        # «משימות» (owner 2026-11-28): what must not be forgotten becomes a task; recurring tasks, escalation, the morning e-mail —
+        # each step on its own, a failure never stops the tick or the next step
+        from app.services.service_calls import task_digest, task_recurring, tasks
+        for name, step in (("tasks", tasks.sweep), ("recurring", task_recurring.run), ("escalated", task_digest.escalate),
+                           ("digest", task_digest.digest)):
+            try:
+                out = await step(db)
+                if name != "digest" or out.get("sent") or out.get("failed"):
+                    res += f"; {name}: {out}"
+            except Exception as e:  # noqa: BLE001
+                await db.rollback()
+                res += f"; {name} failed: {e}"
         return res
 
 

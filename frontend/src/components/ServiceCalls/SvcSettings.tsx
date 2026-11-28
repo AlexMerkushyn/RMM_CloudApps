@@ -2,18 +2,20 @@
  * «קריאות שירות» settings — «ניהול» → «מודולים ואינטגרציות» → «קריאות שירות» (docs/service_calls/CONCEPT.md):
  * from which date tickets are monitored, the sync intervals and the daily call limit, the working calendar, the status map
  * and the technicians' Priority logins. Backend: routers/service_calls.py (service_calls.settings).
+ * «משימות» (owner 2026-11-28, 2nd round): every option of the tasks module — `options.tasks` (backend settings.normalize_tasks).
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
     Alert, Autocomplete, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody,
-    TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+    TableCell, TableHead, TableRow, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import { Add as AddIcon, DeleteOutline as DeleteIcon, Sync as SyncIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { SvcActionTpl, SvcActionTpls, SvcCalendar, SvcChecklistRow, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTechnicians, SvcTemplateRow } from '../../types/serviceCalls';
+import type { SvcActionTpl, SvcActionTpls, SvcCalendar, SvcChecklistRow, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTaskFeatures, SvcTaskOptions, SvcTaskStatus, SvcTechnicians, SvcTemplateRow } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { SVC } from './svcStyle';
+import { TaskTemplatesPanel } from './SvcTaskTemplates';
 
 const DAYS: [keyof SvcCalendar['days'], string][] = [['sun', 'ראשון'], ['mon', 'שני'], ['tue', 'שלישי'], ['wed', 'רביעי'], ['thu', 'חמישי'], ['fri', 'שישי'], ['sat', 'שבת']];
 const KIND: Record<string, string> = { full: 'רשימה מלאה', delta: 'שינויים' };
@@ -694,24 +696,260 @@ const TASK_AUTO: [string, string, string][] = [
     ['survey', 'דירוג נמוך בסקר', 'דירוג 1–3 — לחזור ללקוח; נסגרת רק בידי אדם'],
 ];
 
-export const SvcTasksPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
-    const { s, save } = useSvcSettings();
-    if (!s) return null;
-    const auto = s.options.tasks?.auto || {};
+type TaskPerson = { id: string; name: string; access: boolean };
+type TaskPut = (part: Partial<SvcTaskOptions>) => Promise<boolean>;
+type TaskPartProps = { tk: SvcTaskOptions; put: TaskPut; people: TaskPerson[] | null; canWrite: boolean };
+
+/** the other modules' problems as tasks (backend task_sources.py), by source: its switches (`auto`), then `sources.<key>` */
+const TASK_SOURCES: { key: keyof SvcTaskOptions['sources']; title: string; kinds: [string, string][]; note?: string }[] = [
+    { key: 'acronis', title: 'Acronis', kinds: [['acronis_fail', 'גיבוי נכשל'], ['acronis_stale', 'אין גיבוי N ימים']] },
+    { key: 'firewall', title: 'FortiGate', kinds: [['fw_offline', 'לא מדווח'], ['fw_firmware', 'עדכון FortiOS מומלץ'], ['fw_vuln', 'FortiOS פגיע']],
+        note: 'מתי FortiGate «לא מדווח» ואיזו גרסה פגיעה — לפי הגדרות ההתראות של «פיירוולים (FortiGate)».' },
+    { key: 'domains', title: 'דומיינים ותעודות SSL', kinds: [['domain_expiry', 'רישום דומיין עומד לפוג'], ['ssl_expiry', 'תעודת SSL עומדת לפוג']] },
+    { key: 'm365', title: 'Microsoft 365', kinds: [['m365_alert', 'התראות אבטחה']] },
+    { key: 'calls', title: 'טלפוניה', kinds: [['missed', 'שיחה שלא נענתה בלי קריאה']],
+        note: 'המשימה לא מציגה את המספר — הוא ב«שיחות», למי שמורשה לראות אותו.' },
+];
+const TASK_FEATURES: [keyof SvcTaskFeatures, string][] = [
+    ['kanban', 'לוח (חדשה / בעבודה / ממתינה)'], ['bulk', 'פעולה על כמה משימות'], ['comments', 'תגובות'], ['files', 'קבצים'], ['checklists', 'רשימות תיוג'],
+    ['subtasks', 'תת-משימות'], ['templates', 'תבניות משימה'], ['recurring', 'משימות קבועות'], ['reports', 'דוחות'], ['company_tab', 'משימות בתיק לקוח'],
+    ['card_assign', 'משימה למישהו מכרטיס הקריאה'],
+];
+const TASK_COLUMNS: [SvcTaskStatus, string][] = [['new', 'העמודה הראשונה («חדשה»)'], ['doing', 'העמודה השנייה («בעבודה»)'], ['waiting', 'העמודה השלישית («ממתינה»)']];
+const TASK_DAYS = [['א׳', 'ראשון'], ['ב׳', 'שני'], ['ג׳', 'שלישי'], ['ד׳', 'רביעי'], ['ה׳', 'חמישי'], ['ו׳', 'שישי'], ['ש׳', 'שבת']];
+const TASK_DIGEST_PARTS: ['late' | 'today' | 'new', string][] = [['late', 'באיחור'], ['today', 'להיום'], ['new', 'חדשות בשבילי']];
+
+/** a user of «משימות» (api.svcTaskPeople); '' = nobody chosen — the caller says what that means in `label` */
+const TaskPersonPick: React.FC<{ people: TaskPerson[] | null; value: string; onChange: (id: string) => void; label: string; disabled: boolean; testid?: string }> = (
+    { people, value, onChange, label, disabled, testid }) => {
+    const list = people || [];
+    const found = list.find(p => p.id === value);
+    const cur = value ? found || { id: value, name: people ? 'משתמש לא פעיל' : '…', access: false } : null;
+    const options = cur && !found ? [...list, cur] : list;
     return (
-        <Panel title="משימות אוטומטיות" testid="svc-tasks-settings">
+        <Autocomplete size="small" options={options} value={cur} disabled={disabled} sx={{ minWidth: 240, flex: '1 1 240px' }}
+            getOptionLabel={p => p.name} isOptionEqualToValue={(a, b) => a.id === b.id} onChange={(_, v) => onChange(v?.id || '')}
+            renderOption={(props, p) => <li {...props} key={p.id}>{p.name}</li>}
+            renderInput={p => <TextField {...p} label={label} inputProps={{ ...p.inputProps, 'data-testid': testid }} />} />
+    );
+};
+
+/** a number that is saved when the field is left (or Enter) — never on every keystroke */
+const TaskNumField: React.FC<{ label: string; value: number; min: number; max: number; disabled: boolean; onSave: (n: number) => Promise<boolean>; testid?: string;
+    width?: number; helper?: string }> = ({ label, value, min, max, disabled, onSave, testid, width = 220, helper }) => {
+    const [draft, setDraft] = useState<string | null>(null);
+    const text = draft ?? String(value);
+    const n = Number(text);
+    const bad = text.trim() === '' || !Number.isInteger(n) || n < min || n > max;
+    const commit = async () => {
+        if (draft === null || bad) return;
+        if (n === value || await onSave(n)) setDraft(null);
+    };
+    return (
+        <TextField size="small" type="number" label={label} value={text} disabled={disabled} error={bad} sx={{ width }} helperText={bad ? `בין ${min} ל-${max}` : helper}
+            onChange={e => setDraft(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+            inputProps={{ min, max, 'data-testid': testid }} />
+    );
+};
+
+/** «משימות ממודולים אחרים»: per source — its switches, its limit, who gets the tasks and their priority */
+const TaskSourcesPanel: React.FC<TaskPartProps> = ({ tk, put, people, canWrite }) => {
+    const setSrc = <K extends keyof SvcTaskOptions['sources']>(key: K, part: Partial<SvcTaskOptions['sources'][K]>) =>
+        put({ sources: { ...tk.sources, [key]: { ...tk.sources[key], ...part } } });
+    return (
+        <Panel title="משימות ממודולים אחרים" testid="svc-task-sources">
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                מה הפורטל הופך למשימה לבד, כדי ששום דבר לא יישכח. כל משימה כזו נוצרת פעם אחת, ונסגרת לבד («נסגרה אוטומטית») כשהסיבה כבר לא קיימת —
-                וגם אז נשארת בארכיון. משימה של קריאה שייכת למי שהקריאה אצלו עכשיו; בלי מטפל — למנהל התורן. כיבוי סוגר את המשימות הפתוחות מהסוג הזה.
+                בעיות שהפורטל רואה בעותקים המקומיים של המודולים האחרים (בלי לפנות למערכות עצמן) נהיות משימה של החברה. הכול כבוי עד שמדליקים — בהדלקה כל בעיה
+                שקיימת עכשיו נהיית משימה. המשימה הולכת למי שנבחר כאן (ריק — המנהל התורן) ונסגרת לבד כשהבעיה נעלמת.
             </Typography>
-            <Box sx={{ display: 'grid', gap: 0.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
-                {TASK_AUTO.map(([k, label, hint]) => (
-                    <FormControlLabel key={k} disabled={!canWrite} sx={{ alignItems: 'flex-start', m: 0 }} data-testid={`svc-task-auto-${k}`}
-                        control={<Switch size="small" checked={auto[k] !== false} onChange={e => save({ options: { ...s.options, tasks: { auto: { ...auto, [k]: e.target.checked } } } })} />}
-                        label={<Box sx={{ pt: 0.5 }}><Typography sx={{ fontSize: 14 }}>{label}</Typography><Typography sx={{ fontSize: 12, color: 'text.secondary' }}>{hint}</Typography></Box>} />
-                ))}
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                {TASK_SOURCES.map(({ key, title, kinds, note }) => {
+                    const src = tk.sources[key];
+                    return (
+                        <Box key={key} data-testid={`svc-task-src-${key}`} sx={{ border: 1, borderColor: 'divider', borderRadius: 2, p: 1.5 }}>
+                            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 0.5 }}>{title}</Typography>
+                            <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 2 }}>
+                                {kinds.map(([k, label]) => (
+                                    <FormControlLabel key={k} disabled={!canWrite} data-testid={`svc-task-auto-${k}`} label={label}
+                                        control={<Switch size="small" checked={!!tk.auto[k]} onChange={e => put({ auto: { ...tk.auto, [k]: e.target.checked } })} />} />
+                                ))}
+                            </Box>
+                            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'flex-start', mt: 1 }}>
+                                {key === 'acronis' && <TaskNumField label="ימים בלי גיבוי (0 — לפי הגדרת Acronis)" value={tk.sources.acronis.stale_days} min={0} max={60} width={280}
+                                    disabled={!canWrite} testid="svc-task-src-acronis-days" onSave={n => setSrc('acronis', { stale_days: n })} />}
+                                {key === 'domains' && <TaskNumField label="כמה ימים לפני" value={tk.sources.domains.days} min={1} max={120} width={160}
+                                    disabled={!canWrite} testid="svc-task-src-domains-days" onSave={n => setSrc('domains', { days: n })} />}
+                                {key === 'm365' && <TextField select size="small" label="מאיזו חומרה" value={tk.sources.m365.min_severity} disabled={!canWrite} sx={{ width: 160 }}
+                                    onChange={e => setSrc('m365', { min_severity: e.target.value })} inputProps={{ 'data-testid': 'svc-task-src-m365-severity' }}>
+                                    <MenuItem value="high">גבוהה</MenuItem><MenuItem value="medium">בינונית</MenuItem><MenuItem value="low">נמוכה</MenuItem>
+                                </TextField>}
+                                <TaskPersonPick people={people} value={src.assignee} label="מי מקבל (ריק — המנהל התורן)" disabled={!canWrite}
+                                    testid={`svc-task-src-${key}-who`} onChange={id => setSrc(key, { assignee: id })} />
+                                <TextField select size="small" label="עדיפות" value={src.priority} disabled={!canWrite} sx={{ width: 130 }}
+                                    onChange={e => setSrc(key, { priority: e.target.value })} inputProps={{ 'data-testid': `svc-task-src-${key}-priority` }}>
+                                    <MenuItem value="normal">רגילה</MenuItem><MenuItem value="high">גבוהה</MenuItem>
+                                </TextField>
+                            </Box>
+                            {note && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>{note}</Typography>}
+                        </Box>
+                    );
+                })}
             </Box>
         </Panel>
+    );
+};
+
+/** «חלקי המודול»: each part a switch; the board's three column names */
+const TaskFeaturesPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
+    const [cols, setCols] = useState<Record<SvcTaskStatus, string> | null>(null);
+    const names = cols ?? tk.statuses;
+    const dirty = TASK_COLUMNS.some(([k]) => names[k] !== tk.statuses[k]);
+    const empty = TASK_COLUMNS.some(([k]) => !names[k].trim());
+    return (
+        <Panel title="חלקי המודול" testid="svc-task-features">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                חלק כבוי נעלם מדף «משימות» ומהכרטיסים — מה שכבר נשמר בו (תגובות, קבצים, תבניות) נשאר ויחזור כשמדליקים.
+            </Typography>
+            <Box sx={{ display: 'grid', gap: 0.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                {TASK_FEATURES.map(([k, label]) => (
+                    <FormControlLabel key={k} disabled={!canWrite} data-testid={`svc-task-feature-${k}`} label={label}
+                        control={<Switch size="small" checked={tk.features[k]} onChange={e => put({ features: { ...tk.features, [k]: e.target.checked } })} />} />
+                ))}
+            </Box>
+            <Typography variant="subtitle2" fontWeight={700} sx={{ mt: 2, mb: 1 }}>השמות של עמודות הלוח</Typography>
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                {TASK_COLUMNS.map(([k, label]) => (
+                    <TextField key={k} size="small" label={label} value={names[k]} disabled={!canWrite} sx={{ flex: '1 1 180px' }} error={!names[k].trim()}
+                        onChange={e => setCols({ ...names, [k]: e.target.value })} inputProps={{ maxLength: 30, 'data-testid': `svc-task-status-${k}` }} />
+                ))}
+                {canWrite && <Button variant="contained" size="small" disabled={!dirty || empty} data-testid="svc-task-statuses-save" title="שמירת השמות של עמודות הלוח"
+                    onClick={async () => {
+                        const statuses = Object.fromEntries(TASK_COLUMNS.map(([k]) => [k, names[k].trim()])) as Record<SvcTaskStatus, string>;
+                        if (await put({ statuses })) setCols(null);
+                    }}>שמירה</Button>}
+            </Box>
+        </Panel>
+    );
+};
+
+/** «המייל היומי «המשימות שלך»» (backend task_digest.py) */
+const TaskDigestPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [busy, setBusy] = useState(false);
+    const dg = tk.digest;
+    const setDg = (part: Partial<SvcTaskOptions['digest']>) => put({ digest: { ...dg, ...part } });
+    const test = async () => {
+        setBusy(true);
+        try { await api.svcTaskDigestTest(); enqueueSnackbar('נשלח מייל לדוגמה', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'המייל לא נשלח'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    return (
+        <Panel title="המייל היומי «המשימות שלך»" testid="svc-task-digest" actions={
+            <FormControlLabel disabled={!canWrite} data-testid="svc-task-digest-enabled" label={dg.enabled ? 'פעיל' : 'כבוי'}
+                control={<Switch checked={dg.enabled} onChange={e => setDg({ enabled: e.target.checked })} />} />}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                בבוקר כל אחד מקבל מייל עם המשימות שלו, מהדואר היוצא של המערכת. כל משתמש יכול לכבות אותו לעצמו בדף «משימות» («המייל היומי שלי»).
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center', mb: 1 }}>
+                <TextField select size="small" label="שעה" value={dg.hour} disabled={!canWrite} sx={{ width: 110 }}
+                    onChange={e => setDg({ hour: Number(e.target.value) })} inputProps={{ 'data-testid': 'svc-task-digest-hour' }}>
+                    {Array.from({ length: 24 }, (_, h) => <MenuItem key={h} value={h}>{`${String(h).padStart(2, '0')}:00`}</MenuItem>)}
+                </TextField>
+                <ToggleButtonGroup size="small" value={dg.days} disabled={!canWrite} data-testid="svc-task-digest-days" aria-label="ימים"
+                    onChange={(_, v: number[]) => { if (v.length) setDg({ days: [...v].sort((a, b) => a - b) }); }}>
+                    {TASK_DAYS.map(([short, full], i) => <ToggleButton key={i} value={i} aria-label={full} title={`יום ${full}`} sx={{ px: 1.25 }}>{short}</ToggleButton>)}
+                </ToggleButtonGroup>
+            </Box>
+            <Typography variant="body2" sx={{ mb: 0.5 }}>מה במייל:</Typography>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 2 }}>
+                {TASK_DIGEST_PARTS.map(([k, label]) => (
+                    <FormControlLabel key={k} disabled={!canWrite} data-testid={`svc-task-digest-${k}`} label={label}
+                        control={<Switch size="small" checked={dg[k]} onChange={e => setDg({ [k]: e.target.checked })} />} />
+                ))}
+                <FormControlLabel disabled={!canWrite} data-testid="svc-task-digest-skip_empty" label="לא לשלוח כשאין מה לספר"
+                    control={<Switch size="small" checked={dg.skip_empty} onChange={e => setDg({ skip_empty: e.target.checked })} />} />
+            </Box>
+            {canWrite && <Box sx={{ mt: 1 }}>
+                <Button size="small" variant="outlined" disabled={busy} onClick={test} data-testid="svc-task-digest-test"
+                    title="שולח אליך עכשיו את המייל של היום — גם כשהמייל היומי כבוי" startIcon={busy ? <CircularProgress size={14} /> : undefined}>שליחה לדוגמה אליי</Button>
+            </Box>}
+        </Panel>
+    );
+};
+
+/** «הסלמה של משימות באיחור» (backend task_digest.escalate) — once per task */
+const TaskEscalationPanel: React.FC<TaskPartProps> = ({ tk, put, people, canWrite }) => {
+    const [pick, setPick] = useState(false);
+    const es = tk.escalation;
+    const setEs = (part: Partial<SvcTaskOptions['escalation']>) => put({ escalation: { ...es, ...part } });
+    const toUser = es.to !== 'manager' || pick;
+    return (
+        <Panel title="הסלמה של משימות באיחור" testid="svc-task-escalation" actions={
+            <FormControlLabel disabled={!canWrite} data-testid="svc-task-esc-enabled" label={es.enabled ? 'פעילה' : 'כבויה'}
+                control={<Switch checked={es.enabled} onChange={e => setEs({ enabled: e.target.checked })} />} />}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                משימה פתוחה שעבר המועד שלה — אחרי מספר השעות שכאן הפורטל מודיע עליה (בפעמון) למנהל התורן או למי שנבחר. פעם אחת לכל משימה.
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                <TaskNumField label="שעות אחרי המועד" value={es.hours} min={1} max={336} width={170} disabled={!canWrite} testid="svc-task-esc-hours"
+                    onSave={n => setEs({ hours: n })} />
+                <TextField select size="small" label="למי" value={toUser ? 'user' : 'manager'} disabled={!canWrite} sx={{ width: 170 }}
+                    inputProps={{ 'data-testid': 'svc-task-esc-to' }} onChange={e => {
+                        if (e.target.value === 'manager') { setPick(false); if (es.to !== 'manager') setEs({ to: 'manager' }); } else setPick(true);
+                    }}>
+                    <MenuItem value="manager">המנהל התורן</MenuItem><MenuItem value="user">משתמש מסוים</MenuItem>
+                </TextField>
+                {toUser && <TaskPersonPick people={people} value={es.to === 'manager' ? '' : es.to} label="המשתמש" disabled={!canWrite} testid="svc-task-esc-who"
+                    onChange={id => { if (id) setEs({ to: id }); else { setPick(false); setEs({ to: 'manager' }); } }} />}
+            </Box>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 2, mt: 1 }}>
+                <FormControlLabel disabled={!canWrite} data-testid="svc-task-esc-reassign" label="להעביר אליו את המשימה"
+                    title="כבוי — רק מודיעים לו; המשימה נשארת אצל מי שהיא אצלו"
+                    control={<Switch size="small" checked={es.reassign} onChange={e => setEs({ reassign: e.target.checked })} />} />
+                <FormControlLabel disabled={!canWrite} data-testid="svc-task-esc-email" label="גם במייל"
+                    control={<Switch size="small" checked={es.email} onChange={e => setEs({ email: e.target.checked })} />} />
+            </Box>
+        </Panel>
+    );
+};
+
+/** «משימות» (owner 2026-11-28, 2nd round: «всё должно быть полностью настраиваемо»; backend settings.normalize_tasks): the automatic
+ *  tasks of tickets and of the other modules, the module's parts, the daily e-mail, escalation, templates. `options` is replaced
+ *  whole on save — every change sends the whole `tasks` with its part changed. */
+export const SvcTasksPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [people, setPeople] = useState<TaskPerson[] | null>(null);
+    useEffect(() => {
+        let alive = true;
+        api.svcTaskPeople().then(p => { if (alive) setPeople(p); }).catch(() => { if (alive) setPeople([]); });
+        return () => { alive = false; };
+    }, []);
+    if (!s) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
+    const tk = s.options.tasks;
+    if (!tk) return <Alert severity="warning">הגדרות המשימות לא נטענו — רעננו את הדף.</Alert>;
+    const put: TaskPut = part => save({ options: { ...s.options, tasks: { ...tk, ...part } } });
+    const part = { tk, put, people, canWrite };
+    return (
+        <Box data-testid="svc-tasks-settings">
+            <Panel title="משימות אוטומטיות מקריאות">
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                    מה הפורטל הופך למשימה לבד, כדי ששום דבר לא יישכח. כל משימה כזו נוצרת פעם אחת, ונסגרת לבד («נסגרה אוטומטית») כשהסיבה כבר לא קיימת —
+                    וגם אז נשארת בארכיון. משימה של קריאה שייכת למי שהקריאה אצלו עכשיו; בלי מטפל — למנהל התורן. כיבוי סוגר את המשימות הפתוחות מהסוג הזה.
+                </Typography>
+                <Box sx={{ display: 'grid', gap: 0.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                    {TASK_AUTO.map(([k, label, hint]) => (
+                        <FormControlLabel key={k} disabled={!canWrite} sx={{ alignItems: 'flex-start', m: 0 }} data-testid={`svc-task-auto-${k}`}
+                            control={<Switch size="small" checked={tk.auto[k] !== false} onChange={e => put({ auto: { ...tk.auto, [k]: e.target.checked } })} />}
+                            label={<Box sx={{ pt: 0.5 }}><Typography sx={{ fontSize: 14 }}>{label}</Typography><Typography sx={{ fontSize: 12, color: 'text.secondary' }}>{hint}</Typography></Box>} />
+                    ))}
+                </Box>
+            </Panel>
+            <TaskSourcesPanel {...part} />
+            <TaskFeaturesPanel {...part} />
+            <TaskDigestPanel {...part} />
+            <TaskEscalationPanel {...part} />
+            <TaskTemplatesPanel key={String(tk.features.templates)} canWrite={canWrite} />
+        </Box>
     );
 };
 

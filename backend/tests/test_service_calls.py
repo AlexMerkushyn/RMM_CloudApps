@@ -229,6 +229,14 @@ def env(app_client):
             await db.execute(delete(SvcEvent).where(SvcEvent.ticket_id.in_(ids)))
             from app.models.service_calls import SvcTask
             await db.execute(delete(SvcTask).where(SvcTask.title.like("SVT%")))      # tasks without a ticket (kept forever — same switch)
+            # the other modules' tasks of the test company (task_sources) and the 2nd round's tables (owner 2026-11-28)
+            await db.execute(delete(SvcTask).where(SvcTask.company_id.in_(select(Company.id).where(Company.name.like(PREFIX + "%")))))
+            from app.models.service_calls import SvcTaskRecurrence, SvcTaskTemplate
+            await db.execute(delete(SvcTask).where(SvcTask.recurrence_id.in_(select(SvcTaskRecurrence.id).where(SvcTaskRecurrence.title.like("SVT%")))))
+            await db.execute(delete(SvcTaskRecurrence).where(SvcTaskRecurrence.title.like("SVT%")))
+            await db.execute(delete(SvcTaskTemplate).where(SvcTaskTemplate.name.like("SVT%")))
+            from app.models.domain import Domain
+            await db.execute(delete(Domain).where(Domain.url.like("svt-%")))
             await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
             from app.models.service_calls import SvcTemplate
             await db.execute(delete(SvcTemplate).where(SvcTemplate.title.like("SVT%")))
@@ -3878,3 +3886,161 @@ def test_task_center(env, monkeypatch):
     # the archive: everything stays
     arch = c.get(T, headers=h["worker"], params={"scope": "archive", "docno": "SVT26000401"}).json()["items"]
     assert {x["outcome"] for x in arch} >= {"auto", "done"}
+
+
+def test_task_center_more(env, monkeypatch):
+    """«משימות», 2nd round (owner 2026-11-28: every proposal, everything configurable): the task's window with comments / history /
+    checklist / sub-tasks / files, the board's columns, «פעולה על כמה משימות», templates, recurring tasks, escalation, the morning
+    e-mail, reports, the company's tasks for «תיק לקוח», the other modules' problems as tasks, a task given to someone on the card;
+    a part switched off in the settings is refused."""
+    from uuid import UUID as U
+    from app.models.service_calls import SvcTask, SvcTaskRecurrence
+    from app.routers import service_calls as router
+    from app.services.service_calls import task_digest, task_recurring, tasks
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    T = "/api/service-calls/tasks"
+    fake = FakeClient()
+    fake.put("SVT26000501", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="מדפסת", NAME="רונן", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    # ---- a task given to someone right on the ticket card, with a description
+    card = c.post("/api/service-calls/tickets/SVT26000501/tasks", headers=h["worker"],
+                  json={"title": "SVT לבדוק את הטונר", "assignee_id": u["other"], "description": "בקומה 2", "priority": "high"}).json()
+    ct = [x for x in card["tasks"] if x["title"] == "SVT לבדוק את הטונר"][0]
+    assert ct["description"] == "בקומה 2" and ct["assignee_id"] == u["other"]
+    # ---- the window: checklist, column, comment, history, sub-task, file
+    k = c.post(T, headers=h["worker"], json={"title": "SVT להתקין שרת", "assignee_id": u["none"], "checklist": ["לפרוק", {"text": "לחבר"}]}).json()
+    assert [i["text"] for i in k["checklist"]] == ["לפרוק", "לחבר"] and k["status"] == "new" and k["checklist_done"] == 0
+    items = k["checklist"]
+    items[0]["done"] = True
+    k2 = c.put(f"{T}/{k['id']}", headers=h["none"], json={"checklist": items, "status": "doing"}).json()
+    assert k2["checklist_done"] == 1 and k2["checklist"][0]["by"] and k2["status"] == "doing"
+    assert c.put(f"{T}/{k['id']}", headers=h["none"], json={"status": "nope"}).status_code == 422
+    d = c.post(f"{T}/{k['id']}/comments", headers=h["none"], json={"text": "התחלתי"}).json()
+    assert [n["text"] for n in d["notes"] if n["kind"] == "comment"] == ["התחלתי"]
+    assert any("«בעבודה»" in (n["text"] or "") for n in d["notes"] if n["kind"] == "change")       # history: who moved it
+    sub = c.post(T, headers=h["worker"], json={"title": "SVT לקנות כבלים", "parent_id": k["id"]}).json()
+    assert sub["parent_id"] == k["id"]
+    assert c.post(T, headers=h["worker"], json={"title": "SVT נכד", "parent_id": sub["id"]}).status_code == 422      # one level
+    d = c.get(f"{T}/{k['id']}", headers=h["none"]).json()
+    assert [x["id"] for x in d["subtasks_list"]] == [sub["id"]] and d["subtasks"] == 1 and d["subtasks_open"] == 1
+    d = c.post(f"{T}/{k['id']}/files", headers=h["none"], files={"file": ("readme.txt", b"hello", "text/plain")}).json()
+    fid = d["files"][0]["id"]
+    assert c.get(f"/api/service-calls/files/{fid}", headers=h["none"]).content == b"hello"
+    assert c.get(f"/api/service-calls/files/{fid}", headers=h["folio"]).status_code == 404       # not his task, no «קריאות שירות»
+    assert c.post(f"{T}/{k['id']}/files", headers=h["none"], files={"file": ("x.html", b"<html>", "text/html")}).status_code == 422
+    assert c.get(f"{T}/{k['id']}", headers=h["folio"]).status_code == 404
+    # ---- bulk: each through its own checks
+    k3 = c.post(T, headers=h["other"], json={"title": "SVT של אחר", "assignee_id": u["other"]}).json()
+    r = c.post(f"{T}/bulk", headers=h["none"], json={"ids": [k["id"], k3["id"]], "action": "priority", "value": "high"})
+    assert r.status_code == 403                                                    # no work write
+    r = c.post(f"{T}/bulk", headers=h["tech"], json={"ids": [k["id"]], "action": "priority", "value": "high"}).status_code == 403
+    r = c.post(f"{T}/bulk", headers=h["worker"], json={"ids": [k["id"], k3["id"]], "action": "status", "value": "waiting"}).json()
+    assert r["done"] == [k["id"]] and [x["id"] for x in r["refused"]] == [k3["id"]]        # k3 is someone else's, made by another
+    r = c.post(f"{T}/bulk", headers=h["lead"], json={"ids": [k3["id"]], "action": "assign", "value": u["worker"]}).json()
+    assert r["done"] == [k3["id"]]
+    assert c.post(f"{T}/bulk", headers=h["worker"], json={"ids": [k3["id"]], "action": "drop"}).status_code == 422
+    # ---- templates: edited only with settings write; the active ones offered to who works
+    assert c.post(f"{T}/templates", headers=h["worker"], json={"name": "SVT התקנה", "title": "x"}).status_code == 403
+    tpl = c.post(f"{T}/templates", headers=h["admin"], json={"name": "SVT התקנה", "title": "SVT התקנת עמדה", "due_hours": 24,
+                                                               "checklist": ["Windows", "Office"]}).json()
+    assert tpl["checklist"][1]["text"] == "Office"
+    assert [x["name"] for x in c.get(f"{T}/templates", headers=h["worker"]).json()["items"] if x["name"].startswith("SVT")] == ["SVT התקנה"]
+    c.put(f"{T}/templates/{tpl['id']}", headers=h["admin"], json={**tpl, "active": False, "checklist": []})
+    assert not [x for x in c.get(f"{T}/templates", headers=h["worker"]).json()["items"] if x["name"].startswith("SVT")]
+    # ---- recurring: made once per occurrence, the next counted from now
+    rec = c.post(f"{T}/recurring", headers=h["worker"], json={"title": "SVT בדיקת גיבויים", "every": "day", "at_time": "07:00",
+                                                                "assignee_id": u["other"], "checklist": ["Acronis"]}).json()
+    rid = [x for x in rec["items"] if x["title"] == "SVT בדיקת גיבויים"][0]["id"]
+    assert c.post(f"{T}/recurring", headers=h["worker"], json={"title": "SVT x", "every": "week", "weekdays": []}).status_code == 422
+    assert c.put(f"{T}/recurring/{rid}", headers=h["other"], json={"title": "SVT בדיקת גיבויים", "every": "day"}).status_code == 403
+
+    async def due_now():
+        async with AsyncSessionLocal() as db:
+            r = await db.get(SvcTaskRecurrence, rid)
+            r.next_at = now - timedelta(minutes=1)
+            await db.commit()
+
+    async def run_rec():
+        async with AsyncSessionLocal() as db:
+            return await task_recurring.run(db, now=now, only=[rid])
+    c.portal.call(due_now)
+    assert c.portal.call(run_rec) == 1
+    assert c.portal.call(run_rec) == 0                                        # next_at moved on
+    made = [x for x in c.get(T, headers=h["other"], params={"scope": "mine", "kind": "recurring"}).json()["items"] if x["recurrence_id"] == rid]
+    assert len(made) == 1 and made[0]["checklist"][0]["text"] == "Acronis" and made[0]["due_at"]
+    # ---- escalation: off by default; on → once, to the chosen user, reassigned; the bell tells him
+    late = c.post(T, headers=h["worker"], json={"title": "SVT באיחור", "assignee_id": u["other"], "due_at": (now - timedelta(hours=6)).isoformat()}).json()
+
+    async def esc():
+        async with AsyncSessionLocal() as db:
+            return await task_digest.escalate(db, now=now, only=[late["id"]])
+    monkeypatch.setattr(tasks, "_since", lambda _now: _async(now - timedelta(days=1)))
+    assert c.portal.call(esc) == 0
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"escalation": {"enabled": True, "hours": 2, "to": u["lead"], "reassign": True}}}}).status_code == 200
+    assert c.portal.call(esc) == 1 and c.portal.call(esc) == 0
+    e = c.get(f"{T}/{late['id']}", headers=h["lead"]).json()
+    assert e["escalated_at"] and e["assignee_id"] == u["lead"] and any("הוסלמה" in (n["text"] or "") for n in e["notes"])
+    assert any(i["key"] == f"svc:task:{late['id']}:esc" or i["key"] == f"svc:task:{late['id']}" for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"escalation": {"to": "nobody"}}}}).status_code == 422
+    # ---- the morning e-mail: only the chosen users (tests), late / today / new; the user may turn it off
+    sent = []
+
+    async def fake_send(db, to, subject, body):
+        sent.append((to, subject, body))
+        return True, None
+    monkeypatch.setattr(task_digest, "_send", fake_send)
+
+    async def dig():
+        async with AsyncSessionLocal() as db:
+            return await task_digest.digest(db, now=now, only=[U(u["lead"])], force=True)
+    assert c.portal.call(dig)["sent"] == 1 and "SVT באיחור" in sent[0][2] and sent[0][0].endswith("@example.com")
+    assert c.put(f"{T}/prefs", headers=h["lead"], json={"digest": False}).json()["digest"] is False
+    sent.clear()
+
+    async def dig_tick():
+        async with AsyncSessionLocal() as db:
+            return await task_digest.digest(db, now=now, only=[U(u["lead"])])
+    assert c.portal.call(dig_tick)["sent"] == 0 and not sent                   # off in the settings: not due
+    # ---- reports: «דוחות» or a manager
+    assert c.get(f"{T}/report", headers=h["tech"]).status_code == 403
+    rep = c.get(f"{T}/report", headers=h["lead"], params={"days": 30}).json()
+    assert rep["total"]["made"] >= 4 and any(p["id"] == u["lead"] for p in rep["people"]) and any(x["kind"] == "recurring" for x in rep["kinds"])
+    # ---- «תיק לקוח»: the company's tasks
+    assert c.get(f"{T}/company/{env.cid}", headers=h["none"]).status_code == 403
+    co = c.get(f"{T}/company/{env.cid}", headers=h["folio"]).json()
+    assert any(x["title"] == "SVT לבדוק את הטונר" for x in co["open"]) and co["can_create"] is False
+    # ---- the other modules: a company's SSL certificate that expires → a task of the manager of the day; renewed → closed
+    async def domain(days_left):
+        from app.models.domain import Domain
+        async with AsyncSessionLocal() as db:
+            d = (await db.execute(select(Domain).where(Domain.url == "svt-tasks.example"))).scalar_one_or_none()
+            if d is None:
+                d = Domain(url="svt-tasks.example", company_id=U(env.cid))
+                db.add(d)
+            d.ssl_expiry_date = (now + timedelta(days=days_left)).replace(tzinfo=None)
+            await db.commit()
+
+    async def sweep_co():
+        async with AsyncSessionLocal() as db:
+            return await tasks.sweep(db, now=now, since=now - timedelta(days=1), companies=[U(env.cid)])
+    c.portal.call(domain, 5)
+    assert c.portal.call(sweep_co)["made"] == 0                                # off by default
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {"ssl_expiry": True}, "sources": {"domains": {"days": 10, "assignee": u["worker"]}}}}})
+    assert c.portal.call(sweep_co)["made"] == 1 and c.portal.call(sweep_co)["made"] == 0
+    st = c.get(T, headers=h["worker"], params={"scope": "mine", "kind": "ssl_expiry"}).json()["items"]
+    assert len(st) == 1 and "svt-tasks.example" in st[0]["title"] and st[0]["link"]["to"].endswith("/domains") and st[0]["company_id"] == env.cid
+    c.portal.call(domain, 200)
+    assert c.portal.call(sweep_co)["closed"] == 1
+    arch = c.get(T, headers=h["worker"], params={"scope": "archive", "kind": "ssl_expiry"}).json()["items"]
+    assert arch and arch[0]["outcome"] == "auto" and arch[0]["resolution"].startswith("התעודה חודשה")
+    # ---- a part switched off is refused, not only hidden
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"comments": False, "reports": False}}}})
+    assert c.post(f"{T}/{k['id']}/comments", headers=h["none"], json={"text": "x"}).status_code == 403
+    assert c.get(f"{T}/report", headers=h["lead"]).status_code == 403
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"nope": True}}}}).status_code == 422
+
+
+async def _async(v):
+    return v

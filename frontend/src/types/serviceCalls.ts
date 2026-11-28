@@ -78,7 +78,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
-    checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; procedures_access?: 'ok' | 'no_right' | 'no_company'; actions: SvcPreparedAction[];
+    task_features?: SvcTaskFeatures; checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; procedures_access?: 'ok' | 'no_right' | 'no_company'; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
@@ -109,7 +109,7 @@ export interface SvcVisit { id: number; notes?: string | null; status: string; c
     files?: SvcFile[]; can_upload?: boolean }
 export interface SvcOptions {
     /** «משימות» (owner 2026-11-28): which reasons become a task by themselves */
-    tasks?: { auto: Record<string, boolean> }; ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
+    tasks?: SvcTaskOptions; ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
     urgency?: { yellow_hours: number; red_hours: number; sla: boolean; vip: boolean } }
 /** the reply endpoints' answer: the card, and the e-mail's result when «שליחה כמייל ללקוח» was ticked */
 export type SvcReplyResult = SvcTicketCard & { mail?: { state: 'sent' | 'failed'; to?: string; error: string | null } };
@@ -166,7 +166,14 @@ export interface SvcTv {
     team: { name: string; status: string | null; status_label: string; place_label: string | null; since: string | null; on_shift: boolean; onsite_long: boolean; open: number; running: string | null }[];
 }
 export interface SvcTaskRow { id: number; title: string; assignee: string | null; mine: boolean; due_at: string | null; required: boolean; done_at: string | null; done_by: string | null; late: boolean;
-    kind?: string; kind_label?: string; description?: string | null; outcome?: string | null; outcome_label?: string; resolution?: string | null; assignee_how?: string }
+    kind?: string; kind_label?: string; description?: string | null; outcome?: string | null; outcome_label?: string; resolution?: string | null; assignee_how?: string;
+    assignee_id?: string | null; assigned_id?: string | null; priority?: 'normal' | 'high'; status?: SvcTaskStatus; parent_id?: number | null;
+    checklist_total?: number; checklist_done?: number }
+/** «משימות», 2nd round (owner 2026-11-28): the board's columns of an open task, its checklist, the parts that can be switched off */
+export type SvcTaskStatus = 'new' | 'doing' | 'waiting';
+export interface SvcTaskCheck { id: string; text: string; done: boolean; by: string | null; at: string | null }
+export interface SvcTaskFeatures { kanban: boolean; bulk: boolean; comments: boolean; files: boolean; checklists: boolean; subtasks: boolean; templates: boolean;
+    recurring: boolean; reports: boolean; company_tab: boolean; card_assign: boolean }
 /** «משימות» (owner 2026-11-28, backend services/service_calls/tasks.py) — a task of the tasks page / «היום שלי» */
 export interface SvcTask {
     id: number; kind: string; kind_label: string; auto: boolean; title: string; description: string | null; priority: 'normal' | 'high';
@@ -176,11 +183,50 @@ export interface SvcTask {
     company: string | null; company_id: string | null; can: boolean;
     ticket: { docno: string; details: string | null; state: string; state_label: string; closed: boolean; company: string | null } | null;
     docno?: string | null;
+    status: SvcTaskStatus; parent_id: number | null; checklist: SvcTaskCheck[]; checklist_done: number; subtasks: number; subtasks_open: number;
+    escalated_at: string | null; recurrence_id: number | null; link: { to: string; label: string } | null;
 }
 export type SvcTaskScope = 'mine' | 'open' | 'nobody' | 'created' | 'late' | 'archive';
 export interface SvcTaskList {
     items: SvcTask[]; counts: Partial<Record<SvcTaskScope, number>>; kinds: Record<string, string>; outcomes: Record<string, string>;
     priorities: Record<string, string>; scope: SvcTaskScope; limit: number; close_codes: Record<string, string>; can_create: boolean; full: boolean;
+    statuses: Record<SvcTaskStatus, string>; features: SvcTaskFeatures; can_report: boolean; can_templates: boolean;
+}
+/** the task's window (GET /service-calls/tasks/{id}) */
+export interface SvcTaskNote { id: number; kind: 'comment' | 'change'; text: string | null; by: string | null; mine: boolean; at: string | null }
+export interface SvcTaskDetail extends SvcTask {
+    notes: SvcTaskNote[]; subtasks_list: SvcTask[]; parent: { id: number; title: string } | null;
+    files: { id: number; name: string; size: number; by: string | null; by_id: string | null; at: string | null }[]; features: SvcTaskFeatures;
+}
+export interface SvcTaskTemplate { id: number; name: string; title: string; description: string | null; priority: 'normal' | 'high'; due_hours: number;
+    assignee_id: string | null; checklist: SvcTaskCheck[]; active: boolean; updated_by: string | null }
+export interface SvcTaskTemplateIn { name: string; title: string; description?: string | null; priority: 'normal' | 'high'; due_hours: number;
+    assignee_id?: string | null; checklist: (string | Partial<SvcTaskCheck>)[]; active: boolean }
+/** «משימות קבועות» */
+export interface SvcTaskRecurrence { id: number; title: string; description: string | null; assignee_id: string | null; assignee: string | null;
+    company_id: string | null; company: string | null; priority: 'normal' | 'high'; every: 'day' | 'week' | 'month'; weekdays: number[];
+    month_day: number | null; at_time: string; due_hours: number; checklist: SvcTaskCheck[]; active: boolean; next_at: string | null;
+    last_at: string | null; describe: string; created_by: string | null; can: boolean }
+export interface SvcTaskRecurrenceIn { title: string; description?: string | null; assignee_id?: string | null; company_id?: string | null;
+    priority: 'normal' | 'high'; every: 'day' | 'week' | 'month'; weekdays: number[]; month_day?: number | null; at_time: string; due_hours: number;
+    checklist: (string | Partial<SvcTaskCheck>)[]; active: boolean }
+export interface SvcTaskRecurrences { items: SvcTaskRecurrence[]; every: Record<string, string>; days: string[]; enabled: boolean; can_create: boolean }
+/** «דוחות» of the tasks */
+export interface SvcTaskReportRow { made: number; done: number; cancelled: number; auto: number; on_time: number; open: number; late: number;
+    on_time_pct: number | null; avg_hours: number | null }
+export interface SvcTaskReport { days: number; options: number[]; total: SvcTaskReportRow;
+    people: (SvcTaskReportRow & { id: string | null; name: string })[]; kinds: (SvcTaskReportRow & { kind: string; label: string })[] }
+export interface SvcTaskPrefs { digest: boolean; digest_on: boolean; digest_hour: number; email: boolean }
+export interface SvcCompanyTasks { open: SvcTask[]; archive: SvcTask[]; kinds: Record<string, string>; close_codes: Record<string, string>; can_create: boolean }
+/** `options.tasks` of the module's settings (backend settings.normalize_tasks) */
+export interface SvcTaskOptions {
+    auto: Record<string, boolean>;
+    sources: { acronis: { assignee: string; priority: string; stale_days: number }; firewall: { assignee: string; priority: string };
+        domains: { assignee: string; priority: string; days: number }; m365: { assignee: string; priority: string; min_severity: string };
+        calls: { assignee: string; priority: string } };
+    features: SvcTaskFeatures; statuses: Record<SvcTaskStatus, string>;
+    digest: { enabled: boolean; hour: number; days: number[]; late: boolean; today: boolean; new: boolean; skip_empty: boolean };
+    escalation: { enabled: boolean; hours: number; to: string; reassign: boolean; email: boolean };
 }
 export interface SvcTemplateRow { id: number; title: string; body: string; active: boolean; updated_by: string | null }
 export interface SvcMyDay {

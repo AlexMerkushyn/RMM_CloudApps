@@ -379,6 +379,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "can_assign": await manager.is_manager(db, me),
         "transfer": (transfers.row(tr, await _names(db), me, await manager.is_manager(db, me)) if (tr := await transfers.pending_of(db, t.id)) else None),
         "tasks": await _tasks_of(db, t.id, me),
+        "task_features": cfg.normalize_options((await sync.get_or_create(db)).options)["tasks"]["features"],
         "checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items)}
                        for c in (await db.execute(select(kits.SvcChecklist).where(kits.SvcChecklist.active.is_(True)).order_by(kits.SvcChecklist.title))).scalars().all()],
         "procedures": await _procedures(db, t, me),
@@ -1513,7 +1514,11 @@ async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
         out.append({"id": k.id, "title": k.title, "assignee": names.get(who), "assignee_how": how, "mine": who == me.id, "due_at": _iso(k.due_at),
                     "required": k.required, "done_at": _iso(k.done_at), "done_by": k.done_by, "late": bool(k.due_at and not k.done_at and k.due_at < now),
                     "kind": k.kind, "kind_label": task_center.KINDS.get(k.kind, k.kind), "description": k.description,
-                    "outcome": k.outcome, "outcome_label": task_center.OUTCOMES.get(k.outcome or ""), "resolution": k.resolution})
+                    "outcome": k.outcome, "outcome_label": task_center.OUTCOMES.get(k.outcome or ""), "resolution": k.resolution,
+                    # owner 2026-11-28, 2nd round: assign on the card, the column, the checklist
+                    "assignee_id": str(who) if who else None, "assigned_id": str(k.assignee_id) if k.assignee_id else None,
+                    "priority": k.priority, "status": k.status or "new", "parent_id": k.parent_id,
+                    "checklist_total": len(k.checklist or []), "checklist_done": sum(1 for i in (k.checklist or []) if i.get("done"))})
     return out
 
 
@@ -1568,6 +1573,8 @@ class TaskIn(BaseModel):
     assignee_id: Optional[UUID] = None
     due_at: Optional[datetime] = None
     required: bool = False
+    description: Optional[str] = Field(None, max_length=4000)      # owner 2026-11-28: a task given to someone right on the card
+    priority: str = Field("normal", max_length=8)
 
 
 @router.post("/tickets/{docno}/tasks")
@@ -1577,7 +1584,7 @@ async def task_add(docno: str, body: TaskIn, db: AsyncSession = Depends(get_db),
     if body.assignee_id and not who:
         raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
     try:
-        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required)
+        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required, body.description, body.priority)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)
@@ -2931,6 +2938,17 @@ async def _file_for(db: AsyncSession, file_id: int, user: User, write: bool):
     if f is None or f.removed_at is not None:
         raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
     level = "write" if write else "read"
+    if f.kind == "task":                     # a task's file (owner 2026-11-28): whoever may open the task; removing — its uploader / a manager
+        from app.services.service_calls import task_more, tasks as task_center
+        try:
+            k, kt = await task_center.get(db, f.task_id)
+        except actions.ActionError:
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+        if not await task_more.can_see(db, k, kt, user):
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+        if write and f.uploaded_by != user.id and not await manager.is_manager(db, user):
+            raise HTTPException(status_code=403, detail="רק מי שהעלה את הקובץ או המנהל התורן")
+        return f
     if f.kind == "agreement":
         if not user_can(user, "service_calls.agreements", level):
             raise HTTPException(status_code=404, detail="הקובץ לא נמצא")

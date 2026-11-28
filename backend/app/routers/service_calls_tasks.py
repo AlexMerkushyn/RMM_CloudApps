@@ -4,12 +4,18 @@ Every signed-in user may open it while the module is on: who works on tickets (`
 else only the tasks that are his or that he made (a task may be given to any user of the portal). Making a task needs
 `service_calls.work` write; «טופל» / «ביטול» / «עריכה» / «פתיחה מחדש» — `tasks.may_act` (whose it is, who made it, the ticket's
 owner, a manager, anyone who works on tickets while it has nobody). Nothing is ever deleted.
+
+2nd round (owner 2026-11-28): the task's window (`GET /{id}` — sub-tasks, comments + history, files), comments, files, the board's
+column (`status`), the checklist, sub-tasks (`parent_id`), «פעולה על כמה משימות» (`/bulk`), templates (choosing — who works on
+tickets; editing — `service_calls.settings` write), «משימות קבועות» (`/recurring`), «דוחות» (`/report` — `service_calls.reports`
+or a manager), the user's «המייל היומי שלי» (`/prefs`), the company's tasks for «תיק לקוח» (`/company/{id}` —
+`portfolio.service_calls`), a sample morning e-mail to oneself (`/digest/test` — settings write).
 """
 from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,7 +28,7 @@ from app.models.company import Company
 from app.models.service_calls import SvcTicket
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import tasks
+from app.services.service_calls import task_digest, task_more, task_recurring, task_reports, tasks
 from app.services.service_calls.actions import ActionError
 from app.utils.audit_logger import log_audit_event
 
@@ -61,18 +67,192 @@ async def _one(db: AsyncSession, kid: int, me: User) -> dict:
 
 @router.get("")
 async def listing(scope: str = Query("mine", max_length=12), kind: str = Query("", max_length=16), assignee: Optional[UUID] = None,
-                  q: str = Query("", max_length=100), docno: str = Query("", max_length=16),
+                  q: str = Query("", max_length=100), docno: str = Query("", max_length=16), company: Optional[UUID] = None,
                   db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    from app.services.service_calls.manager import is_manager
     all_rights = user_can(me, "service_calls.work", "read")
     tid = None
     if docno.strip():
         t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno.strip().upper()))).scalars().first()
         tid = t.id if t else -1
     out = await tasks.listing(db, me, scope if scope in tasks.SCOPES else "mine", kind if kind in tasks.KINDS else "",
-                              assignee if all_rights else None, q, all_rights=all_rights, ticket_id=tid)
+                              assignee if all_rights else None, q, all_rights=all_rights, ticket_id=tid, company_id=company if all_rights else None)
     out["can_create"] = user_can(me, "service_calls.work", "write")
     out["full"] = all_rights
+    out["can_report"] = all_rights and (user_can(me, "service_calls.reports", "read") or await is_manager(db, me))
+    out["can_templates"] = user_can(me, "service_calls.settings", "write")
     return out
+
+
+# ---------- static paths first (before /{kid}) ----------
+
+class BulkIn(BaseModel):
+    ids: list[int] = Field(..., max_length=task_more.BULK_MAX)
+    action: str = Field(..., max_length=12)
+    value: Optional[str] = Field(None, max_length=64)
+    note: str = Field("", max_length=tasks.TEXT_MAX)
+
+
+@router.post("/bulk")
+async def bulk(body: BulkIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """«פעולה על כמה משימות» — each through its own action and checks; the result per task."""
+    if not user_can(me, "service_calls.work", "write"):
+        raise HTTPException(status_code=403, detail="Write permission required")
+    try:
+        return await task_more.bulk(db, me, body.ids, body.action, body.value, body.note)
+    except ActionError as e:
+        raise _err(e)
+
+
+@router.get("/templates")
+async def templates(db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """The templates to choose in «משימה חדשה» (active ones); with settings write — all of them, for editing."""
+    if not user_can(me, "service_calls.work", "read"):
+        raise HTTPException(status_code=403, detail="Read permission required")
+    edit = user_can(me, "service_calls.settings", "write")
+    on = (await tasks.options(db))["features"]["templates"]
+    return {"items": await task_more.templates(db, active_only=not edit) if (on or edit) else [], "can_edit": edit, "enabled": on}
+
+
+class TemplateIn(BaseModel):
+    name: str = Field(..., max_length=120)
+    title: str = Field(..., max_length=tasks.TITLE_MAX)
+    description: Optional[str] = Field(None, max_length=tasks.TEXT_MAX)
+    priority: str = Field("normal", max_length=8)
+    due_hours: int = Field(0, ge=0, le=24 * 90)
+    assignee_id: Optional[UUID] = None
+    checklist: list = Field(default_factory=list, max_length=tasks.CHECK_MAX)
+    active: bool = True
+
+
+def _settings_writer(me: User) -> None:
+    if not user_can(me, "service_calls.settings", "write"):
+        raise HTTPException(status_code=403, detail="רק מי שמשנה את הגדרות המודול")
+
+
+@router.post("/templates")
+async def template_add(body: TemplateIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    _settings_writer(me)
+    try:
+        return task_more.template_row(await task_more.save_template(db, me, body.model_dump()))
+    except ActionError as e:
+        raise _err(e)
+
+
+@router.put("/templates/{tid}")
+async def template_edit(tid: int, body: TemplateIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    _settings_writer(me)
+    try:
+        return task_more.template_row(await task_more.save_template(db, me, body.model_dump(), tid))
+    except ActionError as e:
+        raise _err(e)
+
+
+@router.get("/prefs")
+async def prefs(db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    return await task_more.prefs(db, me)
+
+
+class PrefsIn(BaseModel):
+    digest: bool
+
+
+@router.put("/prefs")
+async def prefs_set(body: PrefsIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    return await task_more.set_prefs(db, me, body.digest)
+
+
+@router.post("/digest/test")
+async def digest_test(db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """A sample of the morning e-mail to oneself (the module's settings) — even while the daily e-mail is off."""
+    _settings_writer(me)
+    if not me.email:
+        raise HTTPException(status_code=422, detail="למשתמש שלך אין כתובת מייל")
+    out = await task_digest.digest(db, only=[me.id], force=True)
+    if not out.get("sent"):
+        raise HTTPException(status_code=502, detail="המייל לא נשלח — בדקו את «דואר יוצא» בניהול")
+    return out
+
+
+@router.get("/recurring")
+async def recurring(db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    if not user_can(me, "service_calls.work", "read"):
+        raise HTTPException(status_code=403, detail="Read permission required")
+    out = await task_recurring.listing(db, me)
+    out["enabled"] = (await tasks.options(db))["features"]["recurring"]
+    out["can_create"] = user_can(me, "service_calls.work", "write")
+    return out
+
+
+class RecurringIn(BaseModel):
+    title: str = Field(..., max_length=tasks.TITLE_MAX)
+    description: Optional[str] = Field(None, max_length=tasks.TEXT_MAX)
+    assignee_id: Optional[UUID] = None
+    company_id: Optional[UUID] = None
+    priority: str = Field("normal", max_length=8)
+    every: str = Field("week", max_length=8)
+    weekdays: list[int] = Field(default_factory=list, max_length=7)
+    month_day: Optional[int] = Field(None, ge=0, le=28)
+    at_time: str = Field("08:00", max_length=5)
+    due_hours: int = Field(8, ge=0, le=24 * 60)
+    checklist: list = Field(default_factory=list, max_length=tasks.CHECK_MAX)
+    active: bool = True
+
+
+@router.post("/recurring")
+async def recurring_add(body: RecurringIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    if not user_can(me, "service_calls.work", "write"):
+        raise HTTPException(status_code=403, detail="Write permission required")
+    try:
+        await task_recurring.save(db, me, body.model_dump())
+    except ActionError as e:
+        raise _err(e)
+    return await recurring(db, me)
+
+
+@router.put("/recurring/{rid}")
+async def recurring_edit(rid: int, body: RecurringIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    if not user_can(me, "service_calls.work", "write"):
+        raise HTTPException(status_code=403, detail="Write permission required")
+    try:
+        await task_recurring.save(db, me, body.model_dump(), rid)
+    except ActionError as e:
+        raise _err(e)
+    return await recurring(db, me)
+
+
+@router.get("/report")
+async def report(days: int = Query(30, ge=1, le=365), db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    from app.services.service_calls.manager import is_manager
+    if not user_can(me, "service_calls.work", "read") or not (user_can(me, "service_calls.reports", "read") or await is_manager(db, me)):
+        raise HTTPException(status_code=403, detail="דוחות המשימות — למי שיש לו «דוחות» או למנהל התורן")
+    try:
+        await task_more.feature(db, "reports")
+    except ActionError as e:
+        raise _err(e)
+    return await task_reports.report(db, days)
+
+
+@router.get("/company/{company_id}")
+async def company_tasks(company_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """«תיק לקוח» → «קריאות שירות» → «משימות»: the company's open tasks and the last archived ones."""
+    from app.services.service_calls.manager import is_manager
+    if not (user_can(me, "portfolio.service_calls", "read") or user_can(me, "service_calls.work", "read")):
+        raise HTTPException(status_code=403, detail="Read permission required")
+    try:
+        await task_more.feature(db, "company_tab")
+    except ActionError as e:
+        raise _err(e)
+    if await db.get(Company, company_id) is None:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    opened = await tasks.listing(db, me, "open", company_id=company_id)
+    archive = await tasks.listing(db, me, "archive", company_id=company_id)
+    manager = await is_manager(db, me)
+    work = user_can(me, "service_calls.work", "write")
+    for it in opened["items"] + archive["items"]:
+        it["can"] = it["can"] and work or manager
+    return {"open": opened["items"], "archive": archive["items"][:50], "kinds": opened["kinds"], "close_codes": opened["close_codes"],
+            "can_create": work}
 
 
 @router.get("/people")
@@ -90,6 +270,9 @@ class TaskCreate(BaseModel):
     priority: str = Field("normal", max_length=8)
     docno: Optional[str] = Field(None, max_length=16)
     company_id: Optional[UUID] = None
+    parent_id: Optional[int] = None
+    checklist: list = Field(default_factory=list, max_length=tasks.CHECK_MAX)
+    status: str = Field("new", max_length=8)
 
 
 @router.post("")
@@ -102,10 +285,55 @@ async def create(body: TaskCreate, db: AsyncSession = Depends(get_db), me: User 
         if t is None:
             raise HTTPException(status_code=422, detail="הקריאה לא נמצאה")
     try:
-        k = await tasks.create(db, me, body.title, body.description, body.assignee_id, _aware(body.due_at), body.priority, t, body.company_id)
+        parent = None
+        if body.parent_id:
+            await task_more.feature(db, "subtasks")
+            parent, pt = await tasks.get(db, body.parent_id)
+            if not await task_more.can_see(db, parent, pt, me):
+                raise ActionError(404, "המשימה לא נמצאה")
+        if body.checklist:
+            await task_more.feature(db, "checklists")
+        k = await tasks.create(db, me, body.title, body.description, body.assignee_id, _aware(body.due_at), body.priority, t, body.company_id,
+                               parent=parent, checklist=body.checklist, status=body.status)
     except ActionError as e:
         raise _err(e)
     return await _one(db, k.id, me)
+
+
+@router.get("/{kid}")
+async def one(kid: int, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """The task's window: the row, sub-tasks, comments + history, files."""
+    try:
+        k, t = await tasks.get(db, kid)
+        return await task_more.detail(db, k, t, me)
+    except ActionError as e:
+        raise _err(e)
+
+
+class CommentIn(BaseModel):
+    text: str = Field(..., max_length=task_more.NOTE_MAX)
+
+
+@router.post("/{kid}/comments")
+async def comment(kid: int, body: CommentIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    try:
+        k, t = await tasks.get(db, kid)
+        await task_more.comment(db, k, t, me, body.text)
+        return await task_more.detail(db, k, t, me)
+    except ActionError as e:
+        raise _err(e)
+
+
+@router.post("/{kid}/files")
+async def file_add(kid: int, file: UploadFile = File(...), db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    from app.services.service_calls import files as svc_files
+    data = await file.read(svc_files.MAX_BYTES + 1)
+    try:
+        k, t = await tasks.get(db, kid)
+        await task_more.add_file(db, k, t, me, file.filename or "file", data)
+        return await task_more.detail(db, k, t, me)
+    except ActionError as e:
+        raise _err(e)
 
 
 class TaskEdit(BaseModel):
@@ -114,6 +342,8 @@ class TaskEdit(BaseModel):
     assignee_id: Optional[UUID] = None
     due_at: Optional[datetime] = None
     priority: Optional[str] = Field(None, max_length=8)
+    status: Optional[str] = Field(None, max_length=8)
+    checklist: Optional[list] = Field(None, max_length=tasks.CHECK_MAX)
 
 
 @router.put("/{kid}")
@@ -123,6 +353,10 @@ async def edit(kid: int, body: TaskEdit, db: AsyncSession = Depends(get_db), me:
         data["due_at"] = _aware(data["due_at"])
     try:
         k, t = await tasks.get(db, kid)
+        if "checklist" in data:
+            await task_more.feature(db, "checklists")
+        if "status" in data:
+            await task_more.feature(db, "kanban")
         await tasks.edit(db, k, t, me, data)
     except ActionError as e:
         raise _err(e)

@@ -37,16 +37,28 @@ KINDS = {
     "lab_part": "הגיע מועד החלק", "lab_stuck": "מכשיר במעבדה בלי התקדמות", "replied": "הלקוח השיב", "due": "עבר מועד היעד",
     "sla": "חריגה מ-SLA", "outbox": "עדכון ל-Priority לא עבר", "survey": "דירוג נמוך בסקר", "mention": "נדרשת תשובה",
     "transfer": "העברה ממתינה לקבלה", "vip": "קריאת VIP בלי מטפל",
+    # 2nd round (owner 2026-11-28): a recurring task, and the other modules' problems (task_sources.py)
+    "recurring": "משימה קבועה",
+    "acronis_fail": "גיבוי Acronis נכשל", "acronis_stale": "אין גיבוי Acronis", "fw_offline": "FortiGate לא מדווח",
+    "fw_firmware": "עדכון FortiOS מומלץ", "fw_vuln": "FortiOS פגיע", "domain_expiry": "רישום דומיין עומד לפוג",
+    "ssl_expiry": "תעודת SSL עומדת לפוג", "m365_alert": "התראת אבטחה Microsoft 365", "missed": "שיחה שלא נענתה",
 }
-AUTO_KINDS = ("wait", "visit_late", "quote_late", "quote_noanswer", "lab_part", "lab_stuck", "replied", "due", "sla", "outbox",
-              "survey", "mention", "transfer", "vip")
+TICKET_AUTO_KINDS = ("wait", "visit_late", "quote_late", "quote_noanswer", "lab_part", "lab_stuck", "replied", "due", "sla", "outbox",
+                     "survey", "mention", "transfer", "vip")
+EXT_KINDS = cfg.TASK_EXT_KINDS
+AUTO_KINDS = TICKET_AUTO_KINDS + EXT_KINDS
 # why an automatic task closed by itself (its reason is gone)
 GONE = {
     "wait": "הקריאה כבר לא ממתינה", "visit_late": "היציאה תוכננה / בוצעה", "quote_late": "ההצעה נשלחה או עברה שלב",
     "quote_noanswer": "התקבלה תשובה להצעה", "lab_part": "המכשיר עבר שלב במעבדה", "lab_stuck": "המכשיר עבר שלב במעבדה",
     "replied": "נשלחה תשובה ללקוח", "due": "מועד היעד שונה או שהקריאה נסגרה", "sla": "הקריאה נסגרה", "outbox": "העדכון ל-Priority עבר או בוטל",
     "survey": "", "mention": "השאלה נענתה", "transfer": "ההעברה התקבלה / נדחתה / בוטלה", "vip": "הקריאה נלקחה",
+    "acronis_fail": "הגיבוי חזר לעבוד", "acronis_stale": "היה גיבוי מוצלח", "fw_offline": "הפיירוול דיווח שוב",
+    "fw_firmware": "הגרסה עודכנה", "fw_vuln": "הגרסה עודכנה", "domain_expiry": "הדומיין חודש (או שההתראה בוטלה)",
+    "ssl_expiry": "התעודה חודשה (או שההתראה בוטלה)", "m365_alert": "Microsoft 365 כבר לא מדווח על זה", "missed": "חזרו ללקוח (ב«שיחות»)",
 }
+STATUSES = tuple(cfg.TASK_STATUSES)
+CHECK_MAX, CHECK_TEXT = 50, 300
 OUTCOMES = {"done": "טופל", "cancelled": "בוטלה", "auto": "נסגרה אוטומטית"}
 PRIORITIES = {"normal": "רגילה", "high": "גבוהה"}
 REPLIED_AFTER_MIN = 30              # «הלקוח השיב» becomes a task only after half an hour without a reply
@@ -143,21 +155,72 @@ def _event(db: AsyncSession, k: SvcTask, user: Optional[User], kind: str, data: 
                         data={"title": k.title[:120], **data}, at=_now()))
 
 
+def history(db: AsyncSession, k: SvcTask, user: Optional[User], what: str, data: Optional[dict] = None) -> None:
+    """A line of the task's history (owner 2026-11-28: «кто что менял») — kept forever, shown with the comments."""
+    from app.models.service_calls import SvcTaskNote
+    db.add(SvcTaskNote(task_id=k.id, kind="change", text=what[:500], data=data or {}, user_id=user.id if user else None, at=_now()))
+    k.last_activity_at = _now()
+
+
+def clean_checklist(items, user: Optional[User] = None, before: Optional[list] = None) -> list:
+    """[{id, text, done, by, at}] — at most CHECK_MAX items; who ticked an item and when is kept from `before`."""
+    import uuid as _uuid
+    if not isinstance(items, list):
+        raise ActionError(422, "רשימת תיוג לא תקינה")
+    if len(items) > CHECK_MAX:
+        raise ActionError(422, f"עד {CHECK_MAX} פריטים ברשימה")
+    old = {str(i.get("id")): i for i in (before or []) if isinstance(i, dict)}
+    out = []
+    for it in items:
+        if isinstance(it, str):
+            it = {"text": it}
+        if not isinstance(it, dict):
+            continue
+        text = " ".join(str(it.get("text") or "").split())[:CHECK_TEXT]
+        if not text:
+            continue
+        iid = str(it.get("id") or "") or _uuid.uuid4().hex[:10]
+        done = bool(it.get("done"))
+        prev = old.get(iid) or {}
+        if done and prev.get("done"):
+            by, at = prev.get("by"), prev.get("at")
+        elif done:
+            by, at = (user.full_name or user.username) if user else None, _now().isoformat()
+        else:
+            by = at = None
+        out.append({"id": iid[:20], "text": text, "done": done, "by": by, "at": at})
+    return out
+
+
 async def create(db: AsyncSession, user: User, title: str, description: Optional[str] = None, assignee_id=None,
-                 due_at: Optional[datetime] = None, priority: str = "normal", ticket: Optional[SvcTicket] = None, company_id=None) -> SvcTask:
-    """A task made on the tasks page: any active user of the portal may get it (owner 2026-11-28); a ticket and / or a company optional."""
+                 due_at: Optional[datetime] = None, priority: str = "normal", ticket: Optional[SvcTicket] = None, company_id=None,
+                 parent: Optional[SvcTask] = None, checklist: Optional[list] = None, kind: str = "manual", status: str = "new",
+                 commit: bool = True) -> SvcTask:
+    """A task made on the tasks page / the ticket card / a template / a recurring task: any active user of the portal may get it
+    (owner 2026-11-28); a ticket and / or a company optional; `parent` makes it a sub-task (it takes the parent's ticket / company)."""
     title, text = _clean(title, description)
     if priority not in PRIORITIES:
         raise ActionError(422, "עדיפות לא מוכרת")
+    if status not in STATUSES:
+        raise ActionError(422, "עמודה לא מוכרת")
     who = await _assignee(db, assignee_id)
     if company_id and await db.get(Company, company_id) is None:
         raise ActionError(422, "החברה לא נמצאה")
-    k = SvcTask(kind="manual", title=title, description=text, assignee_id=who.id if who else None, due_at=due_at, priority=priority,
-                ticket_id=ticket.id if ticket else None, company_id=(ticket.company_id if ticket else None) or company_id, created_by=user.id)
+    if parent is not None:
+        if parent.parent_id:
+            raise ActionError(422, "אפשר להוסיף תת-משימה רק למשימה ראשית")
+        ticket = ticket or (await db.get(SvcTicket, parent.ticket_id) if parent.ticket_id else None)
+        company_id = company_id or parent.company_id
+    k = SvcTask(kind=kind, title=title, description=text, assignee_id=who.id if who else None, due_at=due_at, priority=priority,
+                ticket_id=ticket.id if ticket else None, company_id=(ticket.company_id if ticket else None) or company_id,
+                created_by=user.id if user else None, parent_id=parent.id if parent is not None else None, status=status,
+                checklist=clean_checklist(checklist or [], user), last_activity_at=_now())
     db.add(k)
     await db.flush()
     _event(db, k, user, "task_add", {**({"to": who.username} if who else {})})
-    await db.commit()
+    history(db, k, user, "נוצרה" + (f" ונמסרה ל{who.full_name or who.username}" if who else ""))
+    if commit:
+        await db.commit()
     return k
 
 
@@ -167,19 +230,42 @@ async def edit(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User,
     if not await may_act(db, k, t, user):
         raise ActionError(403, "רק מי שהמשימה שלו, מי שיצר אותה, מטפל הקריאה או המנהל התורן")
     if "title" in data or "description" in data:
-        k.title, k.description = _clean(data.get("title", k.title), data.get("description", k.description))
+        title, text = _clean(data.get("title", k.title), data.get("description", k.description))
+        if title != k.title:
+            history(db, k, user, f"הכותרת שונתה: «{k.title[:80]}» ← «{title[:80]}»")
+        if text != k.description:
+            history(db, k, user, "התיאור שונה")
+        k.title, k.description = title, text
     if "assignee_id" in data:
         who = await _assignee(db, data["assignee_id"])
         before = k.assignee_id
         k.assignee_id = who.id if who else None
         if before != k.assignee_id:
+            k.follow = "" if who else k.follow
             _event(db, k, user, "task_assign", {"to": who.username if who else ""})
+            history(db, k, user, f"נמסרה ל{who.full_name or who.username}" if who else "הוסר האחראי")
     if "due_at" in data:
+        if data["due_at"] != k.due_at:
+            history(db, k, user, "המועד: " + (data["due_at"].astimezone(cfg.TZ).strftime("%d/%m/%Y %H:%M") if data["due_at"] else "בלי מועד"))
+            k.escalated_at = None              # a new due — a new escalation if it is missed again
         k.due_at = data["due_at"]
     if "priority" in data:
         if data["priority"] not in PRIORITIES:
             raise ActionError(422, "עדיפות לא מוכרת")
+        if data["priority"] != k.priority:
+            history(db, k, user, f"עדיפות: {PRIORITIES[data['priority']]}")
         k.priority = data["priority"]
+    if "status" in data:
+        st = data["status"]
+        if st not in STATUSES:
+            raise ActionError(422, "עמודה לא מוכרת")
+        if st != k.status:
+            labels = (await options(db))["statuses"]
+            history(db, k, user, f"הועברה ל«{labels.get(st, st)}»")
+        k.status = st
+    if "checklist" in data:
+        k.checklist = clean_checklist(data["checklist"], user, k.checklist)
+        k.last_activity_at = _now()
     await db.commit()
     return k
 
@@ -196,6 +282,7 @@ async def resolve(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Us
     note = (note or "").strip()[:TEXT_MAX]
     k.done_at, k.done_by, k.done_by_id, k.outcome, k.resolution = _now(), user.username, user.id, "done", note or None
     _event(db, k, user, "task_done", {**({"note": note[:200]} if note else {})})
+    history(db, k, user, "טופל" + (f": {note[:300]}" if note else "") + (" (וגם הקריאה נסגרה)" if close_ticket and t is not None and t.state not in CLOSED else ""))
     out = None
     if close_ticket and t is not None and t.state not in CLOSED:
         await db.flush()
@@ -218,6 +305,7 @@ async def cancel(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Use
     reason = (reason or "").strip()[:TEXT_MAX]
     k.done_at, k.done_by, k.done_by_id, k.outcome, k.resolution = _now(), user.username, user.id, "cancelled", reason or None
     _event(db, k, user, "task_cancel", {**({"note": reason[:200]} if reason else {})})
+    history(db, k, user, "בוטלה" + (f": {reason[:300]}" if reason else ""))
     await db.commit()
     return k
 
@@ -228,7 +316,9 @@ async def reopen(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Use
     if not await may_act(db, k, t, user):
         raise ActionError(403, "רק מי שהמשימה שלו, מי שיצר אותה, מטפל הקריאה או המנהל התורן")
     k.done_at = k.done_by = k.done_by_id = k.outcome = None
+    k.escalated_at = None
     _event(db, k, user, "task_reopen", {})
+    history(db, k, user, "נפתחה מחדש")
     await db.commit()
     return k
 
@@ -359,33 +449,49 @@ async def _conditions(db: AsyncSession, kinds: set, since: datetime, now: dateti
 
 
 async def sweep(db: AsyncSession, now: Optional[datetime] = None, since: Optional[datetime] = None,
-                only: Optional[Iterable[int]] = None) -> dict:
+                only: Optional[Iterable[int]] = None, companies: Optional[Iterable] = None) -> dict:
     """The tick: make the automatic tasks that are missing, close the ones whose reason is gone. `since` — a notification older than
-    it is not made a task (the first run would bring back months of old ones); route lateness is always current. Tests pass `only`
-    (their ticket ids) — never the server's real tickets."""
+    it is not made a task (the first run would bring back months of old ones); route lateness and the other modules' current
+    problems are always current. Tests pass `only` (their ticket ids) and / or `companies` (their company ids, for the other
+    modules' tasks) — never the server's real data; with `only` alone the other modules are not looked at."""
+    from app.services.service_calls import task_sources
     now = now or _now()
     opt = await options(db)
     kinds = {k for k, on in opt["auto"].items() if on}
     since = since or await _since(now)
-    found = await _conditions(db, kinds, since, now, only)
+    tickets_on = only is not None or companies is None        # a test with `companies` alone never looks at the server's tickets
+    ext = only is None or companies is not None
+    found = await _conditions(db, kinds & set(TICKET_AUTO_KINDS), since, now, only) if tickets_on else []
+    if ext:
+        found += await task_sources.conditions(db, kinds & set(EXT_KINDS), opt["sources"], since, now, companies)
     keys = {c["key"][:120] for c in found}
     have: set = set()
     kl = list(keys)
     for i in range(0, len(kl), 1000):                 # one query per 1000 keys, not one per reason
         have |= {x for (x,) in (await db.execute(select(SvcTask.source_key).where(SvcTask.source_key.in_(kl[i:i + 1000])))).all()}
+    active = await _active_ids(db, {c["assignee_id"] for c in found if c.get("assignee_id")})
     made = 0
     for c in found:
         if c["key"][:120] in have:
             continue
         have.add(c["key"][:120])
-        db.add(SvcTask(kind=c["kind"], source_key=c["key"][:120], ticket_id=c["ticket"].id, company_id=c["ticket"].company_id,
-                       title=c["title"][:TITLE_MAX], description=(c["description"] or None) and c["description"][:TEXT_MAX], due_at=c["due_at"],
-                       assignee_id=c["assignee_id"], follow="" if c["assignee_id"] else c["follow"], priority=c["priority"]))
+        t = c.get("ticket")
+        who = c["assignee_id"] if c.get("assignee_id") in active else None
+        db.add(SvcTask(kind=c["kind"], source_key=c["key"][:120], ticket_id=t.id if t is not None else None,
+                       company_id=t.company_id if t is not None else c.get("company_id"), title=c["title"][:TITLE_MAX],
+                       description=(c["description"] or None) and c["description"][:TEXT_MAX], due_at=c["due_at"],
+                       assignee_id=who, follow="" if who else c["follow"], priority=c["priority"], call_id=c.get("call_id"),
+                       last_activity_at=now))
         made += 1
     # close the automatic tasks whose reason is gone (a switched-off source too) — the archive keeps them
     q = select(SvcTask).where(SvcTask.done_at.is_(None), SvcTask.kind.in_(AUTO_KINDS), SvcTask.kind != "survey", SvcTask.source_key.isnot(None))
-    if only is not None:
-        q = q.where(SvcTask.ticket_id.in_(list(only) or [-1]))
+    if only is not None or companies is not None:
+        parts = []
+        if only is not None:
+            parts.append(and_(SvcTask.kind.in_(TICKET_AUTO_KINDS), SvcTask.ticket_id.in_(list(only) or [-1])))
+        if companies is not None:
+            parts.append(and_(SvcTask.kind.in_(EXT_KINDS), SvcTask.company_id.in_(list(companies) or [None])))
+        q = q.where(or_(*parts))
     closed = 0
     for k in (await db.execute(q)).scalars():
         if k.source_key not in keys:
@@ -395,6 +501,13 @@ async def sweep(db: AsyncSession, now: Optional[datetime] = None, since: Optiona
     # a closed ticket: its survey task stays (it is about after the close); its other automatic tasks were closed above
     await db.commit()
     return {"made": made, "closed": closed}
+
+
+async def _active_ids(db: AsyncSession, ids: set) -> set:
+    ids = {i for i in ids if i}
+    if not ids:
+        return set()
+    return {u for (u,) in (await db.execute(select(User.id).where(User.id.in_(list(ids)), User.is_active.is_(True)))).all()}
 
 
 async def _since(now: datetime) -> datetime:
@@ -418,7 +531,7 @@ SCOPES = ("mine", "open", "nobody", "created", "late", "archive")
 
 
 async def listing(db: AsyncSession, user: User, scope: str = "mine", kind: str = "", assignee=None, q: str = "", all_rights: bool = True,
-                  ticket_id: Optional[int] = None) -> dict:
+                  ticket_id: Optional[int] = None, company_id=None, parent_id: Optional[int] = None) -> dict:
     """The tasks page. Without «קריאות שירות» rights (`all_rights` false) a user sees only his own and the ones he made."""
     from app.services.service_calls.manager import is_manager
     now = _now()
@@ -441,6 +554,10 @@ async def listing(db: AsyncSession, user: User, scope: str = "mine", kind: str =
         qq = qq.where(SvcTask.kind == kind)
     if ticket_id:
         qq = qq.where(SvcTask.ticket_id == ticket_id)
+    if company_id:
+        qq = qq.where(SvcTask.company_id == company_id)
+    if parent_id:
+        qq = qq.where(SvcTask.parent_id == parent_id)
     if assignee:
         qq = qq.where(mine_cond(assignee, duty))
     if q.strip():
@@ -451,17 +568,39 @@ async def listing(db: AsyncSession, user: User, scope: str = "mine", kind: str =
     rows = (await db.execute(qq.order_by(*order).limit(LIST_MAX))).all()
     names = await _names(db, {x for k, t, _ in rows for x in (k.assignee_id, k.created_by, k.done_by_id, t.owner_id if t else None, duty) if x})
     manager = await is_manager(db, user)
+    subs = await sub_counts(db, [k.id for k, _, _ in rows])
     items = []
     for k, t, cname in rows:
         who, how = effective(k, t, duty)
         items.append(row(k, t, cname, names, who, how, now, can=(user.id in (who, k.created_by) or (t is not None and t.owner_id == user.id)
-                                                                   or manager or (who is None and all_rights))))
+                                                                   or manager or (who is None and all_rights)), subs=subs))
+    opt = await options(db)
     return {"items": items, "counts": counts, "kinds": KINDS, "outcomes": OUTCOMES, "priorities": PRIORITIES, "scope": scope,
-            "limit": LIST_MAX, "close_codes": cfg.CLOSE_CODES}
+            "limit": LIST_MAX, "close_codes": cfg.CLOSE_CODES, "statuses": opt["statuses"], "features": opt["features"]}
 
 
-def row(k: SvcTask, t: Optional[SvcTicket], cname: Optional[str], names: dict, who, how: str, now: datetime, can: bool = False) -> dict:
-    return {"id": k.id, "kind": k.kind, "kind_label": KINDS.get(k.kind, k.kind), "auto": k.kind in AUTO_KINDS, "title": k.title,
+# where a task of another module is looked at (the company's «תיק לקוח» tab; the calls journal)
+LINK_TAB = {"acronis_fail": "acronis", "acronis_stale": "acronis", "fw_offline": "firewall", "fw_firmware": "firewall", "fw_vuln": "firewall",
+            "domain_expiry": "domains", "ssl_expiry": "domains", "m365_alert": "m365"}
+
+
+def _link(k: SvcTask) -> Optional[dict]:
+    if k.kind == "missed":
+        return {"to": "/telephony", "label": "פתיחה ב«שיחות»"}
+    tab = LINK_TAB.get(k.kind)
+    if tab and k.company_id:
+        return {"to": f"/portfolio/{k.company_id}/{tab}", "label": "פתיחה בתיק הלקוח"}
+    return None
+
+
+def row(k: SvcTask, t: Optional[SvcTicket], cname: Optional[str], names: dict, who, how: str, now: datetime, can: bool = False,
+        subs: Optional[dict] = None) -> dict:
+    cl = k.checklist or []
+    sub = (subs or {}).get(k.id) or {}
+    return {"status": k.status or "new", "parent_id": k.parent_id, "checklist": cl,
+            "checklist_done": sum(1 for i in cl if i.get("done")), "subtasks": sub.get("all", 0), "subtasks_open": sub.get("open", 0),
+            "escalated_at": _iso(k.escalated_at), "recurrence_id": k.recurrence_id, "link": _link(k), "call_id": None,
+            "id": k.id, "kind": k.kind, "kind_label": KINDS.get(k.kind, k.kind), "auto": k.kind in AUTO_KINDS, "title": k.title,
             "description": k.description, "priority": k.priority, "due_at": _iso(k.due_at), "late": bool(k.due_at and not k.done_at and k.due_at < now),
             "assignee_id": str(who) if who else None, "assignee": names.get(who), "assignee_how": how, "assigned_id": str(k.assignee_id) if k.assignee_id else None,
             "created_by": names.get(k.created_by) or ("המערכת" if k.kind in AUTO_KINDS else None), "created_at": _iso(k.created_at),
@@ -470,6 +609,16 @@ def row(k: SvcTask, t: Optional[SvcTicket], cname: Optional[str], names: dict, w
             "ticket": ({"docno": t.docno, "details": t.details, "state": t.state, "state_label": cfg.label_of(t), "closed": t.state in CLOSED,
                         "company": t.cust_des} if t is not None else None),
             "can": can}
+
+
+async def sub_counts(db: AsyncSession, ids) -> dict:
+    """task id → {all, open} of its sub-tasks (one query)."""
+    ids = [i for i in ids if i]
+    if not ids:
+        return {}
+    q = (select(SvcTask.parent_id, func.count(), func.count().filter(SvcTask.done_at.is_(None)))
+         .where(SvcTask.parent_id.in_(ids)).group_by(SvcTask.parent_id))
+    return {p: {"all": a, "open": o} for p, a, o in (await db.execute(q)).all()}
 
 
 async def _names(db: AsyncSession, ids) -> dict:
@@ -505,8 +654,9 @@ async def my_open(db: AsyncSession, user: User, limit: int = 100) -> list[dict]:
                              .where(SvcTask.done_at.is_(None), mine_cond(user.id, duty))
                              .order_by(SvcTask.priority.desc(), SvcTask.due_at.asc().nullslast(), SvcTask.created_at.desc()).limit(limit))).all()
     names = await _names(db, {x for k, t, _ in rows for x in (k.assignee_id, k.created_by, t.owner_id if t else None, duty) if x})
+    subs = await sub_counts(db, [k.id for k, _, _ in rows])
     out = []
     for k, t, cname in rows:
         who, how = effective(k, t, duty)
-        out.append(row(k, t, cname, names, who, how, now, can=True))
+        out.append(row(k, t, cname, names, who, how, now, can=True, subs=subs))
     return out
