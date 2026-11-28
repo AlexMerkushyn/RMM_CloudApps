@@ -54,6 +54,7 @@ from app.services.mail2priority.priority_client import (
 from app.services.mail2priority.auto_reply import AutoReplyConfig, SmtpConfig, build_message, skip_reason, smtp_error_text, take_reply_slot, DEFAULT_DAILY_LIMIT
 from app.services.mail2priority.auto_reply import send as smtp_send
 from app.services.mail2priority.body_extractor import TZ, extract_body_text, format_ticket_entry, received_at
+from app.services.mail2priority.ignore import is_ignored, thread_ids
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +217,7 @@ class MessageProcessor:
         self, mailbox, client: PriorityAPIClient, db: Session, imap_folder: str, log: list[str],
         uidvalidity: int | None = None, allowed_ext: set[str] | None = None,
         max_attachment_bytes: int = MAX_ATTACHMENT_BYTES,
-        auto_reply: AutoReplyConfig | None = None, own_email: str = "",
+        auto_reply: AutoReplyConfig | None = None, own_email: str = "", ignored: list[str] | None = None,
     ):
         self.mailbox = mailbox
         self.client = client
@@ -228,6 +229,7 @@ class MessageProcessor:
         self.max_attachment_bytes = max_attachment_bytes
         self.auto_reply = auto_reply                # None: auto-reply disabled
         self.own_email = own_email
+        self.ignored = ignored or []                # «שולחים שהמערכת מתעלמת מהם» (owner 2026-11-28, ignore.py)
         self._prefix_override: str | None = None   # [Shidurit] for שידורית form rejections
 
     def _record(self, key: str, msg: MailMessage, subject: str) -> ProcessedEmail:
@@ -310,6 +312,13 @@ class MessageProcessor:
         try:
             # ─── Step 2: reply to an existing ticket ─────────────────────────
             ticket_no = extract_ticket_number(subject)
+            if not ticket_no and is_ignored(sender, self.ignored):
+                # an ignored sender (owner 2026-11-28): never a new ticket; a reply in a ticket's thread still goes into it
+                ticket_no = self._thread_ticket(msg)
+                if not ticket_no:
+                    self._save(rec, status="done", action="ignored", error="השולח ברשימת «שולחים שהמערכת מתעלמת מהם»")
+                    self.log.append("  🚫 השולח ברשימת ההתעלמות — לא נפתחה קריאה (המייל נשאר בתיקייה)")
+                    return SKIPPED
             if ticket_no:
                 return self._handle_reply(rec, msg, uid, raw, subject, ticket_no)
 
@@ -340,7 +349,29 @@ class MessageProcessor:
             error="; ".join(att_errors) or None,
         )
         self.log.append(f"  ✅ התגובה נוספה לקריאה {ticket_no}")
+        self._ticket_due(ticket_no)
         return self._move_to_priority(rec, uid, raw)
+
+    def _thread_ticket(self, msg: MailMessage) -> str | None:
+        """The ticket of the thread this e-mail answers: an e-mail already logged with a ticket whose Message-ID is in
+        In-Reply-To / References (only for ignored senders — everyone else is matched by the subject, as before)."""
+        ids = thread_ids(msg.obj.get("In-Reply-To"), msg.obj.get("References"))
+        if not ids:
+            return None
+        rows = self.db.execute(select(ProcessedEmail.message_id, ProcessedEmail.ticket_no)
+                               .where(ProcessedEmail.message_id.in_(ids), ProcessedEmail.ticket_no.isnot(None))).all()
+        found = {m: t for m, t in rows if t and extract_ticket_number(t)}
+        return next((found[i] for i in ids if i in found), None)
+
+    @staticmethod
+    def _ticket_due(ticket_no: str) -> None:
+        """«קריאות שירות» reads this ticket's text on its next runs, so the customer's reply shows in the portal conversation within
+        minutes (owner 2026-11-28) — a Redis mark only, never a Priority call from here."""
+        try:
+            from app.services.service_calls.sync import mark_due
+            mark_due(ticket_no)
+        except Exception:
+            pass
 
     def _handle_new(self, rec, msg, uid, raw, subject, sender) -> str:
         # Form (Wix / שידורית): the email comes from the form, not the client; the client is taken from form fields
@@ -705,7 +736,7 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
                 log.append(f"   מענה אוטומטי: פעיל (SMTP {auto_reply.smtp.server}:{auto_reply.smtp.port})")
             processor = MessageProcessor(
                 mailbox, client, db, imap_folder, log, uidvalidity, allowed_ext, max_mb * 1024 * 1024,
-                auto_reply=auto_reply, own_email=imap_email,
+                auto_reply=auto_reply, own_email=imap_email, ignored=settings_snapshot.get("ignored_senders") or [],
             )
             for i, msg in enumerate(iter_messages(), 1):
                 if heartbeat and heartbeat() is False:

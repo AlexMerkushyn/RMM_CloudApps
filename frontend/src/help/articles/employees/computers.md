@@ -2,7 +2,7 @@
 title: המחשבים של העובד — ScreenConnect ו-Acronis
 summary: איך משייכים לעובד את המחשב שלו מ-ScreenConnect (גם מחשב משותף), מקשרים את המחשב למחשב שלו ב-Acronis, ומה מראים הסמלים בעמודה «מחשבים»
 order: 45
-tags: מחשבים, מחשב, שיוך מחשב, ScreenConnect, Acronis, מחשב משותף, גיבוי, עמודה מחשבים, devices, employee_devices, portfolio.screenconnect, screenconnect.view, portfolio.acronis, acronis.view
+tags: התחברות, פתיחה בדף מחשבים, חיבור מרחוק, מחשבים, מחשב, שיוך מחשב, ScreenConnect, Acronis, מחשב משותף, גיבוי, עמודה מחשבים, devices, employee_devices, portfolio.screenconnect, screenconnect.view, portfolio.acronis, acronis.view
 routes: /portfolio/:id/employees
 permissions: portfolio.employees, portfolio.screenconnect, screenconnect.view, portfolio.acronis, acronis.view
 modules: employees, screenconnect, acronis
@@ -29,11 +29,14 @@ modules: employees, screenconnect, acronis
 
 - סמל מחשב לכל מחשב משויך: **ירוק** — מחובר, **אפור** — לא מחובר, **בהיר** — הוסר מ-ScreenConnect.
 - **סמל גיבוי כחול** — לפחות מחשב אחד מקושר למחשב שלו ב-Acronis.
-- מעבר עם העכבר מראה את שמות המחשבים ואת המחשב ב-Acronis; לחיצה פותחת «המחשבים של …».
+- מעבר עם העכבר מראה את שמות המחשבים ואת המחשב ב-Acronis.
+- **לחיצה על סמל מחשב** פותחת חלון של אותו מחשב: **«התחברות»** — חיבור דרך ScreenConnect (נכנסים עם המשתמש שלכם ב-ScreenConnect; הפורטל לא נותן גישה), **«פתיחה בדף «מחשבים»»** — תיק הלקוח ← «מחשבים» עם פרטי המחשב פתוחים, ו**«המחשבים של …»** — חלון השיוך.
+- **לחיצה במקום אחר בתא** (תא ריק, סמל הגיבוי) פותחת «המחשבים של …».
+- אותם מחשבים מופיעים גם [בקריאת שירות של העובד](/help/service-calls/overview#כרטיס-הקריאה) — ליד הטלפון וב«קשור» ← «ציוד».
 
 ## שיוך מחשב
 
-1. לוחצים על התא בעמודה «מחשבים».
+1. לוחצים על התא בעמודה «מחשבים» (על סמל מחשב — ואז «המחשבים של …»).
 2. ב«שיוך מחשב» מתחילים להקליד שם מחשב או משתמש — מוצגים **רק מחשבי החברה**, וכברירת מחדל **רק מחשבים שלא משויכים לאף אחד**.
 3. **«הצגת כל מחשבי החברה (גם משויכים לעובדים אחרים)»** — מציג גם מחשבים של אחרים. בבחירת מחשב כזה הפורטל שואל:
    - **«מחשב משותף»** — המחשב נשאר גם אצל העובדים הקודמים;

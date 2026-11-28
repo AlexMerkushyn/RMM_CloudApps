@@ -608,16 +608,40 @@ class TextIn(BaseModel):
     text: str = Field(..., max_length=8000)
 
 
-@router.post("/tickets/{docno}/reply")
-async def reply(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+class ReplyIn(TextIn):
+    email: bool = False            # «שליחה כמייל ללקוח» (owner 2026-11-28) — notices.reply_mail
+
+
+async def _mail_ok(db: AsyncSession, t, me: User) -> None:
+    try:
+        await svc_notices.reply_mail_check(db, t, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+
+
+async def _reply_mail(db: AsyncSession, docno: str, me: User, text: str, files: Optional[list] = None) -> dict:
+    """After the reply is saved: the same text by e-mail; the result goes back with the card (`mail`)."""
     t = await _get(db, docno)
+    try:
+        n = await svc_notices.reply_mail(db, t, me, text, files)
+    except actions.ActionError as e:
+        return {"state": "failed", "error": e.message}
+    return {"state": n.state, "to": n.to_email, "error": n.error}
+
+
+@router.post("/tickets/{docno}/reply")
+async def reply(docno: str, body: ReplyIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    if body.email:                 # checked before the reply is saved — nothing half-done when the mail cannot go
+        await _mail_ok(db, t, me)
     await _act(db, actions.reply, db, t, me, body.text)
-    return await ticket(docno, db, me)
+    mail = await _reply_mail(db, docno, me, body.text) if body.email else None
+    return {**await ticket(docno, db, me), **({"mail": mail} if mail else {})}
 
 
 @router.post("/tickets/{docno}/reply-files")
 async def reply_files(docno: str, request: Request, text: str = Form("", max_length=8000), files: list[UploadFile] = File(...),
-                      db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+                      email: bool = Form(False), db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
     """A reply to the customer with files (owner 2026-11-25) — the text as «תשובה ללקוח», every file to the ticket's attachments in
     Priority (the outbox, while «כתיבה ל-Priority» is on). Only the ticket's owner (`actions.reply_with_files`)."""
     t = await _get(db, docno)
@@ -630,11 +654,14 @@ async def reply_files(docno: str, request: Request, text: str = Form("", max_len
         finally:
             await f.close()
         uploads.append((f.filename or "", data))
+    if email:
+        await _mail_ok(db, t, me)
     msg = await _act(db, actions.reply_with_files, db, t, me, text, uploads)
     from app.models.service_calls import SvcFile
     for f in (await db.execute(select(SvcFile).where(SvcFile.message_id == msg.id))).scalars().all():
         await _file_audit(request, me, "SERVICE_CALLS_REPLY_FILE", f)
-    return await ticket(docno, db, me)
+    mail = await _reply_mail(db, docno, me, text, [u for u in uploads if len(u[1]) <= svc_files.PRIORITY_MAX_BYTES]) if email else None
+    return {**await ticket(docno, db, me), **({"mail": mail} if mail else {})}
 
 
 class MentionIn(BaseModel):

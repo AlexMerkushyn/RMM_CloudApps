@@ -122,6 +122,19 @@ def mark_hot(docno: str, minutes: int = 10) -> None:
         pass
 
 
+def mark_due(docno: str, minutes: int = 2) -> None:
+    """Something new was written into the ticket outside the portal (Mail2Priority appended a customer's e-mail, owner 2026-11-28):
+    read its body on the next run(s). Never shortens the mark of a card open in a browser (ZADD GT)."""
+    try:
+        import redis
+        import time
+        from app.core.config import settings
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2)
+        r.zadd(HOT_KEY, {docno: time.time() + minutes * 60}, gt=True)
+    except Exception:
+        pass
+
+
 def hot_now() -> set[str]:
     try:
         import redis

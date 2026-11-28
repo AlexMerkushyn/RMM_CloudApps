@@ -2,6 +2,7 @@
  * «מחשבים» of an employee (owner 2026-11-26): the cell of the employees table (a ScreenConnect icon per computer — green when
  * connected — and an Acronis icon when the computer has its Acronis machine) and the dialog: the employee's computers, adding
  * one (the company's computers, free ones unless «show all», type to search; a computer someone has → shared or moved), removing
+ * (owner 2026-11-28: one click on a computer's icon → «התחברות» / «פתיחה בדף «מחשבים»», the dialog — from there or the cell),
  * one, and the Acronis machine of each computer. Only the portal's own links — nothing is written to ScreenConnect / Acronis.
  */
 import React from 'react';
@@ -14,10 +15,11 @@ import { api, type EmpDevices, type EmpScMachine, type Employee } from '../../ap
 import { apiErrorText } from '../../utils/passwords';
 import { AcronisPicker, MachinePicker, ScStatusDot, TakenDialog } from './DevicePicker';
 import { machineLabel, offered } from './importSources';
+import { SC_COLOR } from '../ScreenConnect/scUtil';
 
-const SC_COLOR: Record<string, string> = { online: '#16a34a', offline: '#64748b', never: '#94a3b8' };
-
-export const DevicesCell: React.FC<{ machines: EmpScMachine[]; canOpen: boolean; onOpen: () => void }> = ({ machines, canOpen, onOpen }) => {
+/** `onMachine`: one click on a computer's icon — «התחברות» / «פתיחה בדף «מחשבים»» (ScMachineActions, owner 2026-11-28); a click
+ *  elsewhere in the cell (no computer, the Acronis icon) opens the employee's computers dialog (`onOpen`) */
+export const DevicesCell: React.FC<{ machines: EmpScMachine[]; canOpen: boolean; onOpen: () => void; onMachine?: (m: EmpScMachine) => void }> = ({ machines, canOpen, onOpen, onMachine }) => {
     if (!machines.length && !canOpen) return null;
     const paired = machines.filter(m => m.acronis);
     const tip = machines.length
@@ -28,7 +30,8 @@ export const DevicesCell: React.FC<{ machines: EmpScMachine[]; canOpen: boolean;
             <Box role={canOpen ? 'button' : undefined} onClick={canOpen ? ev => { ev.stopPropagation(); onOpen(); } : undefined}
                 data-testid="emp-devices" sx={{ display: 'flex', alignItems: 'center', gap: 0.25, height: '100%', cursor: canOpen ? 'pointer' : 'default' }}>
                 {machines.length ? machines.slice(0, 3).map(m => (
-                    <ScIcon key={m.session_id} fontSize="small" sx={{ color: m.removed ? '#cbd5e1' : SC_COLOR[m.status] || '#94a3b8' }} data-testid="emp-device-sc" />
+                    <ScIcon key={m.session_id} fontSize="small" sx={{ color: m.removed ? '#cbd5e1' : SC_COLOR[m.status] || '#94a3b8', ...(onMachine ? { cursor: 'pointer' } : {}) }}
+                        onClick={onMachine ? ev => { ev.stopPropagation(); onMachine(m); } : undefined} data-testid="emp-device-sc" />
                 )) : <ScIcon fontSize="small" sx={{ color: 'action.disabled', opacity: 0.4 }} />}
                 {machines.length > 3 && <Typography variant="caption">+{machines.length - 3}</Typography>}
                 {paired.length > 0 && <AcronisIcon fontSize="small" sx={{ color: '#2563eb' }} data-testid="emp-device-acronis" />}

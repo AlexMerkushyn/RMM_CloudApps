@@ -141,3 +141,6 @@ export const syncText = (s?: ScLastSync) => {
     const what = s.kind === 'full' ? `רשימה מלאה: ${c.total ?? 0} מחשבים, ${c.added ?? 0} חדשים${c.removed ? `, ${c.removed} הוסרו` : ''}` : `שינויים: ${c.total ?? 0} מחשבים`;
     return `${ago(s.at)} · ${s.ok ? what : 'נכשל'}`;
 };
+
+/** the icon colour of a ScreenConnect computer: green when connected (the same in every table, owner 2026-11-26) */
+export const SC_COLOR: Record<string, string> = { online: '#16a34a', offline: '#64748b', never: '#94a3b8' };

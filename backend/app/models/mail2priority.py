@@ -68,6 +68,9 @@ class Mail2PrioritySettings(Base):
     smtp_user = Column(String, default="", nullable=False)
     smtp_password_enc = Column(LargeBinary, nullable=True)
 
+    # «שולחים שהמערכת מתעלמת מהם» (owner 2026-11-28): one address or «@domain» per line — never a new ticket (ignore.py)
+    ignored_senders = Column(Text, default="", server_default="", nullable=False)
+
     # MOCK: no requests to Priority, the payload is logged and SC99999999 is returned
     is_mock_mode = Column(Boolean, default=True, nullable=False)
 

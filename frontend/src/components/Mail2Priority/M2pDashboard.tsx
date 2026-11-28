@@ -26,6 +26,7 @@ const JOURNAL_POLL_MS = 30000;
 const ACTION_LABELS: Record<string, [string, BadgeTone]> = {
     ticket_created: ['קריאה נפתחה', 'ok'],
     reply_added: ['נוסף לקריאה', 'ok'],
+    ignored: ['התעלמות (שולח ברשימה)', 'muted'],
     no_client: ['No client', 'warn'],
     many_companies: ['Many Companies', 'warn'],
     error: ['Error', 'err'],

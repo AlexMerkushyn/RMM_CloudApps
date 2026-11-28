@@ -1,15 +1,44 @@
 /**
  * «ציוד» in the ticket card (CONCEPT.md Т09 / Т40, stage 4b): the devices tied to the ticket, a suggestion by the ticket's serial
  * (SERNUM), «הוספת מכשיר» — a search over the company's devices from the portal's local copies (each source only with its own
- * permission), the device's other tickets and «חוזרת» (another ticket on it within 30 days). Backend: services/service_calls/assets.py.
+ * permission), the device's other tickets and «חוזרת» (another ticket on it within 30 days). Owner 2026-11-28: the contact's own
+ * ScreenConnect computers («עובדים» → «מחשבים») are listed at once, and their icons stand next to the phone (`ContactMachines`) —
+ * one click → «התחברות» / «פתיחה בדף «מחשבים»». Backend: services/service_calls/assets.py.
  */
 import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
-import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, TextField, Typography, Tooltip } from '@mui/material';
+import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Paper, TextField, Typography, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcDevice, SvcTicketCard } from '../../types/serviceCalls';
+import { DesktopWindows as ScIcon } from '@mui/icons-material';
+import { ScMachineActions, type ScMachineRef } from '../ScreenConnect/ScMachineActions';
+import { SC_COLOR } from '../ScreenConnect/scUtil';
+
+const scRef = (d: SvcDevice & { removed?: boolean }): ScMachineRef => ({ session_id: d.key, name: d.name, status: d.status, removed: d.removed });
+const scTip = (d: SvcDevice & { removed?: boolean }) => `${d.name}${d.removed ? ' (הוסר מ-ScreenConnect)' : ''} — התחברות או פתיחה בדף «מחשבים»`;
+
+/** The contact's ScreenConnect computers next to the phone (owner 2026-11-28): the icon of the employees table, green when
+ *  connected; one click → «התחברות» / «פתיחה בדף «מחשבים»». */
+export const ContactMachines: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
+    const [open, setOpen] = useState<ScMachineRef | null>(null);
+    const list = t.devices?.employee || [];
+    if (!list.length) return null;
+    return (
+        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25 }} data-testid="svc-contact-machines">
+            {list.slice(0, 3).map(d => (
+                <Tooltip key={d.key} describeChild title={scTip(d)}>
+                    <IconButton size="small" sx={{ p: 0.25 }} onClick={() => setOpen(scRef(d))} data-testid="svc-contact-machine">
+                        <ScIcon fontSize="small" sx={{ color: d.removed ? '#cbd5e1' : SC_COLOR[d.status || ''] || '#94a3b8' }} />
+                    </IconButton>
+                </Tooltip>
+            ))}
+            {list.length > 3 && <Typography variant="caption">+{list.length - 3}</Typography>}
+            <ScMachineActions machine={open} companyId={t.company_id} onClose={() => setOpen(null)} />
+        </Box>
+    );
+};
 
 const when = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL') : '');
 const sub = (d: { model?: string | null; serial?: string | null; user?: string | null; os?: string | null }) =>
@@ -60,8 +89,10 @@ export const DevicesBlock: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
     const { enqueueSnackbar } = useSnackbar();
     const [search, setSearch] = useState(false);
     const [hist, setHist] = useState<{ name: string; rows: { docno: string; details: string | null; state_label: string; started_at: string | null; current: boolean }[] } | null>(null);
+    const [machine, setMachine] = useState<ScMachineRef | null>(null);
     const dv = t.devices;
-    if (!dv || (!t.can_work && dv.linked.length === 0)) return null;
+    const mine = dv?.employee || [];
+    if (!dv || (!t.can_work && dv.linked.length === 0 && mine.length === 0)) return null;
     const act = async (fn: () => Promise<SvcTicketCard>) => { try { onCard(await fn()); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } };
     return (
         <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2 }} data-testid="svc-devices">
@@ -69,7 +100,25 @@ export const DevicesBlock: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                 <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }} title="המכשירים שקושרו לקריאה">ציוד</Typography>
                 {t.can_work && t.company_id && <Tooltip describeChild title="הוספת מכשיר — חיפוש בין המכשירים של החברה מהעותקים של הפורטל (ציוד לקוח, ScreenConnect, Acronis, FortiGate, Microsoft 365)"><Button size="small" onClick={() => setSearch(true)} data-testid="svc-device-add">הוספת מכשיר</Button></Tooltip>}
             </Box>
-            {dv.linked.length === 0 && dv.suggested.length === 0 && <Typography variant="body2" color="text.secondary">לא קושר מכשיר.</Typography>}
+            {dv.linked.length === 0 && dv.suggested.length === 0 && !mine.length && <Typography variant="body2" color="text.secondary">לא קושר מכשיר.</Typography>}
+            {mine.length > 0 && <Box sx={{ mb: 0.5 }} data-testid="svc-employee-machines">
+                <Typography variant="caption" color="text.secondary">המחשבים של {t.employee?.name || 'איש הקשר'} (ScreenConnect, מ«עובדים»)</Typography>
+                {mine.map(d => (
+                    <Box key={d.key} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.25, flexWrap: 'wrap' }} data-testid="svc-employee-machine">
+                        <Tooltip describeChild title={scTip(d)}>
+                            <IconButton size="small" onClick={() => setMachine(scRef(d))} data-testid="svc-employee-machine-sc">
+                                <ScIcon fontSize="small" sx={{ color: d.removed ? '#cbd5e1' : SC_COLOR[d.status || ''] || '#94a3b8' }} />
+                            </IconButton>
+                        </Tooltip>
+                        <Box sx={{ flex: 1, minWidth: 140 }}>
+                            <Typography variant="body2" fontWeight={600}>{d.name}{d.removed && <Typography component="span" variant="caption" color="error"> · הוסר מ-ScreenConnect</Typography>}</Typography>
+                            <Typography variant="caption" color="text.secondary">{sub(d)}</Typography>
+                        </Box>
+                        {d.linked ? <Chip size="small" color="success" label="מקושר לקריאה" />
+                            : t.can_work && !d.removed && <Tooltip describeChild title="קישור המחשב לקריאה — כך הוא ייספר בהיסטוריה של המכשיר"><Button size="small" onClick={() => act(() => api.svcDeviceLink(t.docno, 'sc', d.key))} data-testid="svc-employee-machine-link">קישור לקריאה</Button></Tooltip>}
+                    </Box>
+                ))}
+            </Box>}
             {dv.linked.map(d => (
                 <Box key={d.id} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, flexWrap: 'wrap' }}>
                     <Tooltip describeChild title="מאיזה מקור בפורטל המכשיר"><Chip size="small" variant="outlined" label={d.source_label} /></Tooltip>
@@ -91,6 +140,7 @@ export const DevicesBlock: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCar
                 </Box>
             ))}
             <SearchDialog t={t} open={search} onClose={() => setSearch(false)} onCard={onCard} />
+            <ScMachineActions machine={machine} companyId={t.company_id} onClose={() => setMachine(null)} />
             <Dialog open={!!hist} onClose={() => setHist(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>קריאות של {hist?.name}</DialogTitle>
                 <DialogContent>

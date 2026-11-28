@@ -27,6 +27,8 @@ export interface M2pSettings {
     smtp_security: 'starttls' | 'ssl' | 'none';
     smtp_user: string;
     smtp_password_is_set: boolean;
+    /** «שולחים שהמערכת מתעלמת מהם» (owner 2026-11-28): one address or «@domain» per line */
+    ignored_senders: string;
 }
 
 /** Body of POST /mail2priority/settings: an empty password keeps the stored one */

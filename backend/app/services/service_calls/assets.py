@@ -8,7 +8,8 @@ local copies only, never a call to ScreenConnect / Acronis / FortiGate / Microso
 * m365    — `m365_devices` of the company's tenants (all of them).
 Each source is offered only with its own permission (the «תיק לקוח» tab or the module's view) and module switch.
 A person ties a device (`svc_ticket_assets`, with a snapshot of name / model / serial). Suggested: devices whose serial is the
-ticket's SERNUM. The device's history: other tickets tied to it (or to its serial); «חוזרת» = another ticket in REPEAT_DAYS.
+ticket's SERNUM. The contact's own ScreenConnect computers (`employee_devices`, owner 2026-11-28) come with the card
+(`employee`) — shown at once, untied. The device's history: other tickets tied to it (or to its serial); «חוזרת» = another ticket in REPEAT_DAYS.
 """
 from __future__ import annotations
 
@@ -111,9 +112,25 @@ async def card(db: AsyncSession, t: SvcTicket, user: User, now: Optional[datetim
         tied = {(r.source, r.key) for r in rows}
         suggested = [d for d in await company_devices(db, t.company_id, sources, t.serial_no)
                      if (d["serial"] or "").strip().lower() == t.serial_no.strip().lower() and (d["source"], d["key"]) not in tied]
+    tied = {r.key.lower() for r in rows if r.source == "sc"}
     return {"linked": [{"id": r.id, "source": r.source, "source_label": SOURCES.get(r.source, r.source), "key": r.key, "serial": r.serial,
                         **(r.label or {}), "history": hist[r.id], "repeat": hist[r.id]["recent"] > 0} for r in rows],
-            "suggested": suggested, "sources": sources, "repeat_days": REPEAT_DAYS}
+            "suggested": suggested, "sources": sources, "repeat_days": REPEAT_DAYS,
+            "employee": [{**m, "linked": m["key"].lower() in tied} for m in await employee_machines(db, t.employee_id)] if "sc" in sources else []}
+
+
+async def employee_machines(db: AsyncSession, employee_id) -> list[dict]:
+    """The ScreenConnect computers of the ticket's contact («עובדים» → «מחשבים», owner 2026-11-28) — shown in «ציוד» and next to
+    the phone without tying them to the ticket; a removed one stays (greyed), like in the employees table."""
+    if not employee_id:
+        return []
+    from app.models.employee import EmployeeDevice
+    from app.models.screenconnect import ScMachine
+    q = (select(ScMachine).join(EmployeeDevice, EmployeeDevice.sc_session_id == ScMachine.session_id)
+         .where(EmployeeDevice.employee_id == employee_id).order_by(ScMachine.machine_name))
+    return [{**_entry("sc", m.session_id, m.machine_name or m.name, " ".join(x for x in (m.manufacturer, m.model) if x) or None, m.serial,
+                      m.user_name, m.os_name, m.status, m.last_connected_at), "removed": m.removed_at is not None}
+            for m in (await db.execute(q)).scalars()]
 
 
 async def link(db: AsyncSession, t: SvcTicket, user: User, source: str, key: str) -> SvcTicketAsset:

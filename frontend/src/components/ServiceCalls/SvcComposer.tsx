@@ -5,15 +5,19 @@
  * a note; the send button at the end) and one hint line under it saying what happens. Sticky at the bottom of the side panel, under the
  * tabs on the ticket page. The same API as before: a reply is `POST …/reply` (written to Priority through the outbox), a note `POST
  * …/notes` with its mentions (stays in the portal). No browser confirm any more — the hint line says it.
+ * «שליחה כמייל ללקוח» (owner 2026-11-28): the reply also by e-mail to the contact's address in «עובדים» — asked once more with the
+ * address; the customer's answer comes back through Mail2Priority (backend notices.reply_mail).
  * Who may: a reply — only the ticket's owner while it is open in Priority (otherwise a grey line says why, with «קח אליי» when nobody has
  * it); a note — everyone who works on tickets.
  */
 import React, { useRef, useState } from 'react';
-import { Box, Button, ButtonBase, Chip, InputBase, Menu, MenuItem, TextField, Tooltip, Typography } from '@mui/material';
+import {
+    Box, Button, ButtonBase, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, InputBase, Menu, MenuItem, TextField, Tooltip, Typography,
+} from '@mui/material';
 import { AttachFile as AttachIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { SvcTicketCard } from '../../types/serviceCalls';
+import type { SvcReplyResult, SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { DraftButton } from './SvcAssist';
 import { UploadButton } from './SvcFiles';
@@ -37,6 +41,8 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
     const [at, setAt] = useState<HTMLElement | null>(null);
     const [busy, setBusy] = useState(false);
     const [files, setFiles] = useState<File[]>([]);          // attached to the reply → the ticket's attachments in Priority (owner 2026-11-25)
+    const [byMail, setByMail] = useState(false);            // «שליחה כמייל ללקוח» (owner 2026-11-28) — asked again with the address
+    const [confirm, setConfirm] = useState(false);
     const pick = useRef<HTMLInputElement>(null);
     if (!t.can_work) return null;
     const closed = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
@@ -50,13 +56,21 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
             if (note) {
                 onCard(await api.svcNote(t.docno, value.trim(), ms.map(m => ({ user_id: m.user_id, kind: m.kind, due_at: m.kind === 'answer' ? new Date(m.due).toISOString() : undefined }))));
                 setMs([]); enqueueSnackbar('ההערה נשמרה', { variant: 'success' });
-            } else if (files.length) {
-                onCard(await api.svcReplyFiles(t.docno, value.trim(), files));
-                setFiles([]);
-                enqueueSnackbar(value.trim() ? 'התשובה והקבצים יישלחו ל-Priority' : 'הקבצים יצורפו לקריאה ב-Priority', { variant: 'success' });
             } else {
-                onCard(await api.svcReply(t.docno, value.trim()));
-                enqueueSnackbar('התשובה תישלח ל-Priority', { variant: 'success' });
+                const email = byMail && !mailWhy;
+                let r: SvcReplyResult;
+                if (files.length) {
+                    r = await api.svcReplyFiles(t.docno, value.trim(), files, email);
+                    setFiles([]);
+                    enqueueSnackbar(value.trim() ? 'התשובה והקבצים יישלחו ל-Priority' : 'הקבצים יצורפו לקריאה ב-Priority', { variant: 'success' });
+                } else {
+                    r = await api.svcReply(t.docno, value.trim(), email);
+                    enqueueSnackbar('התשובה תישלח ל-Priority', { variant: 'success' });
+                }
+                onCard(r);
+                if (r.mail?.state === 'sent') enqueueSnackbar(`המייל נשלח אל ${r.mail.to}`, { variant: 'success' });
+                else if (r.mail) enqueueSnackbar(`התשובה נשמרה, אבל המייל לא נשלח: ${r.mail.error || ''}`, { variant: 'error', autoHideDuration: 10000 });
+                setByMail(false);
             }
             set(''); onSent?.(mode);
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); } finally { setBusy(false); }
@@ -75,6 +89,9 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
         setFiles(next.slice(0, REPLY_MAX_FILES));
         if (pick.current) pick.current.value = '';
     };
+    const mail = t.notify?.reply_mail;
+    const mailWhy = mail ? mail.why : 'לא זמין';
+    const onSend = () => (!note && byMail && !mailWhy ? setConfirm(true) : send());
     const pickPeople = async (el: HTMLElement) => {
         setAt(el);
         if (!people) { try { setPeople(await api.svcPeople()); } catch { setPeople([]); } }
@@ -144,12 +161,30 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
                         {note && <UploadButton icon label="קובץ פנימי (נשאר בפורטל)" accept={INTERNAL_ACCEPT} testId="svc-compose-file" upload={async f => onCard(await api.svcFileUpload(t.docno, f))} />}
                         <Box sx={{ flex: 1 }} />
                         <Button size="small" variant="contained" color={note ? 'warning' : 'primary'} disabled={busy || (!value.trim() && (note || !files.length)) || (note && ms.some(m => m.kind === 'answer' && !m.due))}
-                            onClick={send} data-testid={note ? 'svc-note-send' : 'svc-reply-send'}
+                            onClick={onSend} data-testid={note ? 'svc-note-send' : 'svc-reply-send'}
                             sx={{ '&.Mui-disabled': { bgcolor: note ? '#FFE9A8' : V3.sendOff, color: '#fff' } }}>{note ? 'שמירת הערה' : 'שליחה ללקוח'}</Button>
                     </Box>
                 </Box>
-                <Typography sx={{ fontSize: 11.5, color: SVC.hint, mt: 0.5 }}>{HINT[mode]}{!note && files.length > 0 ? ' · הקבצים יצורפו לקריאה ב-Priority' : ''}</Typography>
+                {!note && <Tooltip title={mailWhy || `גם במייל אל ${mail?.to} — תשובת הלקוח למייל תחזור לקריאה (Mail2Priority, ${mail?.reply_to})`}>
+                    <FormControlLabel sx={{ mt: 0.25, mr: 0 }} control={<Checkbox size="small" checked={byMail && !mailWhy} disabled={!!mailWhy} onChange={e => setByMail(e.target.checked)}
+                        inputProps={{ 'aria-label': 'שליחה כמייל ללקוח' }} data-testid="svc-reply-email" />}
+                        label={<Typography sx={{ fontSize: 13 }}>שליחה כמייל ללקוח{mailWhy ? '' : <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary' }}> · <bdi dir="ltr">{mail?.to}</bdi></Typography>}</Typography>} />
+                </Tooltip>}
+                <Typography sx={{ fontSize: 11.5, color: SVC.hint, mt: 0.5 }}>{HINT[mode]}{!note && files.length > 0 ? ' · הקבצים יצורפו לקריאה ב-Priority' : ''}{!note && byMail && !mailWhy ? ' · ותישלח גם במייל ללקוח' : ''}</Typography>
             </>}
+            <Dialog open={confirm} onClose={() => setConfirm(false)} maxWidth="xs" fullWidth data-testid="svc-reply-email-confirm">
+                <DialogTitle>שליחת מייל ללקוח</DialogTitle>
+                <DialogContent>
+                    <Typography>האם את/ה בטוח/ה שברצונך לשלוח מייל לכתובת <b><bdi dir="ltr">{mail?.to}</bdi></b>?</Typography>
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                        התשובה תתווסף לקריאה ב-Priority כרגיל, ותישלח גם במייל{files.length ? ' עם הקבצים' : ''}. בנושא המייל יופיע מספר הקריאה — אם הלקוח ישיב, התשובה תצורף לקריאה ותופיע בהתכתבות.
+                    </Typography>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setConfirm(false)}>ביטול</Button>
+                    <Button variant="contained" onClick={() => { setConfirm(false); send(); }} data-testid="svc-reply-email-ok">שליחה</Button>
+                </DialogActions>
+            </Dialog>
             <Menu anchorEl={at} open={!!at} onClose={() => setAt(null)}>
                 {(people || []).filter(p => !ms.some(m => m.user_id === p.id)).map(p => (
                     <MenuItem key={p.id} onClick={() => { setAt(null); setMs([...ms, { user_id: p.id, name: p.name, kind: 'info', due: localInput(new Date(Date.now() + 2 * 3600 * 1000)) }]); }}>{p.name}</MenuItem>
