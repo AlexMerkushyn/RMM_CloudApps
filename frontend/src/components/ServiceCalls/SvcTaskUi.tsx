@@ -92,7 +92,7 @@ const Face: React.FC<{ name: string | null; active: boolean; compact?: boolean; 
 );
 
 const faceSx = (name: string | null, active: boolean, compact?: boolean) => ({
-    display: 'inline-flex', alignItems: 'center', gap: 0.75, borderRadius: '14px', px: compact ? 0 : 0.75, py: compact ? 0 : 0.25, maxWidth: compact ? 'none' : 190,
+    display: 'inline-flex', alignItems: 'center', gap: 0.75, borderRadius: '14px', px: compact ? 0 : 0.75, py: compact ? 0 : 0.25, maxWidth: compact ? 'none' : 260,
     border: compact ? 0 : '1px solid', borderColor: name ? SVC.border : active ? '#FFE082' : SVC.border, bgcolor: compact ? 'transparent' : name ? '#fff' : active ? '#FFFBEF' : 'transparent',
     cursor: active ? 'pointer' : 'default', transition: 'border-color .15s, background-color .15s',
     '&:hover': active ? { borderColor: '#4FC3F7', bgcolor: compact ? 'transparent' : SVC.sky } : undefined,
@@ -130,13 +130,13 @@ export const AssigneeButton: React.FC<{ k: Assignable; can: boolean; onChanged: 
 };
 
 /** choosing whose a task will be before it is made (the ticket card's quick add) */
-export const PersonChip: React.FC<{ value: TaskPerson | null; onChange: (p: TaskPerson | null) => void; testid?: string }> = ({ value, onChange, testid = 'svc-task-new-who' }) => {
+export const PersonChip: React.FC<{ value: TaskPerson | null; onChange: (p: TaskPerson | null) => void; testid?: string; empty?: string }> = ({ value, onChange, testid = 'svc-task-new-who', empty = 'למי' }) => {
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
     return (
         <>
             <Tooltip title={value ? `למי: ${value.name} — לחיצה לשינוי` : 'למי המשימה (לא חובה)'} disableInteractive>
                 <ButtonBase onClick={e => setAnchor(e.currentTarget)} data-testid={testid} aria-haspopup="dialog" sx={faceSx(value?.name || null, true)}>
-                    <Face name={value?.name || null} active empty="למי" />
+                    <Face name={value?.name || null} active empty={empty} />
                 </ButtonBase>
             </Tooltip>
             <PeoplePopover anchor={anchor} onClose={() => setAnchor(null)} onPick={p => { onChange(p); setAnchor(null); }} current={value?.id} title="למי המשימה" />
@@ -177,8 +177,9 @@ export const ReminderDialog: React.FC<{ k: { id: number; title: string; reminder
             onClose={onClose} onConfirm={() => run(() => api.svcTaskReminderSet(k.id, { at: new Date(at).toISOString(), note: note.trim(), wait }), `תזכורת נקבעה ל${when(new Date(at).toISOString())}`)}>
             <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
                 {presets.map(p => (
-                    <Button key={p.label} size="small" variant={at === p.value ? 'contained' : 'outlined'} onClick={() => setAt(p.value)} data-testid="svc-reminder-preset"
-                        sx={{ borderRadius: '14px', py: 0.25, minWidth: 0 }}>{p.label}</Button>
+                    <ButtonBase key={p.label} onClick={() => setAt(p.value)} data-testid="svc-reminder-preset" aria-pressed={at === p.value}
+                        sx={{ height: 28, px: 1.5, borderRadius: '14px', fontSize: 12.5, fontWeight: 500, border: '1px solid', borderColor: at === p.value ? '#5E35B1' : '#D1C4E9',
+                            bgcolor: at === p.value ? '#5E35B1' : '#F7F4FC', color: at === p.value ? '#fff' : '#5E35B1' }}>{p.label}</ButtonBase>
                 ))}
             </Box>
             <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: '1fr 1fr' }}>
@@ -212,7 +213,7 @@ export const MiniProgress: React.FC<{ done: number; total: number; label?: strin
 );
 
 /** the sub-tasks under their main task: indented, joined to it by a line (└) — `children` are the rows */
-export const SubTree: React.FC<{ children: React.ReactNode; testid?: string; indent?: number }> = ({ children, testid = 'svc-task-subtree', indent = 30 }) => {
+export const SubTree: React.FC<{ children: React.ReactNode; testid?: string; indent?: number }> = ({ children, testid = 'svc-task-subtree', indent = 40 }) => {
     const rows = React.Children.toArray(children);
     return (
     <Box data-testid={testid} role="group" sx={{ position: 'relative', marginInlineStart: `${indent}px` }}>

@@ -12,9 +12,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Autocomplete, Box, Button, Checkbox, CircularProgress, FormControlLabel, InputAdornment, MenuItem, Paper, Switch, Tab, Tabs, TextField, Typography,
+    Alert, Autocomplete, Box, Button, ButtonBase, Checkbox, CircularProgress, FormControlLabel, InputAdornment, Menu, MenuItem, Paper, Switch, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
-import { Add as AddIcon, DoneAll as DoneAllIcon, Search as SearchIcon } from '@mui/icons-material';
+import { Add as AddIcon, DoneAll as DoneAllIcon, ExpandMore as ExpandIcon, Search as SearchIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import type { SvcDueMode, SvcTask, SvcTaskList, SvcTaskPrefs, SvcTaskScope, SvcTaskStatus } from '../types/serviceCalls';
@@ -98,6 +98,28 @@ const groupOf = (items: SvcTask[]) => {
     return out.filter(g => g.items.length);
 };
 
+/** «סוג: הכול ⌄» / «של: כולם ⌄» — a compact dropdown button (blue border while set) */
+const FilterButton: React.FC<{ label: string; value: string; options: { key: string; label: string }[]; all: string; onChange: (v: string) => void; testid: string }> = (
+    { label, value, options, all, onChange, testid }) => {
+    const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+    const cur = options.find(o => o.key === value);
+    return (
+        <>
+            <ButtonBase onClick={e => setAnchor(e.currentTarget)} data-testid={testid} data-value={value} aria-haspopup="menu"
+                sx={{ height: 36, px: 1.25, gap: 0.5, borderRadius: '8px', border: '1px solid', borderColor: value ? '#4FC3F7' : '#CFD8DC', bgcolor: value ? SVC.sky : '#fff',
+                    fontSize: 13.5, color: BOARD.ink, whiteSpace: 'nowrap', maxWidth: 240 }}>
+                <Box component="span" sx={{ color: SVC.hint }}>{label}:</Box>
+                <Box component="span" sx={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis' }}>{cur ? cur.label : all}</Box>
+                <ExpandIcon sx={{ fontSize: 18, color: SVC.hint }} />
+            </ButtonBase>
+            <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)} slotProps={{ paper: { sx: { maxHeight: 380, borderRadius: '10px' } } }}>
+                <MenuItem selected={!value} onClick={() => { onChange(''); setAnchor(null); }}>{all}</MenuItem>
+                {options.map(o => <MenuItem key={o.key} selected={o.key === value} onClick={() => { onChange(o.key); setAnchor(null); }} data-testid={`${testid}-option`}>{o.label}</MenuItem>)}
+            </Menu>
+        </>
+    );
+};
+
 const ServiceCallsTasksPage: React.FC = () => {
     const { enqueueSnackbar } = useSnackbar();
     const [params, setParams] = useSearchParams();
@@ -157,7 +179,7 @@ const ServiceCallsTasksPage: React.FC = () => {
             checked={sel.includes(k.id)} onCheck={canBulk ? v => setPicked(p => (v ? [...p, k.id] : p.filter(x => x !== k.id))) : undefined} />
     );
     const body = (
-        <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden' }}>
+        <Paper variant="outlined" sx={{ ...cardSx, overflow: 'clip' }}>
             <Tabs value={scopes.some(s => s.key === scope) ? scope : 'mine'} onChange={(_, v) => set('scope', v === 'mine' ? null : v)} variant="scrollable" allowScrollButtonsMobile
                 sx={{ minHeight: 44, px: 1, borderBottom: 1, borderColor: SVC.border, '& .MuiTab-root': { minHeight: 44, px: 1.5, fontSize: 13.5, color: 'text.secondary' },
                     '& .Mui-selected': { color: 'primary.dark', fontWeight: 600 } }}>
@@ -172,15 +194,10 @@ const ServiceCallsTasksPage: React.FC = () => {
                 <TextField size="small" placeholder="חיפוש: כותרת, תיאור, מספר קריאה, לקוח" value={q} onChange={e => setQ(e.target.value)}
                     sx={{ flex: 1, minWidth: 220, maxWidth: 420, '& .MuiInputBase-root': { height: 36 } }}
                     InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} inputProps={{ 'data-testid': 'svc-tasks-search' }} />
-                <TextField select size="small" label="סוג" value={kind} onChange={e => setKind(e.target.value)} sx={{ minWidth: 170, '& .MuiInputBase-root': { height: 36 } }}
-                    inputProps={{ 'data-testid': 'svc-tasks-kind' }}>
-                    <MenuItem value="">הכול</MenuItem>
-                    {Object.entries(data?.kinds || {}).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
-                </TextField>
-                {data?.full && <TextField select size="small" label="של" value={who} onChange={e => setWho(e.target.value)} sx={{ minWidth: 160, '& .MuiInputBase-root': { height: 36 } }}>
-                    <MenuItem value="">כולם</MenuItem>
-                    {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
-                </TextField>}
+                <FilterButton label="סוג" value={kind} all="הכול" onChange={setKind} testid="svc-tasks-kind"
+                    options={Object.entries(data?.kinds || {}).map(([k, l]) => ({ key: k, label: l }))} />
+                {data?.full && <FilterButton label="של" value={who} all="כולם" onChange={setWho} testid="svc-tasks-who"
+                    options={people.map(p => ({ key: p.id, label: p.name }))} />}
                 {anyFilter && <Button size="small" color="inherit" onClick={() => { setQ(''); setKind(''); setWho(''); }}>ניקוי</Button>}
                 <Box sx={{ flex: 1 }} />
                 {canBulk && cur === 'list' && !!data?.items.length && <FormControlLabel sx={{ m: 0 }} label={<Typography sx={{ fontSize: 12.5, color: BOARD.sub }}>בחירת הכול</Typography>}
@@ -207,7 +224,8 @@ const ServiceCallsTasksPage: React.FC = () => {
             {cur === 'list' && data && data.items.length > 0 && <Box data-testid="svc-tasks-list" sx={{ borderTop: 1, borderColor: SVC.border }}>
                 {groups.map(g => (
                     <Box key={g.key} data-testid={`svc-tasks-group-${g.key}`}>
-                        {g.label && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, bgcolor: SVC.elevated, borderBottom: 1, borderColor: SVC.rowLine }}>
+                        {g.label && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, bgcolor: SVC.elevated, borderBottom: 1, borderTop: 1, borderColor: SVC.rowLine,
+                            position: 'sticky', top: 0, zIndex: 2 }}>
                             <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: g.tone || BOARD.sub }}>{g.label}</Typography>
                             <Typography sx={{ fontSize: 12, color: SVC.hint }}>{g.items.length}</Typography>
                         </Box>}
@@ -216,6 +234,8 @@ const ServiceCallsTasksPage: React.FC = () => {
                 ))}
             </Box>}
             {data && data.items.length >= data.limit && <Typography sx={{ p: 1.5, fontSize: 12.5, color: 'text.secondary' }}>מוצגות {data.limit} הראשונות — אפשר לצמצם בחיפוש או בסוג.</Typography>}
+            {data && cur === 'list' && <Typography sx={{ px: 2, py: 1.25, fontSize: 12, color: SVC.hint, borderTop: 1, borderColor: SVC.rowLine }}>
+                מתעדכן לבד כל חצי דקה · משימה לא נמחקת — «טופל» ו«ביטול» מעבירים לארכיון</Typography>}
         </Paper>
     );
     const digestSwitch = prefs?.digest_on && prefs.email ? (

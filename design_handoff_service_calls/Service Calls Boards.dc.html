@@ -423,7 +423,7 @@ class Component extends DCLogic {
     const isOpen = (kind, id) => s.panel && s.panel.kind === kind && s.panel.id === id;
 
     const navItems = ['ניהול', 'קריאות שירות', 'תיק לקוח', 'משתמשים', 'מעקב דומיינים', 'פיירוולים', 'Screen-Connect', 'טלפוניה', 'C-Data'].map(l => { const a = l === 'קריאות שירות'; return { label: l, color: a ? '#FFFFFF' : 'rgba(255,255,255,0.9)', weight: a ? 700 : 400, border: a ? '2px solid #00D4FF' : '2px solid transparent' }; });
-    const moduleTabs = ['תור הקריאות', 'היום שלי', 'לוח המנהל', 'יציאות, מעבדה והצעות', 'הסכמי שירות', 'דוחות'].map(l => { const a = l === 'יציאות, מעבדה והצעות'; return { label: l, color: a ? '#0277BD' : '#546E7A', weight: a ? 600 : 500, line: a ? '#00A8E8' : 'transparent' }; });
+    const moduleTabs = ['תור הקריאות', 'משימות', 'היום שלי', 'לוח המנהל', 'יציאות, מעבדה והצעות', 'הסכמי שירות', 'דוחות'].map(l => { const a = l === 'יציאות, מעבדה והצעות'; return { label: l, color: a ? '#0277BD' : '#546E7A', weight: a ? 600 : 500, line: a ? '#00A8E8' : 'transparent' }; });
     const myLeft = s.my.filter(v => v.status !== 'done').length;
     const boardTabs = [['field', 'יציאות לשטח', s.pool.length], ['my', 'היציאה שלי', myLeft], ['lab', 'מעבדה', s.lab.length], ['quotes', 'הצעות מחיר', s.quotes.length]]
       .map(([k, l, n]) => { const a = s.tab === k; return { label: l, count: n, bg: a ? '#fff' : 'transparent', fg: a ? '#1A2332' : '#546E7A', weight: a ? 600 : 400, shadow: a ? '0 1px 3px rgba(13,31,53,0.12)' : 'none', onClick: () => this.setState({ tab: k, sel: {}, panel: null, q: '' }) }; });

@@ -123,9 +123,32 @@ Files: `frontend/src/pages/ServiceCallsBoardsPage.tsx`, `frontend/src/components
 
 Keep every existing testid in `ServiceCallsBoardsPage.tsx` / `SvcRoutes.tsx`; move them to the new elements.
 
+## 13. «היום שלי» — v4 (2026-11-25)
+File: `frontend/src/pages/ServiceCallsMyDayPage.tsx`. Reference: the «היום שלי» tab of `Service Calls v3.dc.html`. Same `GET /service-calls/my-day`; the timer uses the existing `SvcMyTimer` / `svc-timer` event. Keep every testid (`svc-myday-*`).
+
+**a. Header card (replaces the four `Stat` cards).** One white card, padding 10/16: «היום שלי» 16/600 + the date (12.5 hint) · a row of 30px pill chips «value label» (value 700, label `text.secondary`, border `SVC.border`): `hm(total_min)` רשום היום · N פערים (amber `SVC.warn`, only if gaps) · N קריאות אצלי (→ `?mine=1`) · N הלקוח השיב (red, → `?mine=1&replied=1`, only if >0) · N משימה באיחור (red, only if >0) · N יציאה (→ `/service-calls/boards?tab=my`). On the far side, the **running timer**: 40px amber box (`#FFF8E1` / `#FFD54F`), dot, docno mono + «מ-HH:MM», details (ellipsis, max 220), elapsed 18/700 `#8A5A00`, a 30px ■ stop button `#FFB300`. Click on the text opens the ticket in the panel. No timer → a dashed box «אין טיימר רץ · ▶ ליד קריאה מתחיל אותו».
+
+**b. Transfers** — unchanged (amber strip under the header).
+
+**c. Two columns** (`flex-wrap`, main `flex: 1.5 1 440px`, side `flex: 1 1 340px` — they stack when the panel is docked and the page is narrow).
+
+**d. «הקריאות שלי» (main column)** — one card, grouped by what to do next; empty groups are hidden; a ticket appears once (first matching group):
+1. «הלקוח השיב» (red title) — `replied` and not the running ticket; meta «השיב HH:MM» red (`last_customer_at`).
+2. «מועד מעקב הגיע» (amber title) — `follow_up_at <= now`; meta «מעקב …» amber.
+3. «לטיפול» — every other non-waiting state; the running ticket first, meta «טיימר רץ» amber; others the SLA short value in the SLA colour.
+4. «ממתינות» — `waiting` with a future `follow_up_at`; row opacity .75, meta «עד DD.MM» hint.
+Group header: 6/16 padding, `SVC.elevated` bg, 12/600 + count in hint. Row grid `10px 1fr auto auto 30px`: urgency dot 8px (`urgency.level` 1 `#00C853` / 2 `#FFB300` / 3 `#FF5252`, title «דחיפות: …») · details 500 (★ prefix for VIP) + «docno · company» 12.5 · meta · `StateChip` · a 28px timer button (▶ outlined `#B3E5FC`; on the running ticket ■ filled `#FFB300`, row bg `#FFFBEB` + 3px amber inset edge). The timer button starts/stops the timer on that ticket (`stopPropagation`); the row opens the panel. The header has «N פתוחות» and «בתור ←» (`?mine=1`). This replaces the separate VIP star / mail icons column.
+
+**e. «הזמן שלי היום» (side column)** — title + total 20/700. The `DayBar` shrinks to 18px with a 2px dark «now» line; hour labels 11px «08 10 … 18»; the legend is removed (the list explains it). Under it, the day as a list, newest first: «HH:MM–HH:MM» mono 84px · details + «docno · kind_label» · duration. The running entry says «–עכשיו» in amber. **Each gap is a row** (`#FFFDF5`, amber text «פער · N דק׳ בלי זמן רשום») with «רישום זמן…» → `SvcActionDialog` «רישום זמן»: קריאה (my open tickets), סוג עבודה (`work_kinds`), משעה / עד שעה (prefilled with the gap), «מה נעשה». Saves through the existing manual time entry API; reload.
+
+**f. «המשימות שלי»** — a checkbox per task (done → strike-through, the existing task-done API), title (late: `#C62828`, checkbox border `#FF8A80`), «docno · חובה», due on the far side. Header «N פתוחות».
+
+**g. «היציאות שלי היום»** — rows: navy order circle · «company · window» · «address · docno» · status pill; header link «ל«היציאה שלי» ←». Empty → the existing dashed line.
+
 ## Files
 - `Service Calls v3.dc.html` — the design (with `support.js` next to it).
 - `Service Calls Boards.dc.html` — the boards page («יציאות, מעבדה והצעות»).
+- `Service Calls Tasks.dc.html` — the tasks module («משימות»): list, board, task window, dialogs, recurring, reports. Tweaks: start view, restricted user, reminder popup (also opens from the bell).
 - `frontend/src/assets/logo.png` — only used by the design file.
 
 ## Suggested order (one step per session, run the tests after each)
@@ -137,3 +160,23 @@ Keep every existing testid in `ServiceCallsBoardsPage.tsx` / `SvcRoutes.tsx`; mo
 6. The merged team table + incident strip (§9), small things (§11).
 7. Boards: the toolbar + side panel + lab/quotes kanban (§12 c, d).
 8. Boards: the dispatcher planning (§12 a) and «היציאה שלי» + the visit summary dialog (§12 b).
+9. «היום שלי» v4 (§13).
+10. «משימות» (§14): list + row + task window first, then the board, the reminder dialog / popup, «משימות קבועות», «דוחות». Keep every `svc-task*` / `svc-tasks*` / `svc-board*` / `svc-assign*` / `svc-reminder*` testid.
+
+
+---
+
+## 14. «משימות» — the whole tasks module (`Service Calls Tasks.dc.html`)
+Code: `ServiceCallsTasksPage.tsx`, `SvcTaskParts.tsx`, `SvcTaskUi.tsx`, `SvcTaskBoard.tsx`, `SvcTaskDetail.tsx`, `SvcTaskRecurring.tsx`, `SvcTaskReport.tsx`, `svcTasks.ts`. Same chrome as the other pages: `SvcModuleNav` with «משימות» as the 2nd tab and «משימה חדשה» as the page action.
+- **Toolbar**: views as the grey segmented control used on «יציאות, מעבדה והצעות» (`BoardSeg`), «המייל היומי שלי (07:00)» switch at the far end.
+- **Scope tabs** (one card with the list): dot + label + count; «באיחור» count red/600 when > 0. Filters row: search, «סוג:» and «של:» as compact dropdown buttons (blue border when set), «ניקוי», «בחירת הכול» at the end.
+- **Row** (`TaskRow`): checkbox · status dot · [«חלק מ«…»»] · title 14/600 (+ ! for high, red 3px inline-start edge) · pills חובה / הוסלמה / outcome · meta line: kind pill (only auto kinds), docno (mono, opens peek), company, checklist N/M bar, sub-tasks toggle N/M bar, purple ⏰ reminder pill, clock + «עד …» (red «באיחור · …»), module link, «by · when» · description 2 lines. End: assignee chip (avatar + name, or dashed amber «שיוך»), outlined green «טופל», ⋮. The whole row opens the task window.
+- **Sub-tasks**: indented 40px, 2px #CFD8DC rail + elbow, rows on #FAFCFE; last item is «+ תת-משימה» → inline input (Enter / Esc).
+- **Groups**: sticky headers «באיחור» (red) / «להיום» / «בהמשך» / «בלי מועד»; archive is ungrouped.
+- **Bulk bar** (#E1F5FE): «למי…» contained + מועד / עדיפות / עמודה / טופל / ביטול outlined.
+- **Board**: same columns as the lab board (#F1F4F8, dot + count), cards with priority / late inline-start edge, ⋮ «אל «…»», dashed outline on drag-over.
+- **Task window**: one 1040px dialog, main column (breadcrumb, state / kind / priority pills, title 22/700, module link, result banner when closed, description, checklist, sub-tasks tree with quick add + «תת-משימה עם פרטים», files, «תגובות והיסטוריה» with הכול / רק תגובות) and a 300px side column on #F8FAFC (טופל green full-width, עריכה / ביטול, then למי chip, עמודה 3-way segment with dots, עד מתי, תזכורת card, עדיפות segment, facts).
+- **People popover**: 270px, search autofocus (Enter = first), «אליי (…)» first and bold, «בלי «קריאות שירות»» hint per person, «בלי אחראי» at the bottom when someone is set.
+- **Reminder dialog**: purple presets (pills), date + time, note, «עד אז … ב«ממתינה»» checkbox, «הסרת התזכורת». **Reminder popup**: purple header, no ✕ — «אישור», «לקחת אליי» (nobody), «אישור ופתיחה».
+- **משימות קבועות**: one list card; each row = 40px tile (יומי/שבועי/חודשי + time), title, schedule · due hours · checklist, «הבאה», whose, «פעילה» switch. **דוחות**: period segment, 6 tiles (באיחור red), two tables.
+- Restricted user (`full === false`): no module nav, h1 «המשימות שלי», tabs שלי / שיצרתי / ארכיון, list only.

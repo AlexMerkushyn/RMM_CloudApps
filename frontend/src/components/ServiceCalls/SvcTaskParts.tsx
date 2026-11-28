@@ -10,12 +10,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
-    Alert, Autocomplete, Box, Button, ButtonBase, Checkbox, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography,
+    Alert, Box, Button, ButtonBase, Checkbox, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import {
-    Block as CancelIcon, Close as CloseIcon, EditOutlined as EditIcon, MoreVert as MoreIcon, PriorityHigh as HighIcon, Replay as ReopenIcon, TaskAlt as DoneIcon,
+    Block as CancelIcon, Close as CloseIcon, EditOutlined as EditIcon, MoreVert as MoreIcon, PriorityHigh as HighIcon, Replay as ReopenIcon,
     ChecklistRtl as CheckIcon, SubdirectoryArrowLeft as SubIcon, Launch as LinkIcon, Add as AddIcon, AlarmOutlined as AlarmIcon,
-    ChevronLeft as ChevronIcon,
+    ChevronLeft as ChevronIcon, Check as CheckOnlyIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type SvcTaskIn } from '../../api/client';
@@ -25,7 +25,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { SvcActionDialog } from './SvcActionDialog';
 import { DocLink, TextLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
-import { AssigneeButton, DueLabel, DuePicker, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
+import { AssigneeButton, DueLabel, DuePicker, MiniProgress, PersonChip, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
 import { BOARD } from './svcBoards';
 import { STATUS_DOT, dt, kindTone, showKind, when } from './svcTasks';
 import { localInput } from './svcTicketUtil';
@@ -53,7 +53,13 @@ export const TaskRow: React.FC<{ k: SvcTask; onOpenTicket?: (docno: string) => v
     const company = k.company || k.ticket?.company;
     return (
         <Box data-testid="svc-task-row" data-kind={k.kind} data-id={k.id} data-sub={sub ? '1' : undefined}
-            sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', py: dense ? 0.75 : sub ? 0.75 : 1.1, px: sub ? 1 : dense ? 0 : 1.5, position: 'relative',
+            onClick={onOpen ? e => {
+                // the whole row opens the task's window — not a click on a button / link / field, nor inside a dialog opened from the row (a portal)
+                const el = e.target as HTMLElement;
+                if (!e.currentTarget.contains(el) || el.closest('button, a, input, textarea, label, [role=button], [role=checkbox]')) return;
+                onOpen(k.id);
+            } : undefined}
+            sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', cursor: onOpen ? 'pointer' : 'default', py: dense ? 0.75 : sub ? 0.75 : 1.1, px: sub ? 1 : dense ? 0 : 1.5, position: 'relative',
                 borderInlineStart: dense ? 0 : `3px solid ${open && k.priority === 'high' ? SVC.bad : 'transparent'}`,
                 bgcolor: selected ? SVC.sky : sub ? '#FAFCFE' : 'transparent', opacity: open ? 1 : 0.8, borderRadius: sub ? '8px' : 0,
                 transition: 'background-color .15s', '&:hover': { bgcolor: selected ? SVC.sky : sub ? '#F3F8FC' : SVC.elevated } }}>
@@ -95,7 +101,9 @@ export const TaskRow: React.FC<{ k: SvcTask; onOpenTicket?: (docno: string) => v
             </Box>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0, mt: 0.125 }}>
                 <AssigneeButton k={k} can={k.can} onChanged={onChanged} compact={dense} />
-                {open && k.can && <Tooltip title="טופל — לארכיון (אפשר לסגור איתה גם את הקריאה)"><Button size="small" variant="outlined" color="success" startIcon={<DoneIcon />}
+                {open && k.can && sub && <Tooltip title="טופל"><IconButton size="small" onClick={() => setDlg('resolve')} data-testid="svc-task-resolve" aria-label={`טופל — ${k.title}`}
+                    sx={{ width: 28, height: 28, borderRadius: '8px', border: '1px solid #A5D6A7', color: 'success.main', bgcolor: '#fff' }}><CheckOnlyIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>}
+                {open && k.can && !sub && <Tooltip title="טופל — לארכיון (אפשר לסגור איתה גם את הקריאה)"><Button size="small" variant="outlined" color="success" startIcon={<CheckOnlyIcon />}
                     onClick={() => setDlg('resolve')} data-testid="svc-task-resolve" sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 1, height: 28 }}>טופל</Button></Tooltip>}
                 {k.can && <IconButton size="small" aria-label="עוד" onClick={e => setMenu(e.currentTarget)} data-testid="svc-task-more"><MoreIcon fontSize="small" /></IconButton>}
             </Box>
@@ -195,9 +203,14 @@ export const ResolveDialog: React.FC<{ k: SvcTask; closeCodes: Record<string, st
             {canClose && <>
                 <FormControlLabel control={<Checkbox checked={close} onChange={e => setClose(e.target.checked)} data-testid="svc-task-close-ticket" />}
                     label={`לסגור גם את הקריאה ${k.ticket!.docno}`} />
-                {close && <TextField select size="small" label="איך נסגרה" value={code} onChange={e => setCode(e.target.value)} inputProps={{ 'data-testid': 'svc-task-close-code' }}>
-                    {Object.entries(closeCodes).map(([c, l]) => <MenuItem key={c} value={c}>{l}</MenuItem>)}
-                </TextField>}
+                {close && <Box sx={{ paddingInlineStart: '28px' }} data-testid="svc-task-close-code">
+                    <Typography sx={{ fontSize: 12.5, color: BOARD.sub, mb: 0.5 }}>איך נסגרה</Typography>
+                    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                        {Object.entries(closeCodes).map(([c, l]) => <ButtonBase key={c} onClick={() => setCode(c)} data-testid={`svc-task-close-code-${c}`} aria-pressed={code === c}
+                            sx={{ height: 30, px: 1.5, borderRadius: '15px', fontSize: 13, border: '1px solid', borderColor: code === c ? '#4FC3F7' : '#CFD8DC',
+                                bgcolor: code === c ? SVC.sky : '#fff', color: code === c ? '#0277BD' : BOARD.ink, fontWeight: code === c ? 600 : 400 }}>{l}</ButtonBase>)}
+                    </Box>
+                </Box>}
                 {close && <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>הסגירה כמו מכרטיס הקריאה: רק מי שהקריאה אצלו, ול-Priority נשלח «סוג קריאה» לפי «איך נסגרה».</Typography>}
             </>}
         </SvcActionDialog>
@@ -294,24 +307,30 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
     return (
         <SvcActionDialog open title={task ? 'עריכת משימה' : parentId ? 'תת-משימה חדשה' : 'משימה חדשה'} confirm={task ? 'שמירה' : 'יצירת המשימה'} busy={busy} disabled={!f.title.trim()}
             testid="svc-task-form" onClose={onClose} onConfirm={save} description={parentTitle ? `תחת «${parentTitle}»` : undefined}>
-            {!task && tpls.length > 0 && <TextField select size="small" label="מתבנית (לא חובה)" value="" onChange={e => applyTpl(e.target.value)} inputProps={{ 'data-testid': 'svc-task-form-tpl' }}>
-                {tpls.map(x => <MenuItem key={x.id} value={String(x.id)}>{x.name}</MenuItem>)}
-            </TextField>}
+            {!task && tpls.length > 0 && <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center' }} data-testid="svc-task-form-tpl">
+                <Typography sx={{ fontSize: 12.5, color: SVC.hint }}>מתבנית:</Typography>
+                {tpls.map(x => <ButtonBase key={x.id} onClick={() => applyTpl(String(x.id))} data-testid="svc-task-form-tpl-item"
+                    sx={{ height: 28, px: 1.25, borderRadius: '14px', border: '1px solid #CFD8DC', fontSize: 12.5, bgcolor: '#fff', '&:hover': { borderColor: '#4FC3F7', bgcolor: SVC.sky } }}>{x.name}</ButtonBase>)}
+            </Box>}
             <TextField size="small" label="מה לעשות" value={f.title} onChange={e => setF({ ...f, title: e.target.value })} autoFocus required inputProps={{ maxLength: 300, 'data-testid': 'svc-task-form-title' }} />
             <TextField size="small" label="תיאור" multiline minRows={2} maxRows={8} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} inputProps={{ maxLength: 4000, 'data-testid': 'svc-task-form-desc' }} />
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-            <Autocomplete size="small" options={people} value={who} getOptionLabel={p => p.name} isOptionEqualToValue={(a, b) => a.id === b.id} sx={{ flex: 1 }}
-                onChange={(_, v) => setF({ ...f, assignee_id: v?.id || '' })}
-                renderOption={(props, p) => <li {...props} key={p.id}>{p.name}{!p.access && <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', ml: 1 }}> · בלי «קריאות שירות»</Typography>}</li>}
-                renderInput={p => <TextField {...p} label="למי (ריק — בלי אחראי)" inputProps={{ ...p.inputProps, 'data-testid': 'svc-task-form-who' }} />} />
-            {user && f.assignee_id !== user.id && people.some(p => p.id === user.id) && <Button size="small" variant="outlined" onClick={() => setF({ ...f, assignee_id: user.id })}
-                data-testid="svc-task-form-me" sx={{ whiteSpace: 'nowrap' }}>אליי</Button>}
+            <Box>
+                <Typography sx={{ fontSize: 12.5, color: BOARD.sub, mb: 0.5 }}>למי</Typography>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <PersonChip value={who} onChange={p => setF({ ...f, assignee_id: p?.id || '' })} empty="למי (ריק — בלי אחראי)" testid="svc-task-form-who" />
+                    {user && f.assignee_id !== user.id && people.some(p => p.id === user.id) && <Button size="small" variant="outlined" onClick={() => setF({ ...f, assignee_id: user.id })}
+                        data-testid="svc-task-form-me" sx={{ whiteSpace: 'nowrap', borderRadius: '14px', height: 30 }}>אליי</Button>}
+                </Box>
             </Box>
             {who && !who.access && <Alert severity="info" sx={{ py: 0 }}>ל{who.name} אין גישה ל«קריאות שירות» — הוא יראה את המשימה בפעמון ובדף «משימות» (רק את שלו).</Alert>}
             <DuePicker value={f.due_at} mode={f.due_mode} onChange={(v, m) => setF({ ...f, due_at: v, due_mode: m })} testid="svc-task-form-due" />
-            <TextField select size="small" label="עדיפות" value={f.priority} onChange={e => setF({ ...f, priority: e.target.value as 'normal' | 'high' })} sx={{ maxWidth: 200 }}>
-                <MenuItem value="normal">רגילה</MenuItem><MenuItem value="high">גבוהה</MenuItem>
-            </TextField>
+            <Box>
+                <Typography sx={{ fontSize: 12.5, color: BOARD.sub, mb: 0.5 }}>עדיפות</Typography>
+                <ToggleButtonGroup size="small" exclusive fullWidth value={f.priority} onChange={(_, v) => { if (v) setF({ ...f, priority: v }); }} data-testid="svc-task-form-priority"
+                    sx={{ maxWidth: 260, '& .MuiToggleButton-root': { py: 0.5 }, '& .Mui-selected': { bgcolor: `${SVC.sky} !important`, color: '#0277BD', fontWeight: 600 } }}>
+                    <ToggleButton value="normal">רגילה</ToggleButton><ToggleButton value="high">גבוהה</ToggleButton>
+                </ToggleButtonGroup>
+            </Box>
             {!task && !companyId && !parentId && <TextField size="small" label="מספר קריאה (לא חובה)" value={f.docno} onChange={e => setF({ ...f, docno: e.target.value })}
                 inputProps={{ dir: 'ltr', maxLength: 16, 'data-testid': 'svc-task-form-docno' }} helperText="המשימה תופיע גם בכרטיס הקריאה, ו«טופל» יוכל לסגור אותה" />}
             {!task && checklists && <Box>

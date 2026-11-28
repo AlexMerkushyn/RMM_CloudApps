@@ -93,46 +93,40 @@ export const SvcReminderWatcher: React.FC = () => {
     };
 
     if (!due.length) return null;
+    const x = due[0];                                    // one at a time — the next comes after «אישור»
+    const title = x.task ? x.task.title : `קריאה ${x.ticket?.docno || ''}`;
     return (
-        <Dialog open onClose={() => undefined} disableEscapeKeyDown maxWidth="sm" fullWidth data-testid="svc-reminder-popup" sx={{ zIndex: 2000 }}
-            PaperProps={{ sx: { borderRadius: 3, borderTop: '5px solid #7E57C2', boxShadow: '0 16px 48px rgba(30,58,95,.28)' } }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 2.5, pt: 2, pb: 1 }}>
-                <Box sx={{ width: 40, height: 40, borderRadius: '50%', bgcolor: '#EDE7F6', color: '#5E35B1', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <Dialog open onClose={() => undefined} disableEscapeKeyDown maxWidth={false} data-testid="svc-reminder-popup" sx={{ zIndex: 2000 }}
+            PaperProps={{ sx: { borderRadius: '14px', width: 440, maxWidth: 'calc(100% - 32px)', overflow: 'hidden', boxShadow: '0 16px 48px rgba(30,58,95,.28)' } }}>
+            <Box data-testid="svc-reminder-item" data-id={x.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 2.5, py: 1.75, bgcolor: '#5E35B1', color: '#fff' }}>
+                <Box sx={{ width: 40, height: 40, borderRadius: '50%', bgcolor: 'rgba(255,255,255,.18)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                     <AlarmIcon sx={{ animation: `${ring} 1.6s ease-in-out infinite`, '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }} />
                 </Box>
-                <Box sx={{ flex: 1 }}>
-                    <Typography component="h2" sx={{ fontSize: 19, fontWeight: 700, color: BOARD.ink }}>{due.length > 1 ? `${due.length} תזכורות` : 'תזכורת'}</Typography>
-                    <Typography sx={{ fontSize: 12.5, color: SVC.hint }}>החלון נסגר רק ב«אישור» — גם בשאר הלשוניות</Typography>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography sx={{ fontSize: 12.5, opacity: 0.9 }}>{x.fixed ? 'מועד קבוע מראש' : 'תזכורת'} · {when(x.at)}{due.length > 1 ? ` · עוד ${due.length - 1}` : ''}</Typography>
+                    <Typography component="h2" sx={{ fontSize: 17, fontWeight: 700, lineHeight: 1.3 }} data-testid="svc-reminder-title">{title}</Typography>
                 </Box>
             </Box>
-            <DialogContent sx={{ pt: 1, display: 'flex', flexDirection: 'column', gap: 1.25 }}>
-                {due.map(x => (
-                    <Box key={x.id} data-testid="svc-reminder-item" data-id={x.id} sx={{ border: 1, borderColor: '#D1C4E9', borderRadius: '12px', p: 1.75, bgcolor: '#FCFBFE' }}>
-                        <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', mb: 0.5 }}>
-                            <Typography sx={{ fontSize: 12.5, fontWeight: 600, color: '#5E35B1' }}>{when(x.at)}</Typography>
-                            <Pill tone={x.kind === 'task' ? 'blue' : 'navy'}>{x.kind === 'task' ? 'משימה' : 'קריאה ממתינה'}</Pill>
-                            {x.fixed && <Pill tone="navy">מועד קבוע מראש — לבצע עכשיו</Pill>}
-                            {x.task?.priority === 'high' && <Pill tone="red">עדיפות גבוהה</Pill>}
-                            {x.nobody && <Pill tone="amber">אין אחראי — התזכורת לכולם</Pill>}
-                        </Box>
-                        <Typography sx={{ fontSize: 16, fontWeight: 700, color: BOARD.ink }} data-testid="svc-reminder-title">
-                            {x.task ? x.task.title : <>קריאה <bdi dir="ltr">{x.ticket?.docno}</bdi></>}</Typography>
-                        {x.ticket && <Typography sx={{ fontSize: 13, color: BOARD.sub }}>
-                            {x.task && <><bdi dir="ltr">{x.ticket.docno}</bdi> · </>}{[x.ticket.company, x.ticket.details, x.ticket.state_label].filter(Boolean).join(' · ')}</Typography>}
-                        {x.note && <Typography sx={{ fontSize: 14, mt: 1, p: 1, borderRadius: '8px', bgcolor: '#fff', border: 1, borderColor: SVC.rowLine, whiteSpace: 'pre-wrap' }}
-                            data-testid="svc-reminder-note">{x.note}</Typography>}
-                        {!x.note && x.task?.description && <Typography sx={{ fontSize: 13, mt: 0.75, color: 'text.secondary', whiteSpace: 'pre-wrap' }}>{x.task.description}</Typography>}
-                        {x.by && <Typography sx={{ fontSize: 12, color: SVC.hint, mt: 0.75 }}>קבע/ה: {x.by}</Typography>}
-                        <Box sx={{ display: 'flex', gap: 1, mt: 1.5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                            <Button size="small" color="inherit" disabled={busy === x.id} onClick={() => confirm(x, { open: true })} data-testid="svc-reminder-open">
-                                אישור ופתיחה</Button>
-                            {x.can_take && <Button size="small" variant="outlined" disabled={busy === x.id} onClick={() => confirm(x, { take: true })} data-testid="svc-reminder-take">
-                                לקחת אליי</Button>}
-                            <Button variant="contained" disabled={busy === x.id} onClick={() => confirm(x)} data-testid="svc-reminder-ok" sx={{ minWidth: 110 }}>
-                                אישור</Button>
-                        </Box>
-                    </Box>
-                ))}
+            <DialogContent sx={{ px: 2.5, py: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                {x.note && <Typography sx={{ fontSize: 14, p: 1.25, borderRadius: '8px', bgcolor: '#F3EFFA', whiteSpace: 'pre-wrap' }} data-testid="svc-reminder-note">{x.note}</Typography>}
+                {!x.note && x.task?.description && <Typography sx={{ fontSize: 13.5, p: 1.25, borderRadius: '8px', bgcolor: '#F3EFFA', whiteSpace: 'pre-wrap' }}>{x.task.description}</Typography>}
+                <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: BOARD.sub }}>
+                    {x.fixed && <Pill tone="navy">לבצע עכשיו</Pill>}
+                    {x.kind === 'ticket' && <Pill tone="navy">קריאה ממתינה</Pill>}
+                    {x.task?.priority === 'high' && <Pill tone="red">עדיפות גבוהה</Pill>}
+                    {x.ticket && <span>{x.task && <><bdi dir="ltr" style={{ fontFamily: SVC.mono }}>{x.ticket.docno}</bdi> · </>}{[x.ticket.company, x.ticket.details].filter(Boolean).join(' · ')}</span>}
+                </Box>
+                {x.nobody && <Typography sx={{ fontSize: 13, color: BOARD.sub }}>• בלי אחראי — קופץ אצל כל מי שעובד על קריאות</Typography>}
+                {x.by && <Typography sx={{ fontSize: 12, color: SVC.hint }}>קבע/ה: {x.by}</Typography>}
+                <Typography sx={{ fontSize: 12, color: SVC.hint }}>החלון נסגר רק ב«אישור» — וכשמאשרים כאן, הוא נסגר גם בשאר הלשוניות.</Typography>
+                <Box sx={{ display: 'flex', gap: 1, mt: 1, alignItems: 'center' }}>
+                    <Button variant="outlined" color="inherit" disabled={busy === x.id} onClick={() => confirm(x)} data-testid="svc-reminder-ok" sx={{ minWidth: 80, borderColor: '#CFD8DC' }}>אישור</Button>
+                    {x.can_take && <Button variant="outlined" disabled={busy === x.id} onClick={() => confirm(x, { take: true })} data-testid="svc-reminder-take"
+                        sx={{ color: '#5E35B1', borderColor: '#5E35B1', borderWidth: 1.5 }}>לקחת אליי</Button>}
+                    <Box sx={{ flex: 1 }} />
+                    <Button variant="contained" disabled={busy === x.id} onClick={() => confirm(x, { open: true })} data-testid="svc-reminder-open"
+                        sx={{ background: '#5E35B1', boxShadow: 'none', '&:hover': { background: '#4527A0', boxShadow: 'none' } }}>אישור ופתיחה</Button>
+                </Box>
             </DialogContent>
         </Dialog>
     );

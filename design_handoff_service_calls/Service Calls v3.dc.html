@@ -415,10 +415,38 @@
       </sc-if>
 
       <sc-if value="{{ isMyDay }}" hint-placeholder-val="{{ false }}">
-        <div style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:16px;padding-bottom:8px;">
+        <div style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-bottom:8px;">
+          <div style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;padding:10px 12px 10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;flex-direction:column;line-height:1.3;min-width:120px;">
+              <span style="font-size:16px;font-weight:600;">היום שלי</span>
+              <span style="font-size:12.5px;color:#78909C;">יום רביעי, 25.11</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+              <sc-for list="{{ dayChips }}" as="ch" hint-placeholder-count="5">
+                <div onClick="{{ ch.onClick }}" style="height:30px;padding:0 10px;border-radius:15px;border:1px solid {{ ch.border }};background:{{ ch.bg }};display:flex;align-items:center;gap:6px;font-size:13px;cursor:{{ ch.cursor }};white-space:nowrap;" style-hover="border-color:#4FC3F7;">
+                  <span style="font-weight:700;color:{{ ch.fg }};font-variant-numeric:tabular-nums;">{{ ch.value }}</span><span style="color:#546E7A;">{{ ch.label }}</span>
+                </div>
+              </sc-for>
+            </div>
+            <sc-if value="{{ timerOn }}" hint-placeholder-val="{{ true }}">
+              <div style="display:flex;align-items:center;gap:10px;height:40px;padding:0 6px 0 12px;border-radius:10px;background:#FFF8E1;border:1px solid #FFD54F;">
+                <span style="width:8px;height:8px;border-radius:50%;background:#FFB300;flex-shrink:0;"></span>
+                <div onClick="{{ timerOpen }}" style="display:flex;flex-direction:column;line-height:1.25;cursor:pointer;max-width:220px;">
+                  <span style="font-size:12px;color:#8A5A00;"><span style="font-family:'JetBrains Mono',monospace;">{{ timerDocno }}</span> · מ-14:55</span>
+                  <span style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ timerDetails }}</span>
+                </div>
+                <span style="font-size:18px;font-weight:700;color:#8A5A00;font-variant-numeric:tabular-nums;">0:45</span>
+                <div onClick="{{ timerStop }}" title="עצירת הטיימר" style="width:30px;height:30px;border-radius:8px;background:#FFB300;color:#1A2332;display:flex;align-items:center;justify-content:center;font-size:11px;cursor:pointer;">■</div>
+              </div>
+            </sc-if>
+            <sc-if value="{{ timerOff }}" hint-placeholder-val="{{ false }}">
+              <div style="display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;border-radius:10px;border:1px dashed #CFD8DC;font-size:13px;color:#78909C;">אין טיימר רץ · ▶ ליד קריאה מתחיל אותו</div>
+            </sc-if>
+          </div>
+
           <sc-for list="{{ transfersIn }}" as="x" hint-placeholder-count="1">
-            <div style="background:#FFF8E1;border:1px solid #FFD54F;border-radius:12px;padding:12px 16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
-              <div style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:240px;">
+            <div style="background:#FFF8E1;border:1px solid #FFD54F;border-radius:12px;padding:10px 12px 10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <div style="display:flex;flex-direction:column;gap:2px;flex:1;min-width:240px;">
                 <span style="font-weight:600;">{{ x.from }} העביר/ה אליך — ממתינה לקבלה</span>
                 <span style="font-size:13px;color:#546E7A;"><span onClick="{{ x.onOpen }}" style="font-family:'JetBrains Mono',monospace;color:#0277BD;cursor:pointer;">{{ x.docno }}</span> · {{ x.company }} · «{{ x.reason }}»</span>
               </div>
@@ -427,66 +455,101 @@
             </div>
           </sc-for>
 
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;">
-            <sc-for list="{{ dayStats }}" as="s" hint-placeholder-count="4">
-              <div onClick="{{ s.onClick }}" style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:2px;cursor:pointer;" style-hover="box-shadow:0 4px 16px rgba(0,168,232,0.12);">
-                <span style="font-size:13px;color:#546E7A;">{{ s.label }}</span>
-                <span style="font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;">{{ s.value }}</span>
-                <span style="font-size:12px;color:{{ s.subColor }};">{{ s.sub }}</span>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;">
+            <section style="flex:1.5 1 440px;min-width:0;background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+              <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;">
+                <h2 style="margin:0;font-size:16px;font-weight:600;flex:1;">הקריאות שלי</h2>
+                <span style="font-size:13px;color:#546E7A;">{{ myCount }} פתוחות</span>
+                <span onClick="{{ toQueueMine }}" style="font-size:13px;color:#0277BD;cursor:pointer;">בתור ←</span>
               </div>
-            </sc-for>
-          </div>
-
-          <section style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;">
-            <h2 style="margin:0;font-size:16px;font-weight:600;">הזמן שלי היום</h2>
-            <div style="position:relative;height:30px;background:#F5F9FC;border:1px solid #E3F2FD;border-radius:8px;overflow:hidden;">
-              <sc-for list="{{ daySegs }}" as="g" hint-placeholder-count="6">
-                <div title="{{ g.title }}" style="position:absolute;top:{{ g.inset }};bottom:{{ g.inset }};right:{{ g.right }};width:{{ g.width }};background:{{ g.bg }};border-radius:{{ g.radius }};"></div>
-              </sc-for>
-            </div>
-            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#78909C;font-variant-numeric:tabular-nums;">
-              <sc-for list="{{ hours }}" as="h" hint-placeholder-count="6"><span>{{ h }}</span></sc-for>
-            </div>
-            <div style="display:flex;gap:16px;font-size:12px;color:#546E7A;flex-wrap:wrap;">
-              <span style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:2px;background:#00A8E8;"></span>עבודה</span>
-              <span style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:2px;background:#FFB300;"></span>טיימר רץ</span>
-              <span style="display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:2px;background:#FFD54F;"></span>פער של 30 דק׳ ומעלה</span>
-            </div>
-          </section>
-
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:16px;align-items:start;">
-            <section style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;">
-              <div style="display:flex;align-items:center;padding:14px 16px 10px;"><h2 style="margin:0;font-size:16px;font-weight:600;flex:1;">הקריאות שלי</h2><span style="font-size:13px;color:#546E7A;">{{ myCount }} פתוחות</span></div>
-              <sc-for list="{{ myTickets }}" as="m" hint-placeholder-count="4">
-                <div onClick="{{ m.onOpen }}" style="display:flex;align-items:center;gap:10px;padding:10px 16px;border-top:1px solid #EEF4F8;cursor:pointer;background:{{ m.bg }};" style-hover="background:#F5F9FC;">
-                  <div style="width:14px;display:flex;flex-direction:column;align-items:center;gap:3px;">
-                    <sc-if value="{{ m.vip }}" hint-placeholder-val="{{ false }}"><span style="color:#FFB300;font-size:14px;line-height:1;">★</span></sc-if>
-                    <sc-if value="{{ m.replied }}" hint-placeholder-val="{{ false }}"><span style="width:8px;height:8px;border-radius:50%;background:#FF5252;"></span></sc-if>
+              <sc-for list="{{ ticketGroups }}" as="g" hint-placeholder-count="3">
+                <div style="display:flex;flex-direction:column;">
+                  <div style="display:flex;align-items:center;gap:8px;padding:6px 16px;background:#F5F9FC;border-top:1px solid #EEF4F8;font-size:12px;font-weight:600;color:{{ g.color }};">
+                    <span>{{ g.title }}</span><span style="color:#90A4AE;font-weight:500;">{{ g.count }}</span>
                   </div>
-                  <div style="display:flex;flex-direction:column;flex:1;min-width:0;line-height:1.35;">
-                    <span style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ m.details }}</span>
-                    <span style="font-size:12.5px;color:#546E7A;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="font-family:'JetBrains Mono',monospace;font-size:12px;">{{ m.docno }}</span> · {{ m.company }}</span>
-                  </div>
-                  <span style="height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:500;display:flex;align-items:center;white-space:nowrap;background:{{ m.stBg }};color:{{ m.stFg }};">{{ m.stateLabel }}</span>
+                  <sc-for list="{{ g.rows }}" as="m" hint-placeholder-count="2">
+                    <div onClick="{{ m.onOpen }}" style="display:grid;grid-template-columns:10px minmax(0,1fr) auto auto 30px;align-items:center;gap:10px;padding:9px 12px 9px 16px;border-top:1px solid #EEF4F8;cursor:pointer;background:{{ m.bg }};box-shadow:{{ m.edge }};opacity:{{ m.op }};" style-hover="background:#F5F9FC;">
+                      <span title="{{ m.uTitle }}" style="width:8px;height:8px;border-radius:50%;background:{{ m.uColor }};"></span>
+                      <div style="display:flex;flex-direction:column;min-width:0;line-height:1.35;">
+                        <span style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ m.star }}{{ m.details }}</span>
+                        <span style="font-size:12.5px;color:#546E7A;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="font-family:'JetBrains Mono',monospace;font-size:12px;">{{ m.docno }}</span> · {{ m.company }}</span>
+                      </div>
+                      <span style="font-size:12.5px;font-weight:500;color:{{ m.metaColor }};white-space:nowrap;font-variant-numeric:tabular-nums;">{{ m.meta }}</span>
+                      <span style="height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:500;display:flex;align-items:center;white-space:nowrap;background:{{ m.stBg }};color:{{ m.stFg }};">{{ m.stateLabel }}</span>
+                      <div onClick="{{ m.onTimer }}" title="{{ m.timerTitle }}" style="width:28px;height:28px;border-radius:8px;border:1.5px solid {{ m.tBorder }};background:{{ m.tBg }};color:{{ m.tFg }};display:flex;align-items:center;justify-content:center;font-size:10px;" style-hover="background:#E1F5FE;">{{ m.tIcon }}</div>
+                    </div>
+                  </sc-for>
                 </div>
               </sc-for>
             </section>
-            <div style="display:flex;flex-direction:column;gap:16px;">
-              <section style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;">
-                <div style="padding:14px 16px 10px;"><h2 style="margin:0;font-size:16px;font-weight:600;">המשימות שלי</h2></div>
+
+            <div style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:12px;">
+              <section style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+                <div style="padding:12px 16px 8px;display:flex;flex-direction:column;gap:8px;">
+                  <div style="display:flex;align-items:baseline;gap:8px;">
+                    <h2 style="margin:0;font-size:16px;font-weight:600;flex:1;">הזמן שלי היום</h2>
+                    <span style="font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;">{{ dayTotal }}</span>
+                  </div>
+                  <div style="position:relative;height:18px;background:#F5F9FC;border:1px solid #E3F2FD;border-radius:6px;overflow:hidden;">
+                    <sc-for list="{{ daySegs }}" as="g" hint-placeholder-count="6">
+                      <div title="{{ g.title }}" style="position:absolute;top:{{ g.inset }};bottom:{{ g.inset }};right:{{ g.right }};width:{{ g.width }};background:{{ g.bg }};border-radius:{{ g.radius }};"></div>
+                    </sc-for>
+                    <div title="עכשיו 15:40" style="position:absolute;top:0;bottom:0;right:{{ nowPos }};width:2px;background:#1A2332;"></div>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;font-size:11px;color:#90A4AE;font-variant-numeric:tabular-nums;margin-top:-4px;">
+                    <sc-for list="{{ hours }}" as="h" hint-placeholder-count="6"><span>{{ h }}</span></sc-for>
+                  </div>
+                </div>
+                <sc-for list="{{ timeRows }}" as="e" hint-placeholder-count="6">
+                  <div style="display:flex;flex-direction:column;">
+                    <sc-if value="{{ e.isGap }}" hint-placeholder-val="{{ false }}">
+                      <div style="display:flex;align-items:center;gap:10px;padding:7px 16px;border-top:1px solid #EEF4F8;background:#FFFDF5;">
+                        <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#8A5A00;width:84px;flex-shrink:0;">{{ e.range }}</span>
+                        <span style="flex:1;font-size:13px;color:#8A5A00;">פער · {{ e.dur }} בלי זמן רשום</span>
+                        <span onClick="{{ e.onLog }}" style="font-size:13px;font-weight:500;color:#0277BD;cursor:pointer;white-space:nowrap;">רישום זמן…</span>
+                      </div>
+                    </sc-if>
+                    <sc-if value="{{ e.isWork }}" hint-placeholder-val="{{ true }}">
+                      <div onClick="{{ e.onOpen }}" style="display:flex;align-items:center;gap:10px;padding:7px 16px;border-top:1px solid #EEF4F8;cursor:pointer;" style-hover="background:#F5F9FC;">
+                        <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:{{ e.rangeColor }};width:84px;flex-shrink:0;">{{ e.range }}</span>
+                        <div style="flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3;">
+                          <span style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ e.details }}</span>
+                          <span style="font-size:12px;color:#78909C;"><span style="font-family:'JetBrains Mono',monospace;">{{ e.docno }}</span> · {{ e.kind }}</span>
+                        </div>
+                        <span style="font-size:13px;font-weight:500;font-variant-numeric:tabular-nums;color:{{ e.durColor }};">{{ e.dur }}</span>
+                      </div>
+                    </sc-if>
+                  </div>
+                </sc-for>
+              </section>
+
+              <section style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+                <div style="padding:12px 16px 8px;display:flex;align-items:center;"><h2 style="margin:0;font-size:16px;font-weight:600;flex:1;">המשימות שלי</h2><span style="font-size:13px;color:#546E7A;">{{ tasksLeft }} פתוחות</span></div>
                 <sc-for list="{{ myTasks }}" as="k" hint-placeholder-count="3">
-                  <div onClick="{{ k.onOpen }}" style="display:flex;align-items:center;gap:12px;padding:10px 16px;border-top:1px solid #EEF4F8;cursor:pointer;" style-hover="background:#F5F9FC;">
-                    <div style="flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35;">
-                      <span style="color:{{ k.color }};">{{ k.title }}</span>
+                  <div style="display:flex;align-items:center;gap:10px;padding:8px 16px;border-top:1px solid #EEF4F8;">
+                    <div onClick="{{ k.onToggle }}" style="width:18px;height:18px;border-radius:4px;border:1.5px solid {{ k.cBorder }};background:{{ k.cBg }};color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;">{{ k.mark }}</div>
+                    <div onClick="{{ k.onOpen }}" style="flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35;cursor:pointer;">
+                      <span style="font-size:13.5px;color:{{ k.color }};text-decoration:{{ k.deco }};">{{ k.title }}</span>
                       <span style="font-size:12px;color:#78909C;"><span style="font-family:'JetBrains Mono',monospace;">{{ k.docno }}</span>{{ k.req }}</span>
                     </div>
                     <span style="font-size:12.5px;font-weight:500;color:{{ k.dueColor }};white-space:nowrap;">{{ k.due }}</span>
                   </div>
                 </sc-for>
               </section>
-              <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border:1px dashed #CFD8DC;border-radius:12px;font-size:13px;color:#546E7A;">
-                <span style="flex:1;">אין יציאות מתוכננות היום</span><a href="#">ל«היציאה שלי»</a>
-              </div>
+
+              <section style="background:#fff;border:1px solid #E3F2FD;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;">
+                <div style="padding:12px 16px 8px;display:flex;align-items:center;"><h2 style="margin:0;font-size:16px;font-weight:600;flex:1;">היציאות שלי היום</h2><span onClick="{{ toMyRoute }}" style="font-size:13px;color:#0277BD;cursor:pointer;">ל«היציאה שלי» ←</span></div>
+                <sc-for list="{{ myVisits }}" as="v" hint-placeholder-count="1">
+                  <div onClick="{{ v.onOpen }}" style="display:flex;align-items:center;gap:10px;padding:9px 16px;border-top:1px solid #EEF4F8;cursor:pointer;" style-hover="background:#F5F9FC;">
+                    <span style="width:24px;height:24px;border-radius:50%;background:#1E3A5F;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;">{{ v.no }}</span>
+                    <div style="flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35;">
+                      <span style="font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ v.company }} · {{ v.window }}</span>
+                      <span style="font-size:12px;color:#78909C;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ v.address }} · <span style="font-family:'JetBrains Mono',monospace;">{{ v.docno }}</span></span>
+                    </div>
+                    <span style="height:22px;padding:0 8px;border-radius:11px;font-size:12px;font-weight:500;display:flex;align-items:center;background:#E1F5FE;color:#0277BD;white-space:nowrap;">{{ v.status }}</span>
+                  </div>
+                </sc-for>
+              </section>
             </div>
           </div>
         </div>
@@ -680,6 +743,8 @@ const DATA = [
   T('SC26000057', 'מעיין החינוך התורני', 'מחשב בכיתה 4 לא עולה', 'אריה ארמון', '02-622-7781', 'assigned', 'בטיפול טכנאי', ME, false, true, 15, '21.11.26', '11:09'),
   T('SC26000055', A, 'בקשה להרשאות לתיקייה משותפת', 'נעמי ארז', '054-300-8812', 'unassigned', 'לשיבוץ', '', false, false, 180, '20.11.26', '10:17'),
   T('SC26000054', 'פעמית תבניות שיווק בע"מ', 'גיבוי Acronis נכשל', 'אירית', '054-771-2290', 'assigned', 'בטיפול טכנאי', 'ניסים', true, false, 260, '20.11.26', '09:02', { tags: ['גיבוי'] }),
+  T('SC26000053', 'שלמה קפס ניהול בע"מ', 'הגדרת סורק לתיקייה ברשת', 'שרה', '03-555-1180', 'waiting', 'ממתין ללקוח', ME, false, false, null, '19.11.26', '13:20', { followup: true, waitReason: 'ללקוח · עד היום 14:00', due: 'היום 14:00' }),
+  T('SC26000051', 'מעיין החינוך התורני', 'חידוש רישיון אנטי-וירוס', 'אריה ארמון', '02-622-7781', 'waiting', 'ממתין לספק', ME, false, false, null, '18.11.26', '10:05', { waitReason: 'לספק · עד 27.11', due: '27.11' }),
 ];
 const NEW = [
   T('SC26000074', 'פעמית תבניות שיווק בע"מ', 'מסך שני לא מזוהה במחשב החדש', 'אירית', '054-771-2290', 'unassigned', 'לשיבוץ', '', false, false, 115, '24.11.26', '15:02'),
@@ -697,7 +762,7 @@ const now = () => { const d = new Date(); return `היום ${d.getHours()}:${Str
 
 class Component extends DCLogic {
   state = { page: this.props.startPage || 'queue', st: 'unassigned', q: '', open: true, f: {}, sel: {}, card: null, cardTab: 'chat', menu: false, details: false, mf: false, journal: false,
-    over: {}, outbox: { SC26000068: 'failed' }, dlg: null, compose: 'reply', draft: '', sent: {}, notes: {}, tasksDone: { 'SC26000070-0': true }, toast: '', newBanner: true, added: false, timer: false };
+    over: {}, outbox: { SC26000068: 'failed' }, dlg: null, compose: 'reply', draft: '', sent: {}, notes: {}, tasksDone: { 'SC26000070-0': true }, toast: '', newBanner: true, added: false, timer: false, dayTimer: 'SC26000070', filled: {}, dayTasks: {} };
   componentDidMount() {
     this._key = e => { if (e.key !== 'Escape') return; if (this.state.dlg) this.setState({ dlg: null }); else if (this.state.menu) this.setState({ menu: false }); else if (this.state.card) this.setState({ card: null }); };
     window.addEventListener('keydown', this._key);
@@ -716,8 +781,8 @@ class Component extends DCLogic {
     const go = (fl, st) => () => this.set({ page: 'queue', f: fl || {}, st: st == null ? '' : st, q: '', sel: {} });
     const navItems = ['ניהול', 'קריאות שירות', 'תיק לקוח', 'משתמשים', 'מעקב דומיינים', 'פיירוולים', 'Screen-Connect', 'טלפוניה', 'C-Data'].map(l => { const a = l === 'קריאות שירות'; return { label: l, color: a ? '#FFFFFF' : 'rgba(255,255,255,0.9)', weight: a ? 700 : 400, border: a ? '2px solid #00D4FF' : '2px solid transparent' }; });
     const transfersIn = all.filter(r => r.transfer && r.transfer.to === ME);
-    const tabs = [['queue', 'תור הקריאות'], ['myday', 'היום שלי', transfersIn.length], ['dashboard', 'לוח המנהל'], ['boards', 'יציאות, מעבדה והצעות'], ['agreements', 'הסכמי שירות'], ['reports', 'דוחות']]
-      .map(([k, l, b]) => { const a = s.page === k; return { label: l, color: a ? '#0277BD' : '#546E7A', weight: a ? 600 : 500, line: a ? '#00A8E8' : 'transparent', hasBadge: !!b, badge: b, onClick: () => this.set({ page: k }) }; });
+    const tabs = [['queue', 'תור הקריאות'], ['tasks', 'משימות'], ['myday', 'היום שלי', transfersIn.length], ['dashboard', 'לוח המנהל'], ['boards', 'יציאות, מעבדה והצעות'], ['agreements', 'הסכמי שירות'], ['reports', 'דוחות']]
+      .map(([k, l, b]) => { const a = s.page === k; return { label: l, color: a ? '#0277BD' : '#546E7A', weight: a ? 600 : 500, line: a ? '#00A8E8' : 'transparent', hasBadge: !!b, badge: b, onClick: () => k === 'tasks' ? (window.location.href = 'Service Calls Tasks.dc.html') : this.set({ page: k }) }; });
 
     // queue
     const pass = (r, ignoreState) => {
@@ -842,6 +907,8 @@ class Component extends DCLogic {
           run: () => this.patch(d.docno, { owner: v.to, state: 'assigned', transfer: null }, `שובץ ל${v.to}`) },
         release: { title: 'שחרור הקריאה', desc: 'הקריאה חוזרת ל«ממתינה להקצאה» בלי מטפל, והטיימר נעצר. ל-Priority נשלח «לשיבוץ».', fields: [txt('reason', 'סיבה (לא חובה)', '', true)], confirm: 'שחרור', ok: true,
           run: () => this.patch(d.docno, { owner: '', state: 'unassigned', transfer: null }, 'הקריאה שוחררה') },
+        time: { title: 'רישום זמן', desc: `על הפער ${v.from}–${v.to}. אפשר לקצר את הטווח אם רק חלק ממנו היה עבודה.`, fields: [sel('docno', 'קריאה', all.filter(x => x.owner === ME && x.state !== 'closed').map(x => [x.docno, `${x.docno} · ${x.details}`])), sel('kind', 'סוג עבודה', [['עבודה מרחוק', 'עבודה מרחוק'], ['אבחון', 'אבחון'], ['שיחה עם הלקוח', 'שיחה עם הלקוח'], ['ניהול', 'ניהול']]), txt('from', 'משעה', '09:40'), txt('to', 'עד שעה', '10:20'), txt('desc', 'מה נעשה (לא חובה)', '', true)], confirm: 'רישום', ok: !!v.from && !!v.to,
+          run: () => { this.setState(st => ({ filled: { ...st.filled, [v.gap]: { docno: v.docno ||  all.find(x => x.owner === ME && x.state !== 'closed').docno, kind: v.kind || 'עבודה מרחוק' } }, dlg: null })); this.say('הזמן נרשם'); } },
         decline: { title: 'דחיית ההעברה', desc: `התשובה תישלח ל${(rr.transfer || {}).from || ''} בפעמון, והקריאה תישאר אצלו.`, fields: [txt('reason', 'למה לא מקבלים', 'חובה', true)], confirm: 'דחייה', ok: !!(v.reason || '').trim(),
           run: () => this.patch(d.docno, { transfer: null }, 'ההעברה נדחתה') },
       };
@@ -851,9 +918,43 @@ class Component extends DCLogic {
 
     // my day
     const mineOpen = all.filter(t => t.owner === ME && t.state !== 'closed');
-    const segs = [['08:10', '09:40', 'w', 'SC26000060'], ['09:40', '10:20', 'g', 'פער 40 דק׳'], ['10:20', '11:50', 'w', 'SC26000057'], ['11:50', '12:40', 'g', 'פער 50 דק׳'], ['12:40', '14:55', 'w', 'SC26000070'], ['14:55', '15:40', 'r', 'טיימר רץ · SC26000070']];
-    const tm = t => { const [h, m] = t.split(':').map(Number); return (h - 8) * 60 + m; };
-    const daySegs = segs.map(([a, b, k, t]) => ({ right: (tm(a) / 600 * 100) + '%', width: ((tm(b) - tm(a)) / 600 * 100) + '%', bg: { w: '#00A8E8', g: '#FFD54F', r: '#FFB300' }[k], inset: k === 'g' ? '0px' : '4px', radius: k === 'g' ? '0px' : '4px', title: `${a}–${b} · ${t}` }));
+    const byDoc = d => all.find(x => x.docno === d) || {};
+    const mm = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+    const run = s.dayTimer;
+    const entries = [['08:10', '09:40', 'SC26000060', 'עבודה מרחוק'], ['09:40', '10:20', null], ['10:20', '11:50', 'SC26000057', 'אבחון'], ['11:50', '12:40', null], ['12:40', '14:55', 'SC26000070', 'עבודה מרחוק'], ['14:55', '15:40', run || 'SC26000070', 'עבודה מרחוק', !!run]]
+      .map(([a, b, docno, kind, running]) => { const fill = !docno && s.filled[a]; return fill ? { a, b, docno: fill.docno, kind: fill.kind } : { a, b, docno, kind, running, gap: !docno }; });
+    const dur = e => mm(e.b) - mm(e.a);
+    const total = entries.filter(e => !e.gap).reduce((n, e) => n + dur(e), 0);
+    const gapsLeft = entries.filter(e => e.gap);
+    const daySegs = entries.map(e => ({ right: ((mm(e.a) - 480) / 600 * 100) + '%', width: (dur(e) / 600 * 100) + '%', bg: e.gap ? '#FFD54F' : e.running ? '#FFB300' : '#00A8E8', inset: e.gap ? '0px' : '3px', radius: e.gap ? '0px' : '3px', title: e.gap ? `פער ${e.a}–${e.b}` : `${e.a}–${e.running ? 'עכשיו' : e.b} · ${e.docno}` }));
+    const timeRows = entries.slice().reverse().map(e => ({ isGap: !!e.gap, isWork: !e.gap, range: `${e.a}–${e.running ? 'עכשיו' : e.b}`, dur: e.gap ? `${dur(e)} דק׳` : hm(dur(e)), docno: e.docno, kind: e.kind, details: byDoc(e.docno).details || '',
+      rangeColor: e.running ? '#B26A00' : '#546E7A', durColor: e.running ? '#B26A00' : '#1A2332',
+      onOpen: () => e.docno && this.openCard(e.docno), onLog: () => this.dialog('time', '', { gap: e.a, from: e.a, to: e.b, docno: mineOpen[0] && mineOpen[0].docno, kind: 'עבודה מרחוק' }) }));
+    const urg = t => t.vip || (t.sla != null && t.sla < 0) ? 3 : (t.sla != null && t.sla < 60) || t.replied ? 2 : 1;
+    const U = { 1: ['#00C853', 'דחיפות: רגילה'], 2: ['#FFB300', 'דחיפות: בינונית'], 3: ['#FF5252', 'דחיפות: גבוהה'] };
+    const row = (t, meta, metaColor) => { const on = run === t.docno, act = s.card === t.docno;
+      return { docno: t.docno, details: t.details, company: t.company, star: t.vip ? '★ ' : '', stateLabel: ST[t.state].label, stBg: ST[t.state].bg, stFg: ST[t.state].fg,
+        uColor: U[urg(t)][0], uTitle: U[urg(t)][1], meta, metaColor, op: t.state === 'waiting' && !t.followup ? 0.75 : 1,
+        bg: act ? '#E1F5FE' : on ? '#FFFBEB' : '#fff', edge: on ? 'inset -3px 0 0 #FFB300' : act ? 'inset -3px 0 0 #00A8E8' : 'none',
+        tIcon: on ? '■' : '▶', tBg: on ? '#FFB300' : '#fff', tBorder: on ? '#FFB300' : '#B3E5FC', tFg: on ? '#1A2332' : '#0277BD', timerTitle: on ? 'עצירת הטיימר' : 'הפעלת טיימר על הקריאה',
+        onOpen: () => this.openCard(t.docno), onTimer: e => { e.stopPropagation(); this.set({ dayTimer: on ? null : t.docno }); this.say(on ? 'הטיימר נעצר' : `הטיימר רץ על ${t.docno}`); } }; };
+    const used = new Set();
+    const grp = (title, color, pick, meta) => { const l = mineOpen.filter(t => !used.has(t.docno) && pick(t)); l.forEach(t => used.add(t.docno)); return { title, color, count: l.length, rows: l.map(t => row(t, ...meta(t))) }; };
+    const ticketGroups = [
+      grp('הלקוח השיב', '#C62828', t => t.replied && t.docno !== run, () => ['השיב 09:40', '#D32F2F']),
+      grp('מועד מעקב הגיע', '#8A5A00', t => t.followup, t => [`מעקב ${t.due}`, '#B26A00']),
+      grp('לטיפול', '#546E7A', t => t.state !== 'waiting', t => { const x = sla(t.sla); return [t.docno === run ? 'טיימר רץ' : x.short, t.docno === run ? '#B26A00' : x.color]; }),
+      grp('ממתינות', '#546E7A', t => t.state === 'waiting', t => [`עד ${t.due || '—'}`, '#78909C']),
+    ].filter(g => g.count);
+    const tasksRaw = [{ title: 'להחזיר מחשב מתוקן ללקוח', docno: 'SC26000057', req: ' · חובה', due: 'באיחור · 10:00', late: true }, { title: 'לשלוח הצעת מחיר לדיסק', docno: 'SC26000060', req: '', due: 'עד 16:00' }, { title: 'לבדוק גיבוי אחרי החלפה', docno: 'SC26000070', req: '', due: 'מחר' }];
+    const myTasks = tasksRaw.map((k, i) => { const done = !!s.dayTasks[i]; return { ...k, mark: done ? '✓' : '', cBg: done ? '#00A8E8' : '#fff', cBorder: done ? '#00A8E8' : k.late ? '#FF8A80' : '#B0BEC5', deco: done ? 'line-through' : 'none',
+      color: done ? '#78909C' : k.late ? '#C62828' : '#1A2332', dueColor: done ? '#B0BEC5' : k.late ? '#D32F2F' : '#546E7A', onToggle: () => this.set({ dayTasks: { ...s.dayTasks, [i]: !done } }), onOpen: () => this.openCard(k.docno) }; });
+    const lateLeft = tasksRaw.filter((k, i) => k.late && !s.dayTasks[i]).length;
+    const repliedN = mineOpen.filter(t => t.replied).length;
+    const chip = (value, label, hot, onClick) => ({ value, label, fg: hot || '#1A2332', bg: '#fff', border: '#E3F2FD', cursor: onClick ? 'pointer' : 'default', onClick: onClick || (() => {}) });
+    const dayChips = [chip(hm(total), 'רשום היום'), ...(gapsLeft.length ? [chip(gapsLeft.length, 'פערים', '#B26A00')] : []), chip(mineOpen.length, 'קריאות אצלי', null, go({ mine: true }, '')),
+      ...(repliedN ? [chip(repliedN, 'הלקוח השיב', '#D32F2F', go({ mine: true, replied: true }, ''))] : []), ...(lateLeft ? [chip(lateLeft, 'משימה באיחור', '#D32F2F')] : []), chip(1, 'יציאה', null, () => this.set({ page: 'boards' }))];
+    const rt = run ? byDoc(run) : null;
 
     // dashboard
     const open = all.filter(t => t.state !== 'closed');
@@ -919,16 +1020,12 @@ class Component extends DCLogic {
       hasToast: !!s.toast, toast: s.toast,
 
       transfersIn: transfersIn.map(t => ({ docno: t.docno, company: t.company, from: t.transfer.from, reason: t.transfer.reason, onOpen: () => this.openCard(t.docno), onAccept: () => this.patch(t.docno, { owner: ME, transfer: null }, 'הקריאה אצלך'), onDecline: () => this.dialog('decline', t.docno) })),
-      dayStats: [
-        { label: 'זמן רשום היום', value: '5:20', sub: '2 פערים', subColor: '#B26A00', onClick: () => {} },
-        { label: 'קריאות פתוחות אצלי', value: String(mineOpen.length), sub: `${mineOpen.filter(t => t.replied).length} — הלקוח השיב`, subColor: '#D32F2F', onClick: go({ mine: true }, '') },
-        { label: 'משימות פתוחות', value: '3', sub: '1 באיחור', subColor: '#D32F2F', onClick: () => {} },
-        { label: 'יציאות היום', value: '0', sub: 'אין מתוכננות', subColor: '#78909C', onClick: () => this.set({ page: 'boards' }) },
-      ],
-      daySegs, hours: ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00'],
-      myCount: mineOpen.length,
-      myTickets: mineOpen.map(t => ({ docno: t.docno, details: t.details, company: t.company, vip: t.vip, replied: t.replied, stateLabel: ST[t.state].label, stBg: ST[t.state].bg, stFg: ST[t.state].fg, bg: s.card === t.docno ? '#E1F5FE' : '#fff', onOpen: () => this.openCard(t.docno) })),
-      myTasks: [{ title: 'להחזיר מחשב מתוקן ללקוח', docno: 'SC26000057', req: ' · חובה', due: 'באיחור · 10:00', dueColor: '#D32F2F', color: '#C62828' }, { title: 'לשלוח הצעת מחיר לדיסק', docno: 'SC26000060', req: '', due: 'עד 16:00', dueColor: '#546E7A', color: '#1A2332' }, { title: 'לבדוק גיבוי אחרי החלפה', docno: 'SC26000070', req: '', due: 'מחר', dueColor: '#546E7A', color: '#1A2332' }].map(k => ({ ...k, onOpen: () => this.openCard(k.docno) })),
+      dayChips, daySegs, timeRows, dayTotal: hm(total), nowPos: ((mm('15:40') - 480) / 600 * 100) + '%', hours: ['08', '10', '12', '14', '16', '18'],
+      myCount: mineOpen.length, ticketGroups, toQueueMine: go({ mine: true }, ''),
+      timerOn: !!rt, timerOff: !rt, timerDocno: run || '', timerDetails: rt ? rt.details : '', timerOpen: () => run && this.openCard(run), timerStop: () => { this.set({ dayTimer: null }); this.say('הטיימר נעצר · 0:45 נרשמו'); },
+      myTasks, tasksLeft: tasksRaw.filter((k, i) => !s.dayTasks[i]).length,
+      myVisits: [{ no: 1, company: 'מעיין החינוך התורני', window: '16:00–17:00', address: 'הרב קוק 8, ירושלים', docno: 'SC26000057', status: 'מתוכנן', onOpen: () => this.openCard('SC26000057') }],
+      toMyRoute: () => this.set({ page: 'boards' }),
 
       alertTiles, flowTiles, decide, decideCount: decide.length, team, companies,
       journalOpen: s.journal, journalArrow: s.journal ? '▴' : '▾', toggleJournal: () => this.set({ journal: !s.journal }), journal,

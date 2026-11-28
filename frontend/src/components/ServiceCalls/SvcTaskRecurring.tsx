@@ -6,9 +6,9 @@
  */
 import React, { useEffect, useState } from 'react';
 import {
-    Alert, Autocomplete, Box, Button, Chip, CircularProgress, FormControlLabel, MenuItem, Paper, Switch, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+    Alert, Autocomplete, Box, Button, CircularProgress, FormControlLabel, IconButton, MenuItem, Paper, Switch, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
-import { Add as AddIcon, ChecklistRtl as CheckIcon, EditOutlined as EditIcon, PriorityHigh as HighIcon } from '@mui/icons-material';
+import { Add as AddIcon, EditOutlined as EditIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcTaskCheck, SvcTaskRecurrence, SvcTaskRecurrenceIn, SvcTaskRecurrences } from '../../types/serviceCalls';
@@ -16,14 +16,16 @@ import { apiErrorText } from '../../utils/passwords';
 import { SvcActionDialog } from './SvcActionDialog';
 import { ChecklistEditor } from './SvcTaskParts';
 import { SVC, cardSx } from './svcStyle';
+import { Avatar } from './SvcBoardUi';
+import { BOARD } from './svcBoards';
+import { when } from './svcTasks';
 
 type Every = 'day' | 'week' | 'month';
 type Person = { id: string; name: string; access: boolean };
 
 const EVERY: Record<Every, string> = { day: 'כל יום', week: 'כל שבוע', month: 'כל חודש' };
 const DAYS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
-const TONE = '#2E7D32';
-const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '');
+const EVERY_SHORT: Record<Every, string> = { day: 'יומי', week: 'שבועי', month: 'חודשי' };
 
 /** what the API takes, from a row as it is (the checklist goes as its items' texts) */
 const toIn = (r: SvcTaskRecurrence): SvcTaskRecurrenceIn => ({
@@ -53,48 +55,54 @@ export const TaskRecurringView: React.FC = () => {
     return (
         <Box data-testid="svc-rec">
             {!data.enabled && <Alert severity="info" sx={{ mb: 1.5 }}>משימות קבועות כבויות בהגדרות המודול (לשונית «משימות»).</Alert>}
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
-                <Typography sx={{ flex: 1, minWidth: 220, fontSize: 13.5, color: 'text.secondary' }}>
-                    משימה שחוזרת לבד — כל יום, כל שבוע או כל חודש, בשעה שנקבעה, עם האחראי ורשימת התיוג שלה.
-                </Typography>
-                {data.can_create && <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={() => setForm('new')} data-testid="svc-rec-new">
-                    משימה קבועה חדשה</Button>}
-            </Box>
             <Paper variant="outlined" sx={{ ...cardSx, overflow: 'hidden' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 2, py: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: SVC.border }}>
+                    <Box sx={{ flex: 1, minWidth: 220 }}>
+                        <Typography sx={{ fontSize: 15, fontWeight: 700, color: BOARD.ink }}>משימות קבועות</Typography>
+                        <Typography sx={{ fontSize: 12.5, color: SVC.hint }}>בכל מועד נוצרת משימה חדשה עם הכותרת, רשימת התיוג, העדיפות ולמי. שעון ישראל.</Typography>
+                    </Box>
+                    {data.can_create && <Button variant="outlined" size="small" startIcon={<AddIcon />} onClick={() => setForm('new')} data-testid="svc-rec-new">
+                        משימה קבועה חדשה</Button>}
+                </Box>
                 {data.items.length === 0 && <Typography sx={{ p: 2, fontSize: 13.5, color: 'text.secondary' }}>אין עדיין משימות קבועות.</Typography>}
                 {data.items.map((r, i) => (
-                    <Box key={r.id} data-testid="svc-rec-row" data-active={r.active ? '1' : '0'} sx={{ display: 'flex', gap: 1.25, alignItems: 'flex-start', py: 1.1, px: 1.5,
-                        borderInlineStart: `3px solid ${r.active ? TONE : SVC.border}`, borderTop: i ? `1px solid ${SVC.rowLine}` : 0, opacity: r.active ? 1 : 0.6 }}>
-                        <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
-                                {r.priority === 'high' && <Tooltip title="עדיפות גבוהה"><HighIcon sx={{ fontSize: 17, color: 'error.main' }} /></Tooltip>}
-                                <Typography sx={{ fontSize: 14, fontWeight: 600 }} data-testid="svc-rec-title-text">{r.title}</Typography>
-                                <Chip size="small" label={r.describe} sx={{ height: 20, fontSize: 11.5, color: r.active ? TONE : 'text.secondary', bgcolor: 'transparent',
-                                    border: `1px solid ${r.active ? TONE : SVC.hint}` }} data-testid="svc-rec-describe" />
-                                {!!r.checklist.length && <Tooltip title="רשימת תיוג — כמה פריטים"><Chip size="small" icon={<CheckIcon sx={{ fontSize: 14 }} />} label={r.checklist.length}
-                                    variant="outlined" sx={{ height: 20, fontSize: 11.5 }} /></Tooltip>}
-                            </Box>
-                            {r.description && <Typography sx={{ fontSize: 13, color: 'text.secondary', whiteSpace: 'pre-wrap', mt: 0.25, display: '-webkit-box', WebkitLineClamp: 2,
-                                WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{r.description}</Typography>}
-                            <Typography component="div" sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.25, display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'baseline' }}>
-                                <span>{r.assignee || 'המנהל התורן'}</span>
-                                {r.company && <span>· {r.company}</span>}
-                                {r.active ? <span data-testid="svc-rec-next">· הבאה: {r.next_at ? dt(r.next_at) : '—'}</span>
-                                    : <Box component="span" sx={{ color: 'warning.dark' }} data-testid="svc-rec-next">· מושהית</Box>}
-                                {r.due_hours > 0 && <span>· מועד: {r.due_hours} שעות אחרי שנוצרה</span>}
-                                {r.created_by && <span>· נוצרה ע״י {r.created_by}</span>}
+                    <Box key={r.id} data-testid="svc-rec-row" data-active={r.active ? '1' : '0'} onClick={r.can ? () => setForm(r) : undefined}
+                        sx={{ display: 'flex', gap: 1.5, alignItems: 'center', py: 1.25, px: 2, borderTop: i ? `1px solid ${SVC.rowLine}` : 0, cursor: r.can ? 'pointer' : 'default',
+                            '&:hover': r.can ? { bgcolor: SVC.elevated } : undefined }}>
+                        <Box sx={{ width: 44, height: 44, borderRadius: '10px', bgcolor: r.active ? SVC.sky : '#F1F4F8', color: r.active ? '#0277BD' : SVC.hint, flexShrink: 0,
+                            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', lineHeight: 1.1 }}>
+                            <Typography sx={{ fontSize: 10.5, fontWeight: 500 }}>{EVERY_SHORT[r.every]}</Typography>
+                            <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{r.at_time}</Typography>
+                        </Box>
+                        <Box sx={{ flex: 1, minWidth: 0, opacity: r.active ? 1 : 0.65 }}>
+                            <Typography sx={{ fontSize: 14, fontWeight: 600, color: BOARD.ink }} data-testid="svc-rec-title-text">{r.title}</Typography>
+                            <Typography component="div" sx={{ fontSize: 12.5, color: BOARD.sub, mt: 0.25, display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                                <span data-testid="svc-rec-describe">{r.describe}</span>
+                                {r.due_hours > 0 && <span>• מועד: {r.due_hours} שעות אחרי</span>}
+                                {!!r.checklist.length && <span>• רשימת תיוג {r.checklist.length}</span>}
+                                {r.company && <span>• {r.company}</span>}
+                                {r.priority === 'high' && <Box component="span" sx={{ color: 'error.main', fontWeight: 600 }}>• עדיפות גבוהה</Box>}
                             </Typography>
                         </Box>
-                        {r.can && <>
-                            <FormControlLabel sx={{ m: 0, flexShrink: 0 }} label={<Typography sx={{ fontSize: 13 }}>פעילה</Typography>}
-                                control={<Switch size="small" checked={r.active} disabled={busy === r.id} onChange={e => setActive(r, e.target.checked)} data-testid="svc-rec-active"
-                                    inputProps={{ 'aria-label': `פעילה — ${r.title}` }} />} />
-                            <Button size="small" startIcon={<EditIcon />} onClick={() => setForm(r)} data-testid="svc-rec-edit" sx={{ flexShrink: 0 }}>עריכה</Button>
-                        </>}
+                        <Box sx={{ width: 120, flexShrink: 0, opacity: r.active ? 1 : 0.65 }} data-testid="svc-rec-next">
+                            <Typography sx={{ fontSize: 11.5, color: SVC.hint }}>{r.active ? 'הבאה' : 'עצורה'}</Typography>
+                            <Typography sx={{ fontSize: 13, fontWeight: 600, color: BOARD.ink }}>{r.active && r.next_at ? when(r.next_at) : '—'}</Typography>
+                        </Box>
+                        <Box sx={{ width: 150, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.75, opacity: r.active ? 1 : 0.65 }}>
+                            <Avatar name={r.assignee || 'המנהל התורן'} size={22} />
+                            <Typography noWrap sx={{ fontSize: 13 }}>{r.assignee || 'המנהל התורן'}</Typography>
+                        </Box>
+                        {r.can ? <FormControlLabel sx={{ m: 0, flexShrink: 0 }} onClick={e => e.stopPropagation()} label={<Typography sx={{ fontSize: 13, color: BOARD.sub }}>פעילה</Typography>}
+                            control={<Switch size="small" checked={r.active} disabled={busy === r.id} onChange={e => setActive(r, e.target.checked)} data-testid="svc-rec-active"
+                                inputProps={{ 'aria-label': `פעילה — ${r.title}` }} />} />
+                            : <Typography sx={{ fontSize: 13, color: SVC.hint, flexShrink: 0 }}>{r.active ? 'פעילה' : 'עצורה'}</Typography>}
+                        {r.can && <Tooltip title="עריכה"><IconButton size="small" onClick={e => { e.stopPropagation(); setForm(r); }} data-testid="svc-rec-edit" aria-label={`עריכה — ${r.title}`}>
+                            <EditIcon fontSize="small" /></IconButton></Tooltip>}
                     </Box>
                 ))}
+                <Typography sx={{ fontSize: 12, color: SVC.hint, px: 2, py: 1.25, borderTop: 1, borderColor: SVC.rowLine }}>
+                    משימה קבועה לא נמחקת — «פעילה» כבוי עוצר אותה. שינוי — מי שיצר או המנהל התורן.</Typography>
             </Paper>
-            <Typography sx={{ fontSize: 12, color: SVC.hint, mt: 1 }}>המשימות נוצרות לבד בשעה שנקבעה; אף פעם לא נמחקות — «פעילה» כבוי עוצר אותן.</Typography>
             {form && <RecurringForm row={form === 'new' ? undefined : form} days={days} onClose={() => setForm(null)}
                 onSaved={x => { setForm(null); setData(x); }} />}
         </Box>

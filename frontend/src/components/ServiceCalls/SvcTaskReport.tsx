@@ -5,12 +5,13 @@
  */
 import React, { useEffect, useState } from 'react';
 import {
-    Alert, Box, CircularProgress, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, ToggleButton, ToggleButtonGroup, Typography,
+    Alert, Box, CircularProgress, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography,
 } from '@mui/material';
 import { api } from '../../api/client';
 import type { SvcTaskReport } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { SVC, cardSx } from './svcStyle';
+import { BoardSeg } from './SvcBoardUi';
 
 const PERIODS: Record<number, string> = { 7: 'שבוע', 30: '30 יום', 90: 'רבעון', 365: 'שנה' };
 const DEFAULT_DAYS = 30;
@@ -23,7 +24,7 @@ const Num: React.FC<{ v: number | null | undefined; suffix?: string; bad?: boole
 );
 
 const Tile: React.FC<{ label: string; v: number | null; suffix?: string; bad?: boolean; testid: string }> = ({ label, v, suffix, bad, testid }) => (
-    <Paper variant="outlined" sx={{ ...cardSx, px: 2, py: 1.25, minWidth: 130, flex: '1 1 130px', borderColor: bad && v ? SVC.bad : SVC.border }} data-testid={testid}>
+    <Paper variant="outlined" sx={{ ...cardSx, px: 2, py: 1.25, minWidth: 130, flex: '1 1 130px', borderColor: bad && v ? '#FFCDD2' : SVC.border, bgcolor: bad && v ? '#FFF5F5' : undefined }} data-testid={testid}>
         <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{label}</Typography>
         <Typography sx={{ fontSize: 22, fontWeight: 700, color: bad && v ? SVC.bad : 'text.primary' }}>
             {v === null ? '—' : <bdi dir="ltr">{v}{suffix}</bdi>}
@@ -51,15 +52,13 @@ export const TaskReportView: React.FC = () => {
         <Box data-testid="svc-task-report">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
                 <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>תקופה</Typography>
-                <ToggleButtonGroup size="small" exclusive value={days} onChange={(_, v: number | null) => { if (v) setDays(v); }} aria-label="תקופה"
-                    data-testid="svc-task-report-days">
-                    {options.map(d => <ToggleButton key={d} value={d} sx={{ px: 1.5, py: 0.25 }} data-testid={`svc-task-report-days-${d}`}>{PERIODS[d] || `${d} יום`}</ToggleButton>)}
-                </ToggleButtonGroup>
+                <BoardSeg tabs={options.map(d => ({ key: String(d), label: PERIODS[d] || `${d} יום` }))} value={String(days)} onChange={k => setDays(Number(k))}
+                    testid="svc-task-report-days" prefix="svc-task-report-days" />
             </Box>
             {current?.err && <Alert severity="error">{current.err}</Alert>}
             {!current && <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress /></Box>}
             {data && <>
-                <Box sx={{ display: 'flex', gap: 1.25, flexWrap: 'wrap', mb: 2 }} data-testid="svc-task-report-total">
+                <Box sx={{ display: 'grid', gap: 1.25, gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(6, 1fr)' }, mb: 2 }} data-testid="svc-task-report-total">
                     <Tile label="נוצרו" v={data.total.made} testid="svc-task-report-made" />
                     <Tile label="טופלו" v={data.total.done} testid="svc-task-report-done" />
                     <Tile label="בזמן" v={data.total.on_time_pct} suffix="%" testid="svc-task-report-ontime" />
@@ -67,8 +66,8 @@ export const TaskReportView: React.FC = () => {
                     <Tile label="פתוחות" v={data.total.open} testid="svc-task-report-open" />
                     <Tile label="באיחור עכשיו" v={data.total.late} bad testid="svc-task-report-late" />
                 </Box>
-                <Typography sx={{ fontSize: 15, fontWeight: 600, mb: 0.75 }}>לפי אחראי</Typography>
                 <TableContainer component={Paper} variant="outlined" sx={{ ...cardSx, mb: 2 }}>
+                    <Typography sx={{ fontSize: 15, fontWeight: 700, px: 2, py: 1.5 }}>לפי אחראי</Typography>
                     <Table size="small" data-testid="svc-task-report-people">
                         <TableHead><TableRow>
                             <TableCell sx={headSx}>אחראי</TableCell><TableCell sx={headSx}>פתוחות</TableCell><TableCell sx={headSx}>באיחור</TableCell>
@@ -89,8 +88,8 @@ export const TaskReportView: React.FC = () => {
                         </TableBody>
                     </Table>
                 </TableContainer>
-                <Typography sx={{ fontSize: 15, fontWeight: 600, mb: 0.75 }}>לפי סוג</Typography>
                 <TableContainer component={Paper} variant="outlined" sx={{ ...cardSx, mb: 1.5 }}>
+                    <Typography sx={{ fontSize: 15, fontWeight: 700, px: 2, py: 1.5 }}>לפי סוג</Typography>
                     <Table size="small" data-testid="svc-task-report-kinds">
                         <TableHead><TableRow>
                             <TableCell sx={headSx}>סוג</TableCell><TableCell sx={headSx}>נוצרו</TableCell><TableCell sx={headSx}>טופלו</TableCell>

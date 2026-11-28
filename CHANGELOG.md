@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.55.0] - 2026-11-28
+
+- **Deploy:** backend first (migration `y3c5e7g9i1k4` — `svc_tasks.due_mode`, `svc_reminders.auto`; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged.
+
+### Changed
+- «משימות» follows the owner's «Service Calls Tasks» handoff (design_handoff_service_calls/README.md §14, `Service Calls Tasks.dc.html`): «סוג:» / «של:» as compact dropdown buttons (blue while set), sticky group headers, the whole row opens the task window, a sub-task's «טופל» is a small ✓ (40px indent), a footer line; the task window 1040px — crumbs with the title, the state pill with its dot, title 22/700, the module link under it, a result banner when closed, the description as text, files with a type badge, «הכול / רק תגובות» and the composer with the avatar; the side on #F8FAFC — «טופל» full width, «עריכה» / «ביטול המשימה», «עמודה» and «עדיפות» as segments, the reminder as a dashed purple card; the new-task form — templates as chips, «למי» as the chip + «אליי», «עדיפות» as a segment; «טופל» — «איך נסגרה» as chips; the reminder pop-up — a purple header, one at a time, «אישור» / «לקחת אליי» / «אישור ופתיחה»; the reminder dialog's quick times as purple pills; «משימות קבועות» as one list card (a 44px tile «יומי / שבועי / חודשי» + time, «הבאה», whose, «פעילה», the row opens the edit); «דוחות» — the period as a segmented control, six tiles in a row, the titles inside the tables' cards.
+
 ### Added
 - Tasks, «עד תאריך» / «מועד קבוע מראש» (owner 2026-11-28: «не до определённого числа, а в конкретное число и время — например перезагрузить терминальный сервер 10.12.26 в 18:30»): every date of a task (the new / edit form, the task's window, the ticket card's «עוד פרטים», the bulk «מועד…», a ticket's «המתנה») is either «until» or a fixed moment. A fixed moment shows in purple «📌 ב-…» («עבר המועד» after it) and pops up at that moment for whose the task is, like «תזכורת» (an `auto` reminder kept equal to the due; a person's own «תזכורת» stays beside it; «עד תאריך» / closing the task cancels it, reopening brings it back). A ticket's «המתנה» with «מועד קבוע מראש» always sets the pop-up; with «עד תאריך» the «חלון תזכורת» switch is off by default. Migration `y3c5e7g9i1k4` (`svc_tasks.due_mode`, `svc_reminders.auto`).
 
