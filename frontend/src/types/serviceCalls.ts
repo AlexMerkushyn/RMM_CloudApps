@@ -76,7 +76,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     /** every phone of the contact (owner 2026-11-28): the employee's mobile, the ticket's, work, own «טלפון» fields — each once */
     contact_phones?: { which: string; label: string; number: string }[]; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
-    wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
+    wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; reminder?: SvcReminderRef | null; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
     task_features?: SvcTaskFeatures; checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; procedures_access?: 'ok' | 'no_right' | 'no_company'; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
@@ -168,12 +168,21 @@ export interface SvcTv {
 export interface SvcTaskRow { id: number; title: string; assignee: string | null; mine: boolean; due_at: string | null; required: boolean; done_at: string | null; done_by: string | null; late: boolean;
     kind?: string; kind_label?: string; description?: string | null; outcome?: string | null; outcome_label?: string; resolution?: string | null; assignee_how?: string;
     assignee_id?: string | null; assigned_id?: string | null; priority?: 'normal' | 'high'; status?: SvcTaskStatus; parent_id?: number | null;
-    checklist_total?: number; checklist_done?: number }
+    checklist_total?: number; checklist_done?: number; reminder?: SvcReminderRef | null; can?: boolean }
+/** «תזכורת» still to come (owner 2026-11-28, 3rd round; backend task_reminders.py) */
+export interface SvcReminderRef { id: number; at: string; note: string | null }
+/** a pop-up due now (GET /service-calls/tasks/reminders/mine) */
+export interface SvcReminderDue {
+    id: number; at: string; note: string | null; by: string | null; kind: 'task' | 'ticket'; nobody: boolean; can_take: boolean; open: string;
+    task: { id: number; title: string; description: string | null; priority: 'normal' | 'high' } | null;
+    ticket: { docno: string; company: string | null; details: string | null; state_label: string } | null;
+}
+export interface SvcRemindersMine { due: SvcReminderDue[]; next: { id: number; at: string }[]; enabled: boolean }
 /** «משימות», 2nd round (owner 2026-11-28): the board's columns of an open task, its checklist, the parts that can be switched off */
 export type SvcTaskStatus = 'new' | 'doing' | 'waiting';
 export interface SvcTaskCheck { id: string; text: string; done: boolean; by: string | null; at: string | null }
 export interface SvcTaskFeatures { kanban: boolean; bulk: boolean; comments: boolean; files: boolean; checklists: boolean; subtasks: boolean; templates: boolean;
-    recurring: boolean; reports: boolean; company_tab: boolean; card_assign: boolean }
+    recurring: boolean; reports: boolean; company_tab: boolean; card_assign: boolean; reminders?: boolean }
 /** «משימות» (owner 2026-11-28, backend services/service_calls/tasks.py) — a task of the tasks page / «היום שלי» */
 export interface SvcTask {
     id: number; kind: string; kind_label: string; auto: boolean; title: string; description: string | null; priority: 'normal' | 'high';
@@ -185,6 +194,8 @@ export interface SvcTask {
     docno?: string | null;
     status: SvcTaskStatus; parent_id: number | null; checklist: SvcTaskCheck[]; checklist_done: number; subtasks: number; subtasks_open: number;
     escalated_at: string | null; recurrence_id: number | null; link: { to: string; label: string } | null;
+    /** 3rd round: the reminder still to come, a sub-task's main task, a main task's sub-tasks (the list only) */
+    reminder?: SvcReminderRef | null; parent?: { id: number; title: string } | null; children?: SvcTask[];
 }
 export type SvcTaskScope = 'mine' | 'open' | 'nobody' | 'created' | 'late' | 'archive';
 export interface SvcTaskList {
@@ -227,6 +238,7 @@ export interface SvcTaskOptions {
     features: SvcTaskFeatures; statuses: Record<SvcTaskStatus, string>;
     digest: { enabled: boolean; hour: number; days: number[]; late: boolean; today: boolean; new: boolean; skip_empty: boolean };
     escalation: { enabled: boolean; hours: number; to: string; reassign: boolean; email: boolean };
+    reminders?: { nobody: 'all' | 'manager'; days: number };
 }
 export interface SvcTemplateRow { id: number; title: string; body: string; active: boolean; updated_by: string | null }
 export interface SvcMyDay {

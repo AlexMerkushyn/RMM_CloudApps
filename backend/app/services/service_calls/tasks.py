@@ -281,6 +281,8 @@ async def resolve(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Us
         raise ActionError(403, "רק מי שהמשימה שלו, מי שיצר אותה, מטפל הקריאה או המנהל התורן")
     note = (note or "").strip()[:TEXT_MAX]
     k.done_at, k.done_by, k.done_by_id, k.outcome, k.resolution = _now(), user.username, user.id, "done", note or None
+    from app.services.service_calls import task_reminders
+    await task_reminders.drop_closed(db, k.id)
     _event(db, k, user, "task_done", {**({"note": note[:200]} if note else {})})
     history(db, k, user, "טופל" + (f": {note[:300]}" if note else "") + (" (וגם הקריאה נסגרה)" if close_ticket and t is not None and t.state not in CLOSED else ""))
     out = None
@@ -304,6 +306,8 @@ async def cancel(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Use
         raise ActionError(403, "רק מי שהמשימה שלו, מי שיצר אותה, מטפל הקריאה או המנהל התורן")
     reason = (reason or "").strip()[:TEXT_MAX]
     k.done_at, k.done_by, k.done_by_id, k.outcome, k.resolution = _now(), user.username, user.id, "cancelled", reason or None
+    from app.services.service_calls import task_reminders
+    await task_reminders.drop_closed(db, k.id)
     _event(db, k, user, "task_cancel", {**({"note": reason[:200]} if reason else {})})
     history(db, k, user, "בוטלה" + (f": {reason[:300]}" if reason else ""))
     await db.commit()
@@ -569,11 +573,27 @@ async def listing(db: AsyncSession, user: User, scope: str = "mine", kind: str =
     names = await _names(db, {x for k, t, _ in rows for x in (k.assignee_id, k.created_by, k.done_by_id, t.owner_id if t else None, duty) if x})
     manager = await is_manager(db, user)
     subs = await sub_counts(db, [k.id for k, _, _ in rows])
+
+    def can_of(k, t, who):
+        return user.id in (who, k.created_by) or (t is not None and t.owner_id == user.id) or manager or (who is None and all_rights)
+
     items = []
     for k, t, cname in rows:
         who, how = effective(k, t, duty)
-        items.append(row(k, t, cname, names, who, how, now, can=(user.id in (who, k.created_by) or (t is not None and t.owner_id == user.id)
-                                                                   or manager or (who is None and all_rights)), subs=subs))
+        items.append(row(k, t, cname, names, who, how, now, can=can_of(k, t, who), subs=subs))
+    # 3rd round (owner 2026-11-28): a main task carries its sub-tasks (all of them, whatever the tab) — the list shows them under it
+    children: dict = {}
+    parents = [x["id"] for x in items if not x["parent_id"] and x["subtasks"]]
+    if parents and all_rights:
+        crows = (await db.execute(base.where(SvcTask.parent_id.in_(parents))
+                                  .order_by(SvcTask.done_at.isnot(None), SvcTask.created_at))).all()
+        cnames = await _names(db, {x for k, t, _ in crows for x in (k.assignee_id, k.created_by, k.done_by_id, t.owner_id if t else None, duty) if x})
+        for k, t, cname in crows:
+            who, how = effective(k, t, duty)
+            children.setdefault(k.parent_id, []).append(row(k, t, cname, cnames, who, how, now, can=can_of(k, t, who)))
+    await decorate(db, items + [c for cs in children.values() for c in cs])
+    for x in items:
+        x["children"] = children.get(x["id"], [])
     opt = await options(db)
     return {"items": items, "counts": counts, "kinds": KINDS, "outcomes": OUTCOMES, "priorities": PRIORITIES, "scope": scope,
             "limit": LIST_MAX, "close_codes": cfg.CLOSE_CODES, "statuses": opt["statuses"], "features": opt["features"]}
@@ -597,7 +617,7 @@ def row(k: SvcTask, t: Optional[SvcTicket], cname: Optional[str], names: dict, w
         subs: Optional[dict] = None) -> dict:
     cl = k.checklist or []
     sub = (subs or {}).get(k.id) or {}
-    return {"status": k.status or "new", "parent_id": k.parent_id, "checklist": cl,
+    return {"status": k.status or "new", "parent_id": k.parent_id, "parent": None, "reminder": None, "checklist": cl,
             "checklist_done": sum(1 for i in cl if i.get("done")), "subtasks": sub.get("all", 0), "subtasks_open": sub.get("open", 0),
             "escalated_at": _iso(k.escalated_at), "recurrence_id": k.recurrence_id, "link": _link(k), "call_id": None,
             "id": k.id, "kind": k.kind, "kind_label": KINDS.get(k.kind, k.kind), "auto": k.kind in AUTO_KINDS, "title": k.title,
@@ -609,6 +629,18 @@ def row(k: SvcTask, t: Optional[SvcTicket], cname: Optional[str], names: dict, w
             "ticket": ({"docno": t.docno, "details": t.details, "state": t.state, "state_label": cfg.label_of(t), "closed": t.state in CLOSED,
                         "company": t.cust_des} if t is not None else None),
             "can": can}
+
+
+async def decorate(db: AsyncSession, items: list) -> list:
+    """Rows → + `reminder` (the one still to come) and `parent` ({id, title} of a sub-task's main task) — two queries for all."""
+    from app.services.service_calls import task_reminders
+    rems = await task_reminders.active_for(db, [x["id"] for x in items])
+    pids = {x["parent_id"] for x in items if x.get("parent_id")}
+    titles = {k.id: k.title for k in (await db.execute(select(SvcTask).where(SvcTask.id.in_(pids)))).scalars()} if pids else {}
+    for x in items:
+        x["reminder"] = rems.get(x["id"])
+        x["parent"] = {"id": x["parent_id"], "title": titles.get(x["parent_id"], "")} if x.get("parent_id") else None
+    return items
 
 
 async def sub_counts(db: AsyncSession, ids) -> dict:
@@ -659,4 +691,4 @@ async def my_open(db: AsyncSession, user: User, limit: int = 100) -> list[dict]:
     for k, t, cname in rows:
         who, how = effective(k, t, duty)
         out.append(row(k, t, cname, names, who, how, now, can=True, subs=subs))
-    return out
+    return await decorate(db, out)

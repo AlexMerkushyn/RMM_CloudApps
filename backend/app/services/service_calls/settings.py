@@ -342,7 +342,7 @@ TASK_SOURCE_DEFAULTS = {"acronis": {"assignee": "", "priority": "high", "stale_d
 M365_SEVERITIES = ("high", "medium", "low")
 # - the parts of the module, each a switch;
 TASK_FEATURES = {"kanban": True, "bulk": True, "comments": True, "files": True, "checklists": True, "subtasks": True, "templates": True,
-                 "recurring": True, "reports": True, "company_tab": True, "card_assign": True}
+                 "recurring": True, "reports": True, "company_tab": True, "card_assign": True, "reminders": True}
 # - the board's columns (an open task's `status`) — their names;
 TASK_STATUSES = {"new": "חדשה", "doing": "בעבודה", "waiting": "ממתינה"}
 # - the morning e-mail «המשימות שלך להיום» (task_digest.py) — off by default (keep it off on dev); days 0 = Sunday … 6;
@@ -350,6 +350,10 @@ TASK_DIGEST_DEFAULTS = {"enabled": False, "hour": 7, "days": [0, 1, 2, 3, 4], "l
 # - escalation of an overdue task (task_digest.escalate): `hours` after the due, once, to the manager of the day or a chosen user;
 #   `reassign` gives it to him, otherwise he is told (the bell, and an e-mail when `email`).
 TASK_ESCALATION_DEFAULTS = {"enabled": False, "hours": 4, "to": "manager", "reassign": False, "email": False}
+# - «תזכורת» (owner 2026-11-28, 3rd round): a pop-up at an exact date and time in every open tab — of whose the task / ticket is; with
+#   nobody: `nobody` = «all» (everyone who works on tickets) or «manager» (the manager of the day); `days` — how long an unconfirmed one
+#   keeps popping up.
+TASK_REMINDER_DEFAULTS = {"nobody": "all", "days": 3}
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
@@ -379,7 +383,7 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
     tk = tk if isinstance(tk, dict) else {}
     out = {"auto": dict(TASK_AUTO_DEFAULTS), "sources": {k: dict(v) for k, v in TASK_SOURCE_DEFAULTS.items()},
            "features": dict(TASK_FEATURES), "statuses": dict(TASK_STATUSES), "digest": {**TASK_DIGEST_DEFAULTS, "days": list(TASK_DIGEST_DEFAULTS["days"])},
-           "escalation": dict(TASK_ESCALATION_DEFAULTS)}
+           "escalation": dict(TASK_ESCALATION_DEFAULTS), "reminders": dict(TASK_REMINDER_DEFAULTS)}
     ta = tk.get("auto") if isinstance(tk.get("auto"), dict) else {}
     for k, v in ta.items():
         if k in TASK_AUTO_DEFAULTS:
@@ -447,6 +451,14 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
         out["escalation"]["hours"] = _task_int(es["hours"], 1, 24 * 14, "הסלמה — שעות אחרי המועד", strict, out["escalation"]["hours"])
     if "to" in es:
         out["escalation"]["to"] = _task_user(es["to"], "הסלמה — למי", strict, allow_manager=True) or "manager"
+    rm = tk.get("reminders") if isinstance(tk.get("reminders"), dict) else {}
+    if "nobody" in rm:
+        if rm["nobody"] in ("all", "manager"):
+            out["reminders"]["nobody"] = rm["nobody"]
+        elif strict:
+            raise SettingsError("תזכורת — למי כשאין אחראי: לא מוכר")
+    if "days" in rm:
+        out["reminders"]["days"] = _task_int(rm["days"], 1, 30, "תזכורת — כמה ימים היא חוזרת עד «אישור»", strict, out["reminders"]["days"])
     return out
 # urgency: the queue's «דחיפות» (owner 2026-11-25, urgency.py) — the waiting time's thresholds (hours since opened: from
 # `yellow_hours` yellow, from `red_hours` red, below — green) and whether SLA and VIP raise it. On always (it only shows).

@@ -9,7 +9,7 @@ import { Box, Button, Collapse, Paper, Typography } from '@mui/material';
 import { Add as AddIcon, ExpandMore as MoreIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import type { SvcCompanyTasks } from '../../types/serviceCalls';
-import { TaskFormDialog, TaskRow } from './SvcTaskParts';
+import { TaskFormDialog, TaskRow, TaskTree } from './SvcTaskParts';
 import { TaskDetailDialog } from './SvcTaskDetail';
 import { SVC } from './svcStyle';
 
@@ -31,8 +31,8 @@ export const CompanyTasks: React.FC<{ companyId: string }> = ({ companyId }) => 
                 {d.can_create && <Button size="small" variant="outlined" startIcon={<AddIcon />} onClick={() => setForm(true)} data-testid="svc-company-task-new">משימה חדשה לחברה</Button>}
             </Box>
             {d.open.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, pb: 1.5 }}>אין משימות פתוחות.</Typography>}
-            {d.open.map(k => <Box key={k.id} sx={{ borderTop: 1, borderColor: SVC.rowLine }}>
-                <TaskRow k={k} closeCodes={d.close_codes} onChanged={load} onOpen={setOpen} />
+            {d.open.filter(k => !(k.parent_id && d.open.find(p => p.id === k.parent_id)?.children?.length)).map(k => <Box key={k.id} sx={{ borderTop: 1, borderColor: SVC.rowLine }}>
+                <TaskTree k={k} closeCodes={d.close_codes} onChanged={load} onSubAdded={load} onOpen={setOpen} />
             </Box>)}
             {d.archive.length > 0 && <>
                 <Button size="small" color="inherit" onClick={() => setArch(!arch)} endIcon={<MoreIcon sx={{ transform: arch ? 'rotate(180deg)' : 'none' }} />}
@@ -44,7 +44,7 @@ export const CompanyTasks: React.FC<{ companyId: string }> = ({ companyId }) => 
                 </Collapse>
             </>}
             {form && <TaskFormDialog companyId={companyId} onClose={() => setForm(false)} onSaved={() => { setForm(false); load(); }} />}
-            {open && <TaskDetailDialog id={open} closeCodes={d.close_codes} onClose={() => setOpen(null)} onChanged={load} />}
+            {open && <TaskDetailDialog id={open} closeCodes={d.close_codes} onClose={() => setOpen(null)} onChanged={load} onOpenTask={setOpen} />}
         </Paper>
     );
 };

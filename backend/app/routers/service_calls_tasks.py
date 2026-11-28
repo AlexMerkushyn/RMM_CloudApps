@@ -28,7 +28,7 @@ from app.models.company import Company
 from app.models.service_calls import SvcTicket
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import task_digest, task_more, task_recurring, task_reports, tasks
+from app.services.service_calls import task_digest, task_more, task_recurring, task_reminders, task_reports, tasks
 from app.services.service_calls.actions import ActionError
 from app.utils.audit_logger import log_audit_event
 
@@ -61,8 +61,9 @@ async def _one(db: AsyncSession, kid: int, me: User) -> dict:
     names = await tasks._names(db, {k.assignee_id, k.created_by, k.done_by_id, t.owner_id if t else None, duty})
     co = await db.get(Company, k.company_id) if k.company_id else None
     cname = co.name if co else None
-    return tasks.row(k, t, cname, names, who, how, tasks._now(),
-                     can=me.id in (who, k.created_by) or (t is not None and t.owner_id == me.id) or await is_manager(db, me))
+    out = tasks.row(k, t, cname, names, who, how, tasks._now(), subs=await tasks.sub_counts(db, [k.id]),
+                    can=me.id in (who, k.created_by) or (t is not None and t.owner_id == me.id) or await is_manager(db, me))
+    return (await tasks.decorate(db, [out]))[0]
 
 
 @router.get("")
@@ -262,6 +263,25 @@ async def people(db: AsyncSession = Depends(get_db), me: User = Depends(task_use
     return await tasks.people(db)
 
 
+@router.get("/reminders/mine")
+async def reminders_mine(db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """«תזכורת» (3rd round): the pop-ups due for me now + the times of the next hours (every open tab asks; the timers ring on time)."""
+    return await task_reminders.mine(db, me)
+
+
+class AckIn(BaseModel):
+    take: bool = False
+
+
+@router.post("/reminders/{rid}/ack")
+async def reminder_ack(rid: int, body: AckIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """«אישור» — the pop-up closes for me in every tab; `take` — a task with nobody becomes mine («לקחת אליי»)."""
+    try:
+        return await task_reminders.ack(db, rid, me, body.take)
+    except ActionError as e:
+        raise _err(e)
+
+
 class TaskCreate(BaseModel):
     title: str = Field(..., max_length=tasks.TITLE_MAX)
     description: Optional[str] = Field(None, max_length=tasks.TEXT_MAX)
@@ -405,6 +425,33 @@ async def reopen(kid: int, db: AsyncSession = Depends(get_db), me: User = Depend
     try:
         k, t = await tasks.get(db, kid)
         await tasks.reopen(db, k, t, me)
+    except ActionError as e:
+        raise _err(e)
+    return await _one(db, kid, me)
+
+
+class ReminderIn(BaseModel):
+    at: datetime
+    note: str = Field("", max_length=task_reminders.NOTE_MAX)
+    wait: bool = True
+
+
+@router.put("/{kid}/reminder")
+async def reminder_set(kid: int, body: ReminderIn, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    """«תזכורת» of a task at an exact date and time; `wait` — «ממתינה» until then (back to its column when the time comes)."""
+    try:
+        k, t = await tasks.get(db, kid)
+        await task_reminders.set_task(db, k, t, me, _aware(body.at), body.note, body.wait)
+    except ActionError as e:
+        raise _err(e)
+    return await _one(db, kid, me)
+
+
+@router.delete("/{kid}/reminder")
+async def reminder_clear(kid: int, db: AsyncSession = Depends(get_db), me: User = Depends(task_user)):
+    try:
+        k, t = await tasks.get(db, kid)
+        await task_reminders.clear_task(db, k, t, me)
     except ActionError as e:
         raise _err(e)
     return await _one(db, kid, me)

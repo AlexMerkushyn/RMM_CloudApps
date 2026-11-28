@@ -62,6 +62,7 @@ async def detail(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Use
     for s in subs:
         sw, sh = tasks.effective(s, t, duty)
         sub_rows.append(tasks.row(s, t, co.name if co else None, names, sw, sh, now, can=await tasks.may_act(db, s, t, user)))
+    await tasks.decorate(db, [out, *sub_rows])
     out.update({
         "notes": [{"id": n.id, "kind": n.kind, "text": n.text, "by": names.get(n.user_id) or ("המערכת" if n.kind == "change" else None),
                    "mine": n.user_id == user.id, "at": tasks._iso(n.at)} for n in notes],

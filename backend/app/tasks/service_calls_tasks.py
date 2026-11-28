@@ -110,11 +110,13 @@ async def _sla() -> str:
             res += f"; calls: {await calls.missed_tasks(db)}"
         # «משימות» (owner 2026-11-28): what must not be forgotten becomes a task; recurring tasks, escalation, the morning e-mail —
         # each step on its own, a failure never stops the tick or the next step
-        from app.services.service_calls import task_digest, task_recurring, tasks
+        from app.services.service_calls import task_digest, task_recurring, task_reminders, tasks
         for name, step in (("tasks", tasks.sweep), ("recurring", task_recurring.run), ("escalated", task_digest.escalate),
-                           ("digest", task_digest.digest)):
+                           ("reminders", task_reminders.fire), ("digest", task_digest.digest)):
             try:
                 out = await step(db)
+                if name == "reminders" and not out:
+                    continue
                 if name != "digest" or out.get("sent") or out.get("failed"):
                     res += f"; {name}: {out}"
             except Exception as e:  # noqa: BLE001

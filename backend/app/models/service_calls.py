@@ -408,6 +408,33 @@ class SvcTaskPref(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class SvcReminder(Base):
+    """«תזכורת» of a task or of a ticket in «ממתינה» (owner 2026-11-28, 3rd round; services/service_calls/task_reminders.py, migration
+    x2b4d6f8h0j3): at `remind_at` exactly a pop-up in every open tab of whose it is (nobody — everyone who works on tickets, or the
+    manager of the day) until «אישור». One active per task / ticket — a new one cancels the old. Never deleted."""
+    __tablename__ = "svc_reminders"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    task_id = Column(BigInteger, ForeignKey("svc_tasks.id", ondelete="CASCADE"), nullable=True, index=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=True, index=True)
+    remind_at = Column(DateTime(timezone=True), nullable=False)
+    note = Column(Text, nullable=True)
+    return_status = Column(String(8), nullable=True)        # the task's column before «ממתינה» — back to it when the time comes
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    fired_at = Column(DateTime(timezone=True), nullable=True)
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class SvcReminderAck(Base):
+    """Who pressed «אישור» on a reminder — it closes for him in every tab."""
+    __tablename__ = "svc_reminder_acks"
+
+    reminder_id = Column(BigInteger, ForeignKey("svc_reminders.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    acked_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class SvcOutbox(Base):
     """One write to Priority («סוג קריאה» + technician in one PATCH, or a reply APPEND), sent by Celery `service_calls_push`."""
     __tablename__ = "svc_outbox"

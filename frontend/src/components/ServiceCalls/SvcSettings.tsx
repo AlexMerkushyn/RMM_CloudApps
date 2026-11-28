@@ -713,7 +713,7 @@ const TASK_SOURCES: { key: keyof SvcTaskOptions['sources']; title: string; kinds
 const TASK_FEATURES: [keyof SvcTaskFeatures, string][] = [
     ['kanban', 'לוח (חדשה / בעבודה / ממתינה)'], ['bulk', 'פעולה על כמה משימות'], ['comments', 'תגובות'], ['files', 'קבצים'], ['checklists', 'רשימות תיוג'],
     ['subtasks', 'תת-משימות'], ['templates', 'תבניות משימה'], ['recurring', 'משימות קבועות'], ['reports', 'דוחות'], ['company_tab', 'משימות בתיק לקוח'],
-    ['card_assign', 'משימה למישהו מכרטיס הקריאה'],
+    ['card_assign', 'משימה למישהו מכרטיס הקריאה'], ['reminders', 'תזכורת בתאריך ובשעה (חלון קופץ)'],
 ];
 const TASK_COLUMNS: [SvcTaskStatus, string][] = [['new', 'העמודה הראשונה («חדשה»)'], ['doing', 'העמודה השנייה («בעבודה»)'], ['waiting', 'העמודה השלישית («ממתינה»)']];
 const TASK_DAYS = [['א׳', 'ראשון'], ['ב׳', 'שני'], ['ג׳', 'שלישי'], ['ד׳', 'רביעי'], ['ה׳', 'חמישי'], ['ו׳', 'שישי'], ['ש׳', 'שבת']];
@@ -813,7 +813,7 @@ const TaskFeaturesPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
             <Box sx={{ display: 'grid', gap: 0.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                 {TASK_FEATURES.map(([k, label]) => (
                     <FormControlLabel key={k} disabled={!canWrite} data-testid={`svc-task-feature-${k}`} label={label}
-                        control={<Switch size="small" checked={tk.features[k]} onChange={e => put({ features: { ...tk.features, [k]: e.target.checked } })} />} />
+                        control={<Switch size="small" checked={tk.features[k] !== false} onChange={e => put({ features: { ...tk.features, [k]: e.target.checked } })} />} />
                 ))}
             </Box>
             <Typography variant="subtitle2" fontWeight={700} sx={{ mt: 2, mb: 1 }}>השמות של עמודות הלוח</Typography>
@@ -913,6 +913,31 @@ const TaskEscalationPanel: React.FC<TaskPartProps> = ({ tk, put, people, canWrit
     );
 };
 
+/** «תזכורת בתאריך ובשעה» (owner 2026-11-28, 3rd round; backend task_reminders.py): who gets the pop-up of a task / ticket with nobody,
+ *  how many days an unconfirmed one keeps popping up. The switch itself is in «חלקי המודול». */
+const TaskRemindersPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
+    const rm = tk.reminders || { nobody: 'all', days: 3 };
+    const on = tk.features.reminders !== false;
+    const setRm = (part: Partial<NonNullable<SvcTaskOptions['reminders']>>) => put({ reminders: { ...rm, ...part } });
+    return (
+        <Panel title="תזכורת בתאריך ובשעה" testid="svc-task-reminders">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                במשימה (ובקריאה שעוברת ל«ממתינה») קובעים תאריך ושעה מדויקים. כשהזמן מגיע קופץ חלון בכל הלשוניות הפתוחות של הפורטל — אצל מי שהמשימה או הקריאה אצלו —
+                והוא נסגר רק ב«אישור». {on ? '' : 'החלק כבוי עכשיו ב«חלקי המודול».'}
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                <TextField select size="small" label="כשאין אחראי — למי החלון" value={rm.nobody} disabled={!canWrite || !on} sx={{ width: 300 }}
+                    onChange={e => setRm({ nobody: e.target.value as 'all' | 'manager' })} inputProps={{ 'data-testid': 'svc-task-rem-nobody' }}>
+                    <MenuItem value="all">לכל מי שעובד על קריאות</MenuItem>
+                    <MenuItem value="manager">למנהל התורן (בלי מנהל תורן — לכולם)</MenuItem>
+                </TextField>
+                <TaskNumField label="כמה ימים החלון חוזר עד «אישור»" value={rm.days} min={1} max={30} width={250} disabled={!canWrite || !on}
+                    testid="svc-task-rem-days" onSave={n => setRm({ days: n })} />
+            </Box>
+        </Panel>
+    );
+};
+
 /** «משימות» (owner 2026-11-28, 2nd round: «всё должно быть полностью настраиваемо»; backend settings.normalize_tasks): the automatic
  *  tasks of tickets and of the other modules, the module's parts, the daily e-mail, escalation, templates. `options` is replaced
  *  whole on save — every change sends the whole `tasks` with its part changed. */
@@ -946,6 +971,7 @@ export const SvcTasksPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
             </Panel>
             <TaskSourcesPanel {...part} />
             <TaskFeaturesPanel {...part} />
+            <TaskRemindersPanel {...part} />
             <TaskDigestPanel {...part} />
             <TaskEscalationPanel {...part} />
             <TaskTemplatesPanel key={String(tk.features.templates)} canWrite={canWrite} />

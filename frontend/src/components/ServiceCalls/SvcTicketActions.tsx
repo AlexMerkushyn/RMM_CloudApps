@@ -6,7 +6,7 @@
  * server checks, the same test ids.
  */
 import React, { useState } from 'react';
-import { Box, Button, Divider, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Typography } from '@mui/material';
+import { Box, Button, Divider, FormControlLabel, ListItemIcon, ListItemText, Menu, MenuItem, Switch, TextField, Typography } from '@mui/material';
 import {
     AutoAwesome as AiIcon, Build as LabIcon, DirectionsCar as CarIcon, DoneAll as OverrideIcon, Bolt as ActionIcon, ListAlt as RouteIcon,
     LogoutOutlined as ReleaseIcon, MailOutline as MailIcon, MenuBook as KmsIcon, MoreHoriz as MoreIcon, PersonAddAlt as AssignIcon,
@@ -22,6 +22,7 @@ import { RouteDialog } from './SvcRoutes';
 import { PeoplePicker, SvcActionDialog } from './SvcActionDialog';
 import { ROUTE_ITEM, dt, routeKinds, type RouteKind } from './svcTicketUtil';
 import { V3 } from './svcStyle';
+import { ReminderPill } from './SvcTaskUi';
 
 type Form = '' | 'waiting' | 'closed' | 'transfer' | 'assign' | 'release' | 'decline';
 const ROUTE_ICON: Record<RouteKind, React.ReactNode> = { onsite: <CarIcon fontSize="small" />, lab: <LabIcon fontSize="small" />, quote: <QuoteIcon fontSize="small" /> };
@@ -43,6 +44,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [note, setNote] = useState('');
     const [reason, setReason] = useState('customer');
     const [until, setUntil] = useState('');        // optional (owner 2026-11-23)
+    const [remind, setRemind] = useState(true);    // «חלון תזכורת» at `until` exactly (owner 2026-11-28, 3rd round)
     const [waitNote, setWaitNote] = useState('');  // «תיאור / סיבה» (owner 2026-11-28) — goes with the task «ממתינה»
     const [code, setCode] = useState('solved');
     const [override, setOverride] = useState('');
@@ -59,7 +61,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const closedState = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
     const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     const open = (f: Form) => {
-        setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote('');
+        setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote(''); setRemind(true);
         if (f === 'waiting') setReason('customer' in t.wait_reasons ? 'customer' : Object.keys(t.wait_reasons)[0] || 'customer');
         if (f === 'closed') setCode('solved' in t.close_codes ? 'solved' : Object.keys(t.close_codes)[0] || 'solved');
         setForm(f);
@@ -115,7 +117,8 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                 </Box>
             ))}
             {between}
-            {t.state === 'waiting' && t.wait_reason_label && <Typography sx={{ fontSize: 13.5, mb: 1 }} data-testid="svc-wait-line">ממתינה: {t.wait_reason_label}{t.follow_up_at ? ` · עד ${dt(t.follow_up_at)}` : ''}
+            {t.state === 'waiting' && t.wait_reason_label && <Typography sx={{ fontSize: 13.5, mb: 1 }} data-testid="svc-wait-line">ממתינה: {t.wait_reason_label}{t.follow_up_at ? ` · ${t.reminder ? 'חוזרים לטיפול ב' : 'עד'} ${dt(t.follow_up_at)}` : ''}
+                {t.reminder && <Box component="span" sx={{ marginInlineStart: '8px', display: 'inline-flex', verticalAlign: 'middle' }}><ReminderPill r={t.reminder} /></Box>}
                 {t.wait_note && <Box component="span" sx={{ display: 'block', color: 'text.secondary', whiteSpace: 'pre-wrap' }}>{t.wait_note}</Box>}</Typography>}
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
                 {!t.mine && !t.owner && !closedState && <Button variant="contained" sx={BTN} disabled={busy} data-testid="svc-take"
@@ -148,15 +151,23 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
             <RouteDialog t={t} kind={route} onClose={() => setRoute(null)} onCard={onCard} />
 
             <SvcActionDialog open={form === 'waiting'} title="המתנה" docno={t.docno} confirm="שמירה" busy={busy} testid="svc-wait-dialog"
-                description="הקריאה עוברת ל«ממתינה» והטיימר נעצר. נוצרת משימה «ממתינה» עם התיאור (ב«משימות» וב«היום שלי» של מי שהקריאה אצלו); עם «חוזרים לטיפול עד» — זה מועד המשימה."
+                description="הקריאה עוברת ל«ממתינה» והטיימר נעצר. נוצרת משימה «ממתינה» עם התיאור (ב«משימות» וב«היום שלי» של מי שהקריאה אצלו); עם «חוזרים לטיפול ב…» — זה מועד המשימה, ועם «חלון תזכורת» קופץ חלון בדיוק בזמן הזה."
                 onClose={() => setForm('')}
-                onConfirm={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, wait_note: waitNote.trim() || undefined, follow_up_at: until ? new Date(until).toISOString() : undefined }), 'ממתינה')}>
+                onConfirm={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, wait_note: waitNote.trim() || undefined,
+                    follow_up_at: until ? new Date(until).toISOString() : undefined, remind: !!until && remind && t.task_features?.reminders !== false }), 'ממתינה')}>
                 <TextField select size="small" label="ממתינים ל" value={reason} onChange={e => setReason(e.target.value)}>
                     {Object.entries(t.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                 </TextField>
                 <TextField size="small" label="תיאור / סיבה" multiline minRows={2} maxRows={6} value={waitNote} onChange={e => setWaitNote(e.target.value)}
                     placeholder="למה ממתינים ולמה לשים לב — יופיע במשימה" inputProps={{ maxLength: 4000, 'data-testid': 'svc-wait-note' }} />
-                <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד (לא חובה)" value={until} onChange={e => setUntil(e.target.value)} InputLabelProps={{ shrink: true }} />
+                <TextField type="datetime-local" size="small" label="חוזרים לטיפול ב… — תאריך ושעה (לא חובה)" value={until} onChange={e => setUntil(e.target.value)} InputLabelProps={{ shrink: true }}
+                    inputProps={{ 'data-testid': 'svc-wait-until' }} />
+                {until && t.task_features?.reminders !== false && <Box sx={{ border: 1, borderColor: '#D1C4E9', bgcolor: '#F7F4FC', borderRadius: 2, px: 1.5, py: 0.75 }}>
+                    <FormControlLabel sx={{ m: 0 }} control={<Switch size="small" checked={remind} onChange={e => setRemind(e.target.checked)} data-testid="svc-wait-remind" />}
+                        label={<Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>חלון תזכורת בדיוק בזמן הזה</Typography>} />
+                    <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
+                        קופץ בכל הלשוניות הפתוחות של הפורטל — אצל מי שהקריאה אצלו (בלי מטפל — אצל כל מי שעובד על קריאות), ונסגר רק ב«אישור».</Typography>
+                </Box>}
             </SvcActionDialog>
 
             <SvcActionDialog open={form === 'closed'} title={t.mine ? 'סגירת הקריאה' : 'סגירה למרות משימת חובה'} docno={t.docno} confirm="סגירת הקריאה" tone="success" busy={busy} testid="svc-close-dialog"

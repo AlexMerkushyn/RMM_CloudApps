@@ -4042,5 +4042,101 @@ def test_task_center_more(env, monkeypatch):
     assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"nope": True}}}}).status_code == 422
 
 
-async def _async(v):
-    return v
+def test_task_reminders(env, monkeypatch):
+    """«תזכורת» (owner 2026-11-28, 3rd round): a pop-up at an exact date and time — of whose the task / ticket is, or everyone who works
+    on tickets when nobody is; it stays until that person's «אישור»; «ממתינה» until then and back to the column when the time comes;
+    a ticket's «המתנה» with «חלון תזכורת»; a main task carries its sub-tasks in the list."""
+    from app.models.service_calls import SvcReminder
+    from app.routers import service_calls as router
+    from app.services.service_calls import task_reminders
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    T = "/api/service-calls/tasks"
+    M = f"{T}/reminders/mine"
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"reminders": True}}}}).status_code == 200
+
+    async def past(rid):
+        async with AsyncSessionLocal() as db:
+            r = await db.get(SvcReminder, rid)
+            r.remind_at = now - timedelta(minutes=1)
+            await db.commit()
+
+    async def fire(rid):
+        async with AsyncSessionLocal() as db:
+            return await task_reminders.fire(db, only={rid})
+
+    def ids(who, part="due"):
+        return [x["id"] for x in c.get(M, headers=h[who]).json()[part]]
+    # ---- a task of «other»: «ממתינה» until the time; the time is in «next» (the browser's timer), then «due» — only for him
+    k = c.post(T, headers=h["worker"], json={"title": "SVT להתקשר בשעה מדויקת", "assignee_id": u["other"]}).json()
+    assert c.put(f"{T}/{k['id']}/reminder", headers=h["worker"], json={"at": (now - timedelta(hours=1)).isoformat()}).status_code == 422   # past
+    assert c.put(f"{T}/{k['id']}/reminder", headers=h["tech"], json={"at": (now + timedelta(hours=2)).isoformat()}).status_code == 403
+    r = c.put(f"{T}/{k['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(hours=2)).isoformat(), "note": "לפני הפגישה"}).json()
+    assert r["status"] == "waiting" and r["reminder"]["note"] == "לפני הפגישה"
+    rid = r["reminder"]["id"]
+    assert rid in ids("other", "next") and rid not in ids("other") and rid not in ids("worker", "next")
+    c.portal.call(past, rid)
+    assert rid in ids("other") and rid not in ids("worker") and rid not in ids("lead")
+    due = [x for x in c.get(M, headers=h["other"]).json()["due"] if x["id"] == rid][0]
+    assert due["kind"] == "task" and due["task"]["title"] == "SVT להתקשר בשעה מדויקת" and not due["nobody"] and due["open"].endswith(f"open={k['id']}")
+    assert c.portal.call(fire, rid) == 1 and c.portal.call(fire, rid) == 0
+    d = c.get(f"{T}/{k['id']}", headers=h["other"]).json()
+    assert d["status"] == "new" and d["reminder"] is None and any("הגיע מועד התזכורת" in (n["text"] or "") for n in d["notes"])
+    assert rid in ids("other")                                         # fired, still not confirmed — it keeps popping up
+    assert c.post(f"{T}/reminders/{rid}/ack", headers=h["other"], json={}).json()["ok"]
+    assert rid not in ids("other")
+    # ---- a new reminder replaces the old one; removing it brings the column back
+    r1 = c.put(f"{T}/{k['id']}/reminder", headers=h["other"], json={"at": (now + timedelta(hours=1)).isoformat(), "wait": False}).json()
+    assert r1["status"] == "new"
+    r2 = c.put(f"{T}/{k['id']}/reminder", headers=h["other"], json={"at": (now + timedelta(hours=3)).isoformat()}).json()
+    assert r2["reminder"]["id"] != r1["reminder"]["id"] and r2["status"] == "waiting"
+    assert r1["reminder"]["id"] not in ids("other", "next")
+    r3 = c.delete(f"{T}/{k['id']}/reminder", headers=h["other"]).json()
+    assert r3["reminder"] is None and r3["status"] == "new"
+    assert c.delete(f"{T}/{k['id']}/reminder", headers=h["other"]).status_code == 404
+    # ---- nobody responsible: everyone who works on tickets gets it; «לקחת אליי» makes it his and the others' pop-up goes
+    n = c.post(T, headers=h["worker"], json={"title": "SVT בלי אחראי"}).json()
+    rn = c.put(f"{T}/{n['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(minutes=30)).isoformat()}).json()["reminder"]["id"]
+    c.portal.call(past, rn)
+    assert rn in ids("worker") and rn in ids("lead") and rn not in ids("none")      # «none» has no «קריאות שירות»
+    item = [x for x in c.get(M, headers=h["lead"]).json()["due"] if x["id"] == rn][0]
+    assert item["nobody"] and item["can_take"]
+    assert c.post(f"{T}/reminders/{rn}/ack", headers=h["lead"], json={"take": True}).json()["taken"]
+    assert c.get(f"{T}/{n['id']}", headers=h["lead"]).json()["assignee_id"] == u["lead"]
+    assert rn not in ids("worker") and rn not in ids("lead")
+    # ---- a closed task: no pop-up
+    x = c.post(T, headers=h["worker"], json={"title": "SVT תיסגר", "assignee_id": u["worker"]}).json()
+    rx = c.put(f"{T}/{x['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(minutes=5)).isoformat()}).json()["reminder"]["id"]
+    c.post(f"{T}/{x['id']}/resolve", headers=h["worker"], json={})
+    c.portal.call(past, rx)
+    assert rx not in ids("worker")
+    # ---- a ticket: «המתנה» with «חלון תזכורת» → its owner; out of «ממתינה» before the time — nothing pops up
+    fake = FakeClient()
+    fake.put("SVT26000601", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="שרת", NAME="דנה", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    card = c.get("/api/service-calls/tickets/SVT26000601", headers=h["worker"]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000601/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000601/state", headers=h["worker"],
+                  json={"version": card["version"], "state": "waiting", "wait_reason": "customer", "remind": True, "wait_note": "הלקוח יחזור",
+                        "follow_up_at": (now + timedelta(hours=1)).isoformat()}).json()
+    assert card["reminder"] and card["reminder"]["note"] == "הלקוח יחזור"
+    rt = card["reminder"]["id"]
+    c.portal.call(past, rt)
+    tk = [x for x in c.get(M, headers=h["worker"]).json()["due"] if x["id"] == rt]
+    assert tk and tk[0]["kind"] == "ticket" and tk[0]["ticket"]["docno"] == "SVT26000601" and rt not in ids("other")
+    c.post("/api/service-calls/tickets/SVT26000601/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"})
+    assert rt not in ids("worker") and c.portal.call(fire, rt) == 0
+    # ---- the list: a main task carries its sub-tasks (whatever the tab)
+    p = c.post(T, headers=h["worker"], json={"title": "SVT ראשית", "assignee_id": u["worker"]}).json()
+    s1 = c.post(T, headers=h["worker"], json={"title": "SVT תת של אחר", "parent_id": p["id"], "assignee_id": u["other"]}).json()
+    row = [x for x in c.get(T, headers=h["worker"], params={"scope": "mine"}).json()["items"] if x["id"] == p["id"]][0]
+    assert [x["id"] for x in row["children"]] == [s1["id"]] and row["children"][0]["parent"]["title"] == "SVT ראשית"
+    sub = [x for x in c.get(T, headers=h["other"], params={"scope": "mine"}).json()["items"] if x["id"] == s1["id"]][0]
+    assert sub["parent"] == {"id": p["id"], "title": "SVT ראשית"}
+    # ---- switched off: refused, and nothing pops up
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"reminders": False}}}})
+    assert c.put(f"{T}/{p['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(hours=1)).isoformat()}).status_code == 403
+    assert c.get(M, headers=h["worker"]).json() == {"due": [], "next": [], "enabled": False}
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"reminders": {"nobody": "x"}}}}).status_code == 422
+

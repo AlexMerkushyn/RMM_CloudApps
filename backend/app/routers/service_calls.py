@@ -380,6 +380,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "transfer": (transfers.row(tr, await _names(db), me, await manager.is_manager(db, me)) if (tr := await transfers.pending_of(db, t.id)) else None),
         "tasks": await _tasks_of(db, t.id, me),
         "task_features": cfg.normalize_options((await sync.get_or_create(db)).options)["tasks"]["features"],
+        "reminder": await _ticket_reminder(db, t.id),
         "checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items)}
                        for c in (await db.execute(select(kits.SvcChecklist).where(kits.SvcChecklist.active.is_(True)).order_by(kits.SvcChecklist.title))).scalars().all()],
         "procedures": await _procedures(db, t, me),
@@ -448,6 +449,7 @@ class MoveIn(BaseModel):
     close_code: Optional[str] = Field(None, max_length=32)
     override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
     wait_note: Optional[str] = Field(None, max_length=4000)   # «המתנה»: the description / reason (owner 2026-11-28) → the task
+    remind: bool = False          # «המתנה» → «חלון תזכורת» at `follow_up_at` exactly (owner 2026-11-28, 3rd round; task_reminders)
 
 
 async def _act(db: AsyncSession, fn, *args, **kw):
@@ -479,6 +481,14 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
         from app.services.service_calls import tasks as task_center
         await db.refresh(t)
         await task_center.on_wait(db, t, me, body.wait_note)
+        from app.services.service_calls import task_reminders
+        if body.remind and until:
+            try:
+                await task_reminders.set_ticket(db, t, me, until, body.wait_note or "")
+            except actions.ActionError as e:          # the wait itself is kept; the reminder's problem is said
+                raise HTTPException(status_code=e.status, detail=f"הקריאה עברה ל«ממתינה», אבל התזכורת לא נקבעה: {e.message}")
+        else:
+            await task_reminders.clear_ticket(db, t)
     return await ticket(docno, db, me)
 
 
@@ -1501,6 +1511,11 @@ async def dashboard(db: AsyncSession = Depends(get_db), me: User = Depends(work_
 
 # ---------- templates, tasks, «היום שלי» (stage 2c) ----------
 
+async def _ticket_reminder(db: AsyncSession, tid: int) -> Optional[dict]:
+    from app.services.service_calls import task_reminders
+    return await task_reminders.of_ticket(db, tid)
+
+
 async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
     names = await _names(db)
     now = datetime.now(timezone.utc)
@@ -1519,6 +1534,12 @@ async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
                     "assignee_id": str(who) if who else None, "assigned_id": str(k.assignee_id) if k.assignee_id else None,
                     "priority": k.priority, "status": k.status or "new", "parent_id": k.parent_id,
                     "checklist_total": len(k.checklist or []), "checklist_done": sum(1 for i in (k.checklist or []) if i.get("done"))})
+    # 3rd round (owner 2026-11-28): the reminder still to come, the main task of a sub-task, can this user act on it
+    from app.services.service_calls import task_reminders
+    rems = await task_reminders.active_for(db, [k.id for k in rows])
+    for k, x in zip(rows, out):
+        x["reminder"] = rems.get(k.id)
+        x["can"] = await task_center.may_act(db, k, t, me)
     return out
 
 
