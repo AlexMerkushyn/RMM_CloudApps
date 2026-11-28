@@ -373,6 +373,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
         "vip_source": t.vip_source,
         "wait_reason": t.wait_reason, "wait_reason_label": cfg.WAIT_REASONS.get(t.wait_reason or ""), "follow_up_at": _iso(t.follow_up_at),
+        "wait_note": t.wait_note if t.state == "waiting" else None,
         "close_code": t.close_code, "close_label": cfg.CLOSE_CODES.get(t.close_code or ""), "closed_at": _iso(t.closed_at),
         "mine": t.owner_id == me.id, "can_work": user_can(me, "service_calls.work", "write"),
         "can_assign": await manager.is_manager(db, me),
@@ -443,6 +444,7 @@ class MoveIn(BaseModel):
     follow_up_at: Optional[datetime] = None
     close_code: Optional[str] = Field(None, max_length=32)
     override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
+    wait_note: Optional[str] = Field(None, max_length=4000)   # «המתנה»: the description / reason (owner 2026-11-28) → the task
 
 
 async def _act(db: AsyncSession, fn, *args, **kw):
@@ -470,6 +472,10 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
     await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason)
+    if body.state == "waiting":                  # «משימות» (owner 2026-11-28): the wait and its description become a task at once
+        from app.services.service_calls import tasks as task_center
+        await db.refresh(t)
+        await task_center.on_wait(db, t, me, body.wait_note)
     return await ticket(docno, db, me)
 
 
@@ -1496,8 +1502,17 @@ async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
     names = await _names(db)
     now = datetime.now(timezone.utc)
     rows = (await db.execute(select(SvcTask).where(SvcTask.ticket_id == tid).order_by(SvcTask.done_at.isnot(None), SvcTask.due_at.nullslast(), SvcTask.id))).scalars().all()
-    return [{"id": k.id, "title": k.title, "assignee": names.get(k.assignee_id), "mine": k.assignee_id == me.id, "due_at": _iso(k.due_at),
-             "required": k.required, "done_at": _iso(k.done_at), "done_by": k.done_by, "late": bool(k.due_at and not k.done_at and k.due_at < now)} for k in rows]
+    from app.services.service_calls import tasks as task_center
+    t = await db.get(SvcTicket, tid)
+    duty = await task_center.duty_id(db)
+    out = []
+    for k in rows:
+        who, how = task_center.effective(k, t, duty)
+        out.append({"id": k.id, "title": k.title, "assignee": names.get(who), "assignee_how": how, "mine": who == me.id, "due_at": _iso(k.due_at),
+                    "required": k.required, "done_at": _iso(k.done_at), "done_by": k.done_by, "late": bool(k.due_at and not k.done_at and k.due_at < now),
+                    "kind": k.kind, "kind_label": task_center.KINDS.get(k.kind, k.kind), "description": k.description,
+                    "outcome": k.outcome, "outcome_label": task_center.OUTCOMES.get(k.outcome or ""), "resolution": k.resolution})
+    return out
 
 
 class TemplateIn(BaseModel):

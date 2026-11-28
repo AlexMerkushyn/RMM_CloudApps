@@ -51,18 +51,25 @@ async def add_task(db: AsyncSession, t: SvcTicket, user: User, title: str, assig
 
 
 async def set_done(db: AsyncSession, task: SvcTask, user: User, done: bool) -> SvcTask:
-    task.done_at, task.done_by = (datetime.now(timezone.utc), user.username) if done else (None, None)
+    """The ticket's task list: ✓ = «טופל» (the archive of «משימות»), un-✓ = «פתיחה מחדש»."""
+    if done:
+        task.done_at, task.done_by, task.done_by_id, task.outcome = datetime.now(timezone.utc), user.username, user.id, "done"
+    else:
+        task.done_at = task.done_by = task.done_by_id = task.outcome = task.resolution = None
     _event(db, task.ticket_id, user, "task_done" if done else "task_undone", {"title": task.title[:120]})
     await db.commit()
     return task
 
 
 async def remove_task(db: AsyncSession, task: SvcTask, user: User) -> None:
+    """«הסרה» in a ticket = «ביטול» — tasks are never deleted (owner 2026-11-28): the archive keeps it as cancelled."""
     from app.dependencies import user_can
     if user.id not in (task.created_by, task.assignee_id) and not user_can(user, "service_calls.assign", "write"):
         raise ActionError(403, "רק מי שיצר את המשימה או מי שהיא שלו")
-    _event(db, task.ticket_id, user, "task_delete", {"title": task.title[:120]})
-    await db.delete(task)
+    if task.done_at:
+        raise ActionError(409, "המשימה כבר בארכיון")
+    task.done_at, task.done_by, task.done_by_id, task.outcome = datetime.now(timezone.utc), user.username, user.id, "cancelled"
+    _event(db, task.ticket_id, user, "task_cancel", {"title": task.title[:120]})
     await db.commit()
 
 
@@ -90,17 +97,16 @@ async def my_day(db: AsyncSession, user: User) -> dict:
                           "description": e.description, "running": e.ended_at is None})
     tickets = (await db.execute(select(SvcTicket).where(SvcTicket.owner_id == user.id, SvcTicket.prio_active.is_(True),
                                                         SvcTicket.state.notin_(("closed", "final", "cancelled"))).order_by(SvcTicket.vip.desc(), SvcTicket.started_at))).scalars().all()
-    tasks = (await db.execute(select(SvcTask, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTask.ticket_id)
-                              .where(SvcTask.assignee_id == user.id, SvcTask.done_at.is_(None)).order_by(SvcTask.due_at.nullslast()))).all()
+    from app.services.service_calls import tasks as task_center
+    my_tasks = await task_center.my_open(db, user)       # «המשימות שלי» (owner 2026-11-28): assigned, of my tickets, the manager's
     visits = (await db.execute(select(SvcVisit, SvcTicket).join(SvcTicket, SvcTicket.id == SvcVisit.ticket_id)
                                .where(SvcVisit.technician_id == user.id, SvcVisit.trip_date == today_il()).order_by(SvcVisit.order_no))).all()
     return {
-        "day": today_il().isoformat(), "total_min": total, "time": time_rows, "gaps": gaps,
+        "day": today_il().isoformat(), "total_min": total, "time": time_rows, "gaps": gaps, "close_codes": cfg.CLOSE_CODES,
         "tickets": [{"docno": t.docno, "details": t.details, "company": t.cust_des, "state": t.state, "state_label": cfg.label_of(t),
                      "vip": t.vip, "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
                      "follow_up_at": t.follow_up_at.isoformat() if t.follow_up_at else None} for t in tickets],
-        "tasks": [{"id": k.id, "title": k.title, "docno": t.docno, "due_at": k.due_at.isoformat() if k.due_at else None, "required": k.required,
-                   "late": bool(k.due_at and k.due_at < now)} for k, t in tasks],
+        "tasks": [{**k, "docno": k["ticket"]["docno"] if k["ticket"] else None} for k in my_tasks],
         "visits": [{"id": v.id, "docno": t.docno, "address": v.address, "order_no": v.order_no, "status": v.status,
                     "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or "")} for v, t in visits],
     }

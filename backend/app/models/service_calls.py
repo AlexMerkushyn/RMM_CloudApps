@@ -83,6 +83,7 @@ class SvcTicket(Base):
     vip_source = Column(String(16), nullable=True)           # priority / company / contact / ticket
     wait_reason = Column(String(32), nullable=True)          # settings.WAIT_REASONS (state «waiting»)
     follow_up_at = Column(DateTime(timezone=True), nullable=True)
+    wait_note = Column(Text, nullable=True)                   # the description / reason typed with «המתנה» (owner 2026-11-28)
     close_code = Column(String(32), nullable=True)           # settings.CLOSE_CODES
     closed_at = Column(DateTime(timezone=True), nullable=True)
     body_read_at = Column(DateTime(timezone=True), nullable=True)       # the last read of DOCTEXT_Q_2_SUBFORM
@@ -308,11 +309,23 @@ class SvcTemplate(Base):
 
 
 class SvcTask(Base):
-    """A task inside a ticket (CONCEPT.md §8 Т15): who, until when; a required open task blocks «נסגרה»."""
+    """A task (CONCEPT.md §8 Т15; «משימות» — owner 2026-11-28, services/service_calls/tasks.py): who, until when; a required open
+    task blocks «נסגרה». A task may have no ticket (made on the tasks page); an automatic one has `kind` + `source_key`. Never deleted
+    (the database refuses it) — done / cancelled / closed automatically is the archive (`done_at` + `outcome`)."""
     __tablename__ = "svc_tasks"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
-    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=True, index=True)
+    kind = Column(String(16), nullable=False, default="ticket", server_default="ticket")     # tasks.KINDS
+    source_key = Column(String(120), nullable=True, unique=True)     # an automatic task: made once per key
+    description = Column(Text, nullable=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    priority = Column(String(8), nullable=False, default="normal", server_default="normal")   # normal | high
+    follow = Column(String(8), nullable=False, default="", server_default="")   # '' | owner (the ticket's owner) | manager (of the day)
+    outcome = Column(String(12), nullable=True)                      # done | cancelled | auto
+    resolution = Column(Text, nullable=True)                         # what was done / why cancelled / why closed automatically
+    done_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     title = Column(String(300), nullable=False)
     assignee_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     due_at = Column(DateTime(timezone=True), nullable=True)

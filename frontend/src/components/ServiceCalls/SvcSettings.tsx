@@ -675,6 +675,46 @@ export const SvcOptionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
     </>);
 };
 
+/** «משימות» (owner 2026-11-28, backend tasks.py): which reasons the portal turns into a task by itself — each a switch; off closes
+ *  its open tasks (the archive keeps them). Tasks made by people are not here. */
+const TASK_AUTO: [string, string, string][] = [
+    ['wait', 'ממתינה', 'כל קריאה ב«ממתינה» — עם התיאור שנכתב ב«המתנה» ומועד «חוזרים לטיפול עד»; למי שהקריאה אצלו'],
+    ['replied', 'הלקוח השיב', 'הלקוח השיב ואף אחד לא ענה חצי שעה; למי שהקריאה אצלו'],
+    ['due', 'עבר מועד היעד', '«מועד יעד» הפנימי של הקריאה עבר'],
+    ['sla', 'חריגה מ-SLA', 'יעד SLA של הקריאה עבר'],
+    ['vip', 'קריאת VIP בלי מטפל', 'למנהל התורן — לשבץ'],
+    ['visit_late', 'יציאה באיחור', 'עבר «עד תאריך» של יציאה במאגר (למנהל התורן), או יציאה מתוכננת מיום שעבר לא סוכמה (לטכנאי)'],
+    ['quote_late', 'הצעת מחיר לא נשלחה', 'עבר «לשלוח עד»; למי שמכין'],
+    ['quote_noanswer', 'אין תשובה להצעת מחיר', 'נשלחה לפני 3 ימים ויותר בלי תשובה'],
+    ['lab_part', 'הגיע מועד החלק', 'במעבדה, «ממתין לחלקים» — הגיע מועד ההגעה של החלק'],
+    ['lab_stuck', 'מכשיר במעבדה בלי התקדמות', '3 ימים ויותר באותו שלב'],
+    ['outbox', 'עדכון ל-Priority לא עבר', 'נכשל או «התנגשות» — למי ששינה'],
+    ['mention', 'נדרשת תשובה', 'אזכור «נדרשת תשובה עד» בהערה פנימית — למי שנשאל'],
+    ['transfer', 'העברה ממתינה לקבלה', 'למי שהועברה אליו'],
+    ['survey', 'דירוג נמוך בסקר', 'דירוג 1–3 — לחזור ללקוח; נסגרת רק בידי אדם'],
+];
+
+export const SvcTasksPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    if (!s) return null;
+    const auto = s.options.tasks?.auto || {};
+    return (
+        <Panel title="משימות אוטומטיות" testid="svc-tasks-settings">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                מה הפורטל הופך למשימה לבד, כדי ששום דבר לא יישכח. כל משימה כזו נוצרת פעם אחת, ונסגרת לבד («נסגרה אוטומטית») כשהסיבה כבר לא קיימת —
+                וגם אז נשארת בארכיון. משימה של קריאה שייכת למי שהקריאה אצלו עכשיו; בלי מטפל — למנהל התורן. כיבוי סוגר את המשימות הפתוחות מהסוג הזה.
+            </Typography>
+            <Box sx={{ display: 'grid', gap: 0.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                {TASK_AUTO.map(([k, label, hint]) => (
+                    <FormControlLabel key={k} disabled={!canWrite} sx={{ alignItems: 'flex-start', m: 0 }} data-testid={`svc-task-auto-${k}`}
+                        control={<Switch size="small" checked={auto[k] !== false} onChange={e => save({ options: { ...s.options, tasks: { auto: { ...auto, [k]: e.target.checked } } } })} />}
+                        label={<Box sx={{ pt: 0.5 }}><Typography sx={{ fontSize: 14 }}>{label}</Typography><Typography sx={{ fontSize: 12, color: 'text.secondary' }}>{hint}</Typography></Box>} />
+                ))}
+            </Box>
+        </Panel>
+    );
+};
+
 /** «עדכון ללקוח» (by hand, e-mail) and the satisfaction survey (a link for a closed ticket) */
 const SvcNoticeOptions: React.FC<{ canWrite: boolean; s: SvcSettings; save: (d: SvcSettingsIn) => Promise<boolean> }> = ({ canWrite, s, save }) => {
     const nt = s.options.notify, sv = s.options.survey;

@@ -15,6 +15,7 @@ import { SVC } from './svcStyle';
 
 const TABS: { to: string; label: string; testid: string; perm?: string; hint: string }[] = [
     { to: '/service-calls', label: 'תור הקריאות', testid: 'svc-queue-link', hint: 'הקריאות מ-Priority בתור אחד — לקיחה, סינון ופעולות על כמה קריאות' },
+    { to: '/service-calls/tasks', label: 'משימות', testid: 'svc-tasks-link', hint: 'כל המשימות: שלי, של הצוות, בלי אחראי והארכיון — כולל מה שהמערכת הפכה למשימה לבד' },
     { to: '/service-calls/my-day', label: 'היום שלי', testid: 'svc-myday-link', hint: 'היום שלך: העברות שממתינות לך, הזמן שנרשם, הקריאות, המשימות והיציאות שלך' },
     { to: '/service-calls/dashboard', label: 'לוח המנהל', testid: 'svc-dashboard-link', hint: 'תמונת מצב של הצוות והתור: המנהל התורן, נוכחות, עומס, חריגות ותקלות כלליות' },
     { to: '/service-calls/boards', label: 'יציאות, מעבדה והצעות', testid: 'svc-boards-link', hint: 'הלוחות של הגעה ללקוח, מכשירים במעבדה והצעות מחיר' },

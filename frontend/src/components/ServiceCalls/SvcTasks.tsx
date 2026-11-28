@@ -1,9 +1,11 @@
 /**
  * «קריאות שירות» — tasks inside a ticket (Т15, stage 2c) on the «עבודה פנימית» tab. A required open task blocks «נסגרה».
+ * Owner 2026-11-28 («משימות»): the same tasks are on the tasks page; the ones the portal made (e.g. «ממתינה» with its description) show
+ * their kind; nothing is deleted — the ✕ is «ביטול» (the archive keeps it), and a closed one shows how it ended.
  */
 import React, { useState } from 'react';
 import { Box, Button, Checkbox, Chip, FormControlLabel, IconButton, MenuItem, TextField, Typography, Tooltip } from '@mui/material';
-import { DeleteOutline as DeleteIcon } from '@mui/icons-material';
+import { Block as CancelIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcTicketCard } from '../../types/serviceCalls';
@@ -49,14 +51,17 @@ export const TaskList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) =
             {t.tasks.map(k => (
                 <Box key={k.id} sx={{ display: 'flex', alignItems: 'center', gap: 0.5, py: 0.25 }}>
                     <Checkbox size="small" checked={!!k.done_at} disabled={!t.can_work} onChange={e => run(() => api.svcTaskDone(k.id, e.target.checked))} inputProps={{ 'aria-label': k.title }} title={k.done_at ? 'בוצעה — לחיצה מחזירה לפתוחה' : 'סימון המשימה כבוצעה'} />
-                    <Box sx={{ flex: 1 }}>
-                        <Typography variant="body2" sx={{ textDecoration: k.done_at ? 'line-through' : 'none' }}>{k.title}</Typography>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Typography variant="body2" sx={{ textDecoration: k.done_at ? 'line-through' : 'none' }}>{k.title}
+                            {k.kind && !['ticket', 'manual'].includes(k.kind) && <Chip size="small" variant="outlined" label={k.kind_label} sx={{ height: 18, ml: 0.75, fontSize: 11 }} />}</Typography>
+                        {k.description && !k.done_at && <Typography variant="caption" component="div" color="text.secondary" sx={{ whiteSpace: 'pre-wrap' }}>{k.description}</Typography>}
                         <Typography variant="caption" color={k.late ? 'error' : 'text.secondary'} title={k.late ? 'למי, עד מתי — הזמן של המשימה עבר' : 'למי, עד מתי ומי ביצע'}>
-                            {[k.assignee, k.due_at && `עד ${dt(k.due_at)}`, k.done_at && `בוצע ע״י ${k.done_by}`].filter(Boolean).join(' · ')}
+                            {[k.assignee && `${k.assignee}${k.assignee_how === 'owner' ? ' (מטפל הקריאה)' : k.assignee_how === 'manager' ? ' (המנהל התורן)' : ''}`, k.due_at && `עד ${dt(k.due_at)}`,
+                                k.done_at && `${k.outcome_label || 'טופל'}${k.done_by ? ` ע״י ${k.done_by}` : ''}${k.resolution ? ` — ${k.resolution}` : ''}`].filter(Boolean).join(' · ')}
                         </Typography>
                     </Box>
                     {k.required && !k.done_at && <Tooltip describeChild title="משימת חובה — כל עוד היא פתוחה אי אפשר לסגור את הקריאה"><Chip size="small" color="warning" label="חובה" /></Tooltip>}
-                    {t.can_work && <Tooltip describeChild title="מחיקת המשימה"><IconButton size="small" aria-label={`מחיקת ${k.title}`} onClick={() => run(() => api.svcTaskDelete(k.id))}><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
+                    {t.can_work && !k.done_at && <Tooltip describeChild title="ביטול המשימה — לא נמחקת, עוברת לארכיון «משימות»"><IconButton size="small" aria-label={`ביטול ${k.title}`} onClick={() => run(() => api.svcTaskDelete(k.id))}><CancelIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
             ))}
         </Box>

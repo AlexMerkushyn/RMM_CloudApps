@@ -23,6 +23,7 @@ import { StateChip } from '../components/ServiceCalls/SvcStateChip';
 import { PeekLayout } from '../components/ServiceCalls/SvcTicketPeek';
 import { SvcActionDialog } from '../components/ServiceCalls/SvcActionDialog';
 import { SVC, cardSx } from '../components/ServiceCalls/svcStyle';
+import { TaskRow } from '../components/ServiceCalls/SvcTaskParts';
 
 const tm = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
@@ -162,13 +163,12 @@ const ServiceCallsMyDayPage: React.FC = () => {
                         ))}
                     </Block>
                     <Box sx={{ display: 'grid', gap: 2 }}>
-                        <Block title="המשימות שלי" testid="svc-myday-tasks" empty={d.tasks.length === 0 ? 'אין משימות פתוחות' : undefined}>
+                        {/* «המשימות שלי» (owner 2026-11-28): mine, of my tickets and the manager's — «טופל» right here (SvcTaskParts) */}
+                        <Block title="המשימות שלי" testid="svc-myday-tasks" empty={d.tasks.length === 0 ? 'אין משימות פתוחות' : undefined}
+                            action={<Button component={RouterLink} to="/service-calls/tasks" size="small" data-testid="svc-myday-all-tasks">לכל המשימות</Button>}>
                             {d.tasks.map((k, i) => (
-                                <Box key={k.id} sx={{ py: 0.75, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
-                                    <Typography sx={{ fontSize: 14, color: k.late ? 'error.dark' : 'text.primary' }}>{k.title}{k.required ? ' · חובה' : ''}</Typography>
-                                    <Typography sx={{ fontSize: 12.5, color: k.late ? 'error.main' : 'text.secondary' }}>
-                                        <T d={k.docno} />{k.due_at ? ` · עד ${new Date(k.due_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}` : ''}{k.late ? ' · באיחור' : ''}
-                                    </Typography>
+                                <Box key={k.id} sx={{ borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
+                                    <TaskRow dense k={k} closeCodes={d.close_codes || {}} onChanged={() => load()} onOpenTicket={docno => setParams({ t: docno })} />
                                 </Box>
                             ))}
                         </Block>

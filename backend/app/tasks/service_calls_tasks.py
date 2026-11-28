@@ -108,6 +108,12 @@ async def _sla() -> str:
         from app.services.service_calls import calls
         if await calls.telephony_on(db):            # «לחזור» for missed calls of a ticket's contact (stage 4a) — the portal's journal only
             res += f"; calls: {await calls.missed_tasks(db)}"
+        try:                                        # «משימות» (owner 2026-11-28): what must not be forgotten becomes a task
+            from app.services.service_calls import tasks
+            res += f"; tasks: {await tasks.sweep(db)}"
+        except Exception as e:                      # never stops the tick
+            await db.rollback()
+            res += f"; tasks failed: {e}"
         return res
 
 

@@ -227,6 +227,8 @@ def env(app_client):
             # the database keeps tickets forever (migration r5u7w9y1a3c5) — only this session's own «SVT…» tickets go
             await db.execute(text("SET LOCAL svc.allow_ticket_delete = 'on'"))
             await db.execute(delete(SvcEvent).where(SvcEvent.ticket_id.in_(ids)))
+            from app.models.service_calls import SvcTask
+            await db.execute(delete(SvcTask).where(SvcTask.title.like("SVT%")))      # tasks without a ticket (kept forever — same switch)
             await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
             from app.models.service_calls import SvcTemplate
             await db.execute(delete(SvcTemplate).where(SvcTemplate.title.like("SVT%")))
@@ -3748,3 +3750,113 @@ def test_reply_also_by_mail(env, monkeypatch):
     assert body_html.index("data-signature") < body_html.index("להמשך הטיפול")                          # the signature, then the footer
     c.put("/api/users/me/signature", headers=h["worker"], json={"text": ""})
     c.delete("/api/users/me/signature/image", headers=h["worker"])
+
+
+def test_task_center(env, monkeypatch):
+    """«משימות» (owner 2026-11-28): a task on the portal for any user (also one without «קריאות שירות» — he sees only his); «המתנה»
+    with its description becomes a task of the ticket's owner, shown in «היום שלי»; the sweep makes tasks of the important reasons
+    once and closes them when the reason is gone; «טופל» → the archive, optionally closing the ticket through the normal close; a
+    task is never deleted (the database refuses it); «ביטול» / «פתיחה מחדש»."""
+    from sqlalchemy import text as sql
+    from app.models.service_calls import SvcQuote, SvcTask
+    from app.routers import service_calls as router
+    from app.services.service_calls import tasks
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000401", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="אין חיבור לשרת", NAME="רונן", CUSTNAME="SVT001")
+    fake.put("SVT26000402", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="הצעה למחשב", NAME="מיה", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+    T = "/api/service-calls/tasks"
+    # ---- a task on the portal: work write only; any active user, also one without the module's rights
+    assert c.post(T, headers=h["tech"], json={"title": "SVT x"}).status_code == 403
+    assert c.post(T, headers=h["worker"], json={"title": "  "}).status_code == 422
+    assert c.post(T, headers=h["worker"], json={"title": "SVT x", "docno": "SVT99999999"}).status_code == 422
+    people = c.get(f"{T}/people", headers=h["worker"]).json()
+    assert {p["id"]: p["access"] for p in people}[u["none"]] is False and {p["id"]: p["access"] for p in people}[u["worker"]] is True
+    k = c.post(T, headers=h["worker"], json={"title": "SVT להזמין טונר", "description": "שני טונרים שחורים", "assignee_id": u["none"],
+                                              "priority": "high", "due_at": (now - timedelta(minutes=5)).isoformat()}).json()
+    assert k["kind"] == "manual" and k["assignee_id"] == u["none"] and k["priority"] == "high" and k["late"] and k["ticket"] is None
+    mine_none = c.get(T, headers=h["none"], params={"scope": "mine"}).json()
+    assert [x["id"] for x in mine_none["items"]] == [k["id"]] and mine_none["full"] is False and mine_none["can_create"] is False
+    assert any(i["key"] == f"svc:task:{k['id']}" for i in c.get("/api/notifications", headers=h["none"]).json()["items"])   # his bell
+    assert all(x["id"] != k["id"] for x in c.get(T, headers=h["tech"], params={"scope": "mine"}).json()["items"])
+    assert any(x["id"] == k["id"] for x in c.get(T, headers=h["tech"], params={"scope": "open"}).json()["items"])          # «כל הפתוחות»
+    assert c.post(f"{T}/{k['id']}/resolve", headers=h["other"], json={}).status_code == 403                                 # not his
+    r = c.post(f"{T}/{k['id']}/resolve", headers=h["none"], json={"note": "הוזמן"}).json()
+    assert r["outcome"] == "done" and r["resolution"] == "הוזמן" and r["done_at"]
+    assert any(x["id"] == k["id"] for x in c.get(T, headers=h["worker"], params={"scope": "archive"}).json()["items"])
+    assert c.post(f"{T}/{k['id']}/reopen", headers=h["worker"]).json()["done_at"] is None                                    # who made it
+    assert c.post(f"{T}/{k['id']}/cancel", headers=h["worker"], json={"reason": "לא צריך"}).json()["outcome"] == "cancelled"
+
+    async def try_delete(kid):
+        async with AsyncSessionLocal() as db:
+            try:
+                await db.execute(delete(SvcTask).where(SvcTask.id == kid))
+                await db.commit()
+                return "deleted"
+            except Exception as e:
+                await db.rollback()
+                return str(e)
+    assert "never deleted" in c.portal.call(try_delete, k["id"])
+    # ---- «המתנה» with a description → a task of the ticket's owner, in «היום שלי»
+    card = get("SVT26000401")
+    card = c.post("/api/service-calls/tickets/SVT26000401/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000401/state", headers=h["worker"], json={"version": card["version"], "state": "waiting",
+                  "wait_reason": "customer", "wait_note": "הלקוח שולח צילום של הודעת השגיאה"}).json()
+    assert card["state"] == "waiting" and card["wait_note"] == "הלקוח שולח צילום של הודעת השגיאה"
+    wt = [x for x in card["tasks"] if x["kind"] == "wait"]
+    assert len(wt) == 1 and wt[0]["description"] == "הלקוח שולח צילום של הודעת השגיאה" and wt[0]["mine"] and wt[0]["assignee_how"] == "owner"
+    day = c.get("/api/service-calls/my-day", headers=h["worker"]).json()
+    assert any(x["kind"] == "wait" and x["docno"] == "SVT26000401" for x in day["tasks"])
+    # the sweep does not make it twice; back to work → closed by itself (the archive keeps it)
+    tid = card["id"] if "id" in card else None
+
+    async def ids_of(*docnos):
+        async with AsyncSessionLocal() as db:
+            return [x for (x,) in (await db.execute(select(SvcTicket.id).where(SvcTicket.docno.in_(docnos)))).all()]
+    tids = c.portal.call(ids_of, "SVT26000401", "SVT26000402")
+
+    async def sweep(at=None):
+        async with AsyncSessionLocal() as db:
+            return await tasks.sweep(db, now=at or datetime.now(timezone.utc), since=now - timedelta(days=1), only=tids)
+    assert c.portal.call(sweep)["made"] == 0
+    card = c.post("/api/service-calls/tickets/SVT26000401/state", headers=h["worker"], json={"version": get("SVT26000401")["version"], "state": "in_progress"}).json()
+    assert c.portal.call(sweep)["closed"] >= 1
+    wt = [x for x in get("SVT26000401")["tasks"] if x["kind"] == "wait"][0]
+    assert wt["outcome"] == "auto" and wt["resolution"] == "הקריאה כבר לא ממתינה"
+    # ---- the customer answered and nobody replied for half an hour → «הלקוח השיב»; a late quote → its preparer
+    async def setup_reasons():
+        async with AsyncSessionLocal() as db:
+            t1, t2 = [(await db.execute(select(SvcTicket).where(SvcTicket.docno == d))).scalar_one() for d in ("SVT26000401", "SVT26000402")]
+            t1.last_customer_at, t1.last_tech_at = now - timedelta(hours=1), now - timedelta(hours=2)
+            t2.state = "quote"
+            db.add(SvcQuote(ticket_id=t2.id, step="prepare", description="SVT מחשב נייד", preparer_id=__import__("uuid").UUID(u["other"]),
+                            due_date=(now - timedelta(days=2)).date()))
+            await db.commit()
+    c.portal.call(setup_reasons)
+    assert c.portal.call(sweep)["made"] == 2
+    assert c.portal.call(sweep)["made"] == 0                                                                    # once per reason
+    rep = [x for x in get("SVT26000401")["tasks"] if x["kind"] == "replied" and not x["done_at"]]
+    assert len(rep) == 1 and rep[0]["mine"]
+    other_mine = c.get(T, headers=h["other"], params={"scope": "mine", "kind": "quote_late"}).json()["items"]
+    assert len(other_mine) == 1 and other_mine[0]["ticket"]["docno"] == "SVT26000402"
+    # a switched-off source closes its open tasks
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {"quote_late": False}}}})
+    c.portal.call(sweep)
+    assert c.get(T, headers=h["other"], params={"scope": "mine", "kind": "quote_late"}).json()["items"] == []
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {"nope": True}}}}).status_code == 422
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {}}}})
+    # ---- «טופל» with closing the ticket: the normal close (its owner only, «איך נסגרה»); refused → nothing changes
+    kid = rep[0]["id"]
+    assert c.post(f"{T}/{kid}/resolve", headers=h["lead"], json={"close_ticket": True, "close_code": "solved"}).status_code == 409   # not his ticket
+    assert get("SVT26000401")["state"] != "closed" and not [x for x in get("SVT26000401")["tasks"] if x["id"] == kid][0]["done_at"]
+    r = c.post(f"{T}/{kid}/resolve", headers=h["worker"], json={"note": "נפתר בטלפון", "close_ticket": True, "close_code": "solved"}).json()
+    assert r["outcome"] == "done" and r["ticket"]["closed"]
+    card = get("SVT26000401")
+    assert card["state"] == "closed" and any(e["kind"] == "task_done" for e in card["events"])
+    # the archive: everything stays
+    arch = c.get(T, headers=h["worker"], params={"scope": "archive", "docno": "SVT26000401"}).json()["items"]
+    assert {x["outcome"] for x in arch} >= {"auto", "done"}

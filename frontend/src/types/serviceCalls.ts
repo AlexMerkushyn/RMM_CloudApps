@@ -76,7 +76,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     /** every phone of the contact (owner 2026-11-28): the employee's mobile, the ticket's, work, own «טלפון» fields — each once */
     contact_phones?: { which: string; label: string; number: string }[]; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
-    wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
+    wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
     checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
@@ -107,7 +107,9 @@ export interface SvcVisit { id: number; notes?: string | null; status: string; c
     delivery?: boolean; ticket?: SvcTicketBrief;
     /** owner 2026-11-24: «תעודת משלוח חתומה» — the visit's files, and whether this user uploads one (its technician, the owner, «יציאות לשטח») */
     files?: SvcFile[]; can_upload?: boolean }
-export interface SvcOptions { ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
+export interface SvcOptions {
+    /** «משימות» (owner 2026-11-28): which reasons become a task by themselves */
+    tasks?: { auto: Record<string, boolean> }; ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
     urgency?: { yellow_hours: number; red_hours: number; sla: boolean; vip: boolean } }
 /** the reply endpoints' answer: the card, and the e-mail's result when «שליחה כמייל ללקוח» was ticked */
 export type SvcReplyResult = SvcTicketCard & { mail?: { state: 'sent' | 'failed'; to?: string; error: string | null } };
@@ -163,13 +165,29 @@ export interface SvcTv {
     queue: { docno: string; company: string | null; details: string; vip: boolean; age_min: number | null }[];
     team: { name: string; status: string | null; status_label: string; place_label: string | null; since: string | null; on_shift: boolean; onsite_long: boolean; open: number; running: string | null }[];
 }
-export interface SvcTaskRow { id: number; title: string; assignee: string | null; mine: boolean; due_at: string | null; required: boolean; done_at: string | null; done_by: string | null; late: boolean }
+export interface SvcTaskRow { id: number; title: string; assignee: string | null; mine: boolean; due_at: string | null; required: boolean; done_at: string | null; done_by: string | null; late: boolean;
+    kind?: string; kind_label?: string; description?: string | null; outcome?: string | null; outcome_label?: string; resolution?: string | null; assignee_how?: string }
+/** «משימות» (owner 2026-11-28, backend services/service_calls/tasks.py) — a task of the tasks page / «היום שלי» */
+export interface SvcTask {
+    id: number; kind: string; kind_label: string; auto: boolean; title: string; description: string | null; priority: 'normal' | 'high';
+    due_at: string | null; late: boolean; assignee_id: string | null; assignee: string | null; assignee_how: '' | 'owner' | 'manager';
+    assigned_id: string | null; created_by: string | null; created_at: string | null; done_at: string | null; done_by: string | null;
+    outcome: 'done' | 'cancelled' | 'auto' | null; outcome_label?: string; resolution: string | null; required: boolean;
+    company: string | null; company_id: string | null; can: boolean;
+    ticket: { docno: string; details: string | null; state: string; state_label: string; closed: boolean; company: string | null } | null;
+    docno?: string | null;
+}
+export type SvcTaskScope = 'mine' | 'open' | 'nobody' | 'created' | 'late' | 'archive';
+export interface SvcTaskList {
+    items: SvcTask[]; counts: Partial<Record<SvcTaskScope, number>>; kinds: Record<string, string>; outcomes: Record<string, string>;
+    priorities: Record<string, string>; scope: SvcTaskScope; limit: number; close_codes: Record<string, string>; can_create: boolean; full: boolean;
+}
 export interface SvcTemplateRow { id: number; title: string; body: string; active: boolean; updated_by: string | null }
 export interface SvcMyDay {
     day: string; total_min: number; gaps: { from: string; to: string; minutes: number }[];
     time: { id: number; docno: string; details: string | null; started_at: string; ended_at: string | null; minutes: number; kind_label: string; description: string | null; running: boolean }[];
     tickets: { docno: string; details: string | null; company: string | null; state: string; state_label: string; vip: boolean; replied: boolean; follow_up_at: string | null }[];
-    tasks: { id: number; title: string; docno: string; due_at: string | null; required: boolean; late: boolean }[];
+    tasks: SvcTask[]; close_codes?: Record<string, string>;
     visits: { id: number; docno: string; address: string | null; order_no: number | null; status: string; outcome_label: string | null }[];
     transfers: { id: number; docno: string; details: string | null; company: string | null; from: string | null; reason: string }[];
 }

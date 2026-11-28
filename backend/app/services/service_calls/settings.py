@@ -324,17 +324,29 @@ def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
 AI_MODELS = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5"}
 # notify: «עדכון ללקוח» — an e-mail by hand (owner 2026-11-21: by hand only, e-mail, the technician edits and sends) — notices.py.
 # survey: a satisfaction survey link added to that e-mail for a closed ticket; `public_url` is the https address customers can open.
+# tasks: «משימות» (owner 2026-11-28, tasks.py) — which reasons the portal turns into a task by itself; all on.
+TASK_AUTO_DEFAULTS = {k: True for k in ("wait", "visit_late", "quote_late", "quote_noanswer", "lab_part", "lab_stuck", "replied", "due",
+                                        "sla", "outbox", "survey", "mention", "transfer", "vip")}
 # urgency: the queue's «דחיפות» (owner 2026-11-25, urgency.py) — the waiting time's thresholds (hours since opened: from
 # `yellow_hours` yellow, from `red_hours` red, below — green) and whether SLA and VIP raise it. On always (it only shows).
 DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
                    "survey": {"enabled": False, "days": 14, "public_url": ""},
-                   "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True}}
+                   "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True},
+                   "tasks": {"auto": dict(TASK_AUTO_DEFAULTS)}}
 URGENCY_HOURS_MAX = 24 * 60
 
 
 def normalize_options(raw: Any, strict: bool = False) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     out = {k: dict(v) for k, v in DEFAULT_OPTIONS.items()}
+    out["tasks"] = {"auto": dict(TASK_AUTO_DEFAULTS)}
+    tk = raw.get("tasks") if isinstance(raw.get("tasks"), dict) else {}
+    ta = tk.get("auto") if isinstance(tk.get("auto"), dict) else {}
+    for k, v in ta.items():
+        if k in TASK_AUTO_DEFAULTS:
+            out["tasks"]["auto"][k] = bool(v)
+        elif strict:
+            raise SettingsError(f"משימה אוטומטית לא מוכרת: {k}")
     ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
     if "enabled" in ai:
         out["ai"]["enabled"] = bool(ai["enabled"])

@@ -43,6 +43,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [note, setNote] = useState('');
     const [reason, setReason] = useState('customer');
     const [until, setUntil] = useState('');        // optional (owner 2026-11-23)
+    const [waitNote, setWaitNote] = useState('');  // «תיאור / סיבה» (owner 2026-11-28) — goes with the task «ממתינה»
     const [code, setCode] = useState('solved');
     const [override, setOverride] = useState('');
     const [checked, setChecked] = useState('');
@@ -58,7 +59,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const closedState = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
     const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     const open = (f: Form) => {
-        setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil('');
+        setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote('');
         if (f === 'waiting') setReason('customer' in t.wait_reasons ? 'customer' : Object.keys(t.wait_reasons)[0] || 'customer');
         if (f === 'closed') setCode('solved' in t.close_codes ? 'solved' : Object.keys(t.close_codes)[0] || 'solved');
         setForm(f);
@@ -114,7 +115,8 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                 </Box>
             ))}
             {between}
-            {t.state === 'waiting' && t.wait_reason_label && <Typography sx={{ fontSize: 13.5, mb: 1 }}>ממתינה: {t.wait_reason_label}{t.follow_up_at ? ` · עד ${dt(t.follow_up_at)}` : ''}</Typography>}
+            {t.state === 'waiting' && t.wait_reason_label && <Typography sx={{ fontSize: 13.5, mb: 1 }} data-testid="svc-wait-line">ממתינה: {t.wait_reason_label}{t.follow_up_at ? ` · עד ${dt(t.follow_up_at)}` : ''}
+                {t.wait_note && <Box component="span" sx={{ display: 'block', color: 'text.secondary', whiteSpace: 'pre-wrap' }}>{t.wait_note}</Box>}</Typography>}
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
                 {!t.mine && !t.owner && !closedState && <Button variant="contained" sx={BTN} disabled={busy} data-testid="svc-take"
                     onClick={() => run(() => api.svcTake(t.docno, t.version), 'הקריאה אצלך')}>קח אליי</Button>}
@@ -146,12 +148,14 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
             <RouteDialog t={t} kind={route} onClose={() => setRoute(null)} onCard={onCard} />
 
             <SvcActionDialog open={form === 'waiting'} title="המתנה" docno={t.docno} confirm="שמירה" busy={busy} testid="svc-wait-dialog"
-                description="הקריאה עוברת ל«ממתינה» והטיימר נעצר. עם «חוזרים לטיפול עד» — תזכורת בפעמון."
+                description="הקריאה עוברת ל«ממתינה» והטיימר נעצר. נוצרת משימה «ממתינה» עם התיאור (ב«משימות» וב«היום שלי» של מי שהקריאה אצלו); עם «חוזרים לטיפול עד» — זה מועד המשימה."
                 onClose={() => setForm('')}
-                onConfirm={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, follow_up_at: until ? new Date(until).toISOString() : undefined }), 'ממתינה')}>
+                onConfirm={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, wait_note: waitNote.trim() || undefined, follow_up_at: until ? new Date(until).toISOString() : undefined }), 'ממתינה')}>
                 <TextField select size="small" label="ממתינים ל" value={reason} onChange={e => setReason(e.target.value)}>
                     {Object.entries(t.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                 </TextField>
+                <TextField size="small" label="תיאור / סיבה" multiline minRows={2} maxRows={6} value={waitNote} onChange={e => setWaitNote(e.target.value)}
+                    placeholder="למה ממתינים ולמה לשים לב — יופיע במשימה" inputProps={{ maxLength: 4000, 'data-testid': 'svc-wait-note' }} />
                 <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד (לא חובה)" value={until} onChange={e => setUntil(e.target.value)} InputLabelProps={{ shrink: true }} />
             </SvcActionDialog>
 
