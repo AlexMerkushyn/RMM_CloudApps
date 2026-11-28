@@ -1649,7 +1649,8 @@ def test_checklists_procedures_actions(env, monkeypatch):
             await db.commit()
             return str(p.id)
     pid = c.portal.call(add_proc)
-    assert get("worker")["procedures"] == []
+    assert get("worker")["procedures"] == [] and get("worker")["procedures_access"] == "no_right"
+    assert get("lead")["procedures_access"] == "ok"
     assert c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["worker"], json={"procedure_id": pid}).status_code == 404
     procs = get("lead")["procedures"]
     assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"], "level": "other", "inherited": None}]
@@ -2312,6 +2313,23 @@ def test_devices_in_tickets(env, monkeypatch):
     card = c.delete(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}", headers=h["worker"]).json()
     assert card["devices"]["linked"] == []
 
+    # owner 2026-11-28, 2nd round: the page's «המחשב של …» is always there — why it is empty, guesses by the logged-in user,
+    # the ScreenConnect computers tied to the ticket
+    st = c.get("/api/service-calls/tickets/SVT26000181", headers=h["devs"]).json()["devices"]["computers"]
+    assert st["why"] == "no_employee" and [m["key"] for m in st["ticket"]] == ["svt-sess-1"] and st["ticket"][0]["details"]["machine_name"] == "SVT-LAPTOP"
+    assert c.get("/api/service-calls/tickets/SVT26000181", headers=h["worker"]).json()["devices"]["computers"]["why"] == "no_right"
+    async def guess_emp():
+        from sqlalchemy import select as sel
+        from app.models.employee import Employee
+        from app.models.service_calls import SvcTicket
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=uuid_of(env.cid), full_name="דנה מנחשת SVT", username="dana", source="manual")
+            db.add(e); await db.flush()
+            (await db.execute(sel(SvcTicket).where(SvcTicket.docno == "SVT26000181"))).scalar_one().employee_id = e.id
+            await db.commit()
+    c.portal.call(guess_emp)
+    st = c.get("/api/service-calls/tickets/SVT26000181", headers=h["devs"]).json()["devices"]["computers"]
+    assert st["why"] == "no_link" and [m["key"] for m in st["guesses"]] == ["svt-sess-1"], st
     # owner 2026-11-28: the contact's own ScreenConnect computers («עובדים» → «מחשבים») come with the card, untied — only with
     # the ScreenConnect right; one tied to the ticket is marked
     async def contact():

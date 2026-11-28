@@ -116,7 +116,54 @@ async def card(db: AsyncSession, t: SvcTicket, user: User, now: Optional[datetim
     return {"linked": [{"id": r.id, "source": r.source, "source_label": SOURCES.get(r.source, r.source), "key": r.key, "serial": r.serial,
                         **(r.label or {}), "history": hist[r.id], "repeat": hist[r.id]["recent"] > 0} for r in rows],
             "suggested": suggested, "sources": sources, "repeat_days": REPEAT_DAYS,
-            "employee": [{**m, "linked": m["key"].lower() in tied} for m in await employee_machines(db, t.employee_id)] if "sc" in sources else []}
+            "employee": (emp := [{**m, "linked": m["key"].lower() in tied} for m in await employee_machines(db, t.employee_id)] if "sc" in sources else []),
+            "computers": await computers_state(db, t, user, sources, emp, tied)}
+
+
+def _login(v) -> str:
+    """«DOMAIN\\user» / «user@domain» / «user» → «user» (lower case) — to match ScreenConnect's logged-in user to an employee."""
+    v = str(v or "").strip().lower()
+    return v.split("\\")[-1].split("@")[0].strip()
+
+
+async def computers_state(db: AsyncSession, t: SvcTicket, user: User, sources: list[str], employee: list[dict], tied: set) -> dict:
+    """Why the ticket page's «המחשב של …» shows what it shows (owner 2026-11-28, 2nd round — «I don't see it»): the block is
+    always on the page; without linked computers it says why and offers the company's computers whose logged-in user is the
+    contact (`guesses`, our copy only) — a person links one to the employee («עובדים» → «מחשבים», never ScreenConnect).
+    Also the ScreenConnect computers tied to this ticket (`ticket`), with their details."""
+    from app.dependencies import user_can
+    from app.models.employee import Employee
+    from app.models.screenconnect import ScGroupLink, ScMachine
+    out: dict = {"why": None, "guesses": [], "ticket": [], "can_link": False}
+    if "sc" not in sources:
+        out["why"] = "no_right"
+        return out
+    mine = {m["key"].lower() for m in employee}
+    if tied - mine:
+        rows = (await db.execute(select(ScMachine).where(ScMachine.session_id.in_(list(tied - mine))))).scalars().all()
+        out["ticket"] = [{**_entry("sc", m.session_id, m.machine_name or m.name, None, m.serial, m.user_name, m.os_name, m.status, m.last_connected_at),
+                          "removed": m.removed_at is not None, "details": sc_details(m)} for m in rows]
+    if employee:
+        return out
+    if not (await db.execute(select(ScMachine.session_id).limit(1))).first():
+        out["why"] = "not_synced"
+    elif not t.company_id:
+        out["why"] = "no_company"
+    elif not (await db.execute(select(ScGroupLink.group_key).where(ScGroupLink.company_id == t.company_id).limit(1))).first():
+        out["why"] = "no_group"
+    elif not t.employee_id:
+        out["why"] = "no_employee"
+    else:
+        out["why"] = "no_link"
+        emp = await db.get(Employee, t.employee_id)
+        names = {x for x in (_login(emp.username), _login(emp.email)) if len(x) >= 2} if emp else set()
+        if names:
+            from app.services.employee_devices import sc_machines
+            out["guesses"] = [{**_entry("sc", m.session_id, m.machine_name or m.name, None, m.serial, m.user_name, m.os_name, m.status, m.last_connected_at),
+                               "removed": False, "details": sc_details(m)}
+                              for m in await sc_machines(db, t.company_id) if _login(m.user_name) in names][:5]
+        out["can_link"] = user_can(user, "portfolio.employees", "write")
+    return out
 
 
 async def employee_machines(db: AsyncSession, employee_id) -> list[dict]:

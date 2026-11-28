@@ -78,7 +78,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
-    checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; actions: SvcPreparedAction[];
+    checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; procedures_access?: 'ok' | 'no_right' | 'no_company'; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
@@ -321,8 +321,11 @@ export interface SvcDevices {
               os?: string | null; history: { total: number; recent: number }; repeat: boolean }[];
     suggested: SvcDevice[]; sources: string[]; repeat_days: number;
     /** the contact's own ScreenConnect computers («עובדים» → «מחשבים», owner 2026-11-28) — shown at once, untied (`linked`: tied too) */
-    employee?: (SvcDevice & { removed?: boolean; details?: Record<string, string> })[];
+    employee?: SvcScComputer[];
+    /** why the ticket page's «המחשב של …» shows what it shows (owner 2026-11-28, 2nd round) — the block is always on the page */
+    computers?: { why: null | 'no_right' | 'not_synced' | 'no_company' | 'no_group' | 'no_employee' | 'no_link'; guesses: SvcScComputer[]; ticket: SvcScComputer[]; can_link: boolean };
 }
+export type SvcScComputer = SvcDevice & { removed?: boolean; details?: Record<string, string> };
 
 /** «תקלה כללית» (stage 4d) */
 export interface SvcIncidentRow { id: number; title: string; state: 'open' | 'closed'; tickets: number; created_at: string; closed_at: string | null }

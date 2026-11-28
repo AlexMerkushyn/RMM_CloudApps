@@ -11,7 +11,7 @@ import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogConte
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
-import type { SvcDevice, SvcTicketCard } from '../../types/serviceCalls';
+import type { SvcDevice, SvcScComputer, SvcTicketCard } from '../../types/serviceCalls';
 import { DesktopWindows as ScIcon } from '@mui/icons-material';
 import { ScMachineActions, type ScMachineRef } from '../ScreenConnect/ScMachineActions';
 import { SC_COLOR } from '../ScreenConnect/scUtil';
@@ -50,37 +50,77 @@ const SC_DETAILS: [string, string, 'ltr' | 'date' | ''][] = [
 ];
 const STATUS_HE: Record<string, string> = { online: 'מחובר', offline: 'לא מחובר', never: 'לא התחבר מעולם' };
 
-/** The ticket page's block «המחשב של …» (owner 2026-11-28): the contact's ScreenConnect computers with what our copy knows of them
- *  (system, user, IPs, hardware, times); the name opens «התחברות» / «פתיחה בדף «מחשבים»». Shown only with the ScreenConnect right
- *  (the card's `devices.employee` is empty otherwise). */
-export const ContactComputers: React.FC<{ t: SvcTicketCard; sx?: object }> = ({ t, sx }) => {
-    const [open, setOpen] = useState<ScMachineRef | null>(null);
-    const list = t.devices?.employee || [];
-    if (!list.length) return null;
+/** why the block has no computer of the contact (backend assets.computers_state) */
+const WHY: Record<string, string> = {
+    no_right: 'אין לך הרשאה לצפות במחשבי ScreenConnect («מחשבים» בתיק לקוח או «ScreenConnect»).',
+    not_synced: 'ScreenConnect עוד לא מסונכרן בפורטל — אין מחשבים בעותק של הפורטל (ניהול → מודולים ואינטגרציות → ScreenConnect).',
+    no_company: 'הקריאה לא מקושרת לחברה בפורטל, ולכן אין מחשבים להציג.',
+    no_group: 'לחברה של הקריאה לא מקושרת קבוצה של ScreenConnect (דף המודול ScreenConnect → קישור קבוצות).',
+    no_employee: 'איש הקשר של הקריאה לא מקושר לעובד ב«עובדים», ולכן לא ידוע איזה מחשב שלו.',
+    no_link: 'לעובד עדיין לא מקושר מחשב («עובדים» → «מחשבים»).',
+};
+
+const ComputerDetails: React.FC<{ d: SvcScComputer; onOpen: () => void; extra?: React.ReactNode; first: boolean }> = ({ d, onOpen, extra, first }) => {
     const dt = (v: string) => new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
     return (
-        <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 1.5, md: 2 }, mb: 2, ...sx }} data-testid="svc-contact-computers">
-            <Typography sx={{ fontSize: 16, fontWeight: 600, mb: 1 }}>{list.length > 1 ? 'המחשבים' : 'המחשב'} של {t.employee?.name || 'איש הקשר'}</Typography>
-            {list.map((d, i) => (
-                <Box key={d.key} sx={{ pt: i ? 1.5 : 0, mt: i ? 1.5 : 0, borderTop: i ? 1 : 0, borderColor: 'divider' }} data-testid="svc-contact-computer">
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                        <ScIcon sx={{ color: d.removed ? '#cbd5e1' : SC_COLOR[d.status || ''] || '#94a3b8' }} />
-                        <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Typography sx={{ fontWeight: 600 }} noWrap><bdi>{d.name}</bdi></Typography>
-                            <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>{d.removed ? 'הוסר מ-ScreenConnect' : STATUS_HE[d.status || ''] || ''} · ScreenConnect</Typography>
-                        </Box>
-                        <Button size="small" variant="outlined" startIcon={<ScIcon />} onClick={() => setOpen(scRef(d))} data-testid="svc-contact-computer-actions">התחברות…</Button>
-                    </Box>
-                    <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(110px, auto) 1fr', columnGap: 1.5, rowGap: 0.5, fontSize: 13 }}>
-                        {SC_DETAILS.filter(([k]) => d.details?.[k]).map(([k, label, kind]) => (
-                            <React.Fragment key={k}>
-                                <Box sx={{ color: 'text.secondary' }}>{label}</Box>
-                                <Box sx={{ wordBreak: 'break-word', minWidth: 0 }}>{kind === 'date' ? dt(d.details![k]) : kind === 'ltr' ? <bdi dir="ltr">{d.details![k]}</bdi> : d.details![k]}</Box>
-                            </React.Fragment>
-                        ))}
-                    </Box>
+        <Box sx={{ pt: first ? 0 : 1.5, mt: first ? 0 : 1.5, borderTop: first ? 0 : 1, borderColor: 'divider' }} data-testid="svc-contact-computer">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+                <ScIcon sx={{ color: d.removed ? '#cbd5e1' : SC_COLOR[d.status || ''] || '#94a3b8' }} />
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography sx={{ fontWeight: 600 }} noWrap><bdi>{d.name}</bdi></Typography>
+                    <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>{d.removed ? 'הוסר מ-ScreenConnect' : STATUS_HE[d.status || ''] || ''} · ScreenConnect</Typography>
                 </Box>
-            ))}
+                {extra}
+                <Button size="small" variant="outlined" startIcon={<ScIcon />} onClick={onOpen} data-testid="svc-contact-computer-actions">התחברות…</Button>
+            </Box>
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(110px, auto) 1fr', columnGap: 1.5, rowGap: 0.5, fontSize: 13 }}>
+                {SC_DETAILS.filter(([k]) => d.details?.[k]).map(([k, label, kind]) => (
+                    <React.Fragment key={k}>
+                        <Box sx={{ color: 'text.secondary' }}>{label}</Box>
+                        <Box sx={{ wordBreak: 'break-word', minWidth: 0 }}>{kind === 'date' ? dt(d.details![k]) : kind === 'ltr' ? <bdi dir="ltr">{d.details![k]}</bdi> : d.details![k]}</Box>
+                    </React.Fragment>
+                ))}
+            </Box>
+        </Box>
+    );
+};
+
+/** The ticket page's block «המחשב של …» (owner 2026-11-28; 2nd round — always on the page): the contact's ScreenConnect computers
+ *  with what our copy knows of them (system, user, IPs, hardware, times); the name opens «התחברות» / «פתיחה בדף «מחשבים»». Without a
+ *  linked computer it says why, and offers the company's computers whose logged-in user is the contact («לקשר לעובד» — the
+ *  portal's own link, never ScreenConnect). The ScreenConnect computers tied to the ticket are shown too. */
+export const ContactComputers: React.FC<{ t: SvcTicketCard; sx?: object; onReload?: () => void }> = ({ t, sx, onReload }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [open, setOpen] = useState<ScMachineRef | null>(null);
+    const [busy, setBusy] = useState('');
+    const list = t.devices?.employee || [];
+    const st = t.devices?.computers;
+    const guesses = st?.guesses || [];
+    const ticketPcs = st?.ticket || [];
+    const who = t.employee?.name || t.contact_name || 'איש הקשר';
+    const link = async (d: SvcScComputer) => {
+        if (!t.company_id || !t.employee) return;
+        setBusy(d.key);
+        try {
+            await api.linkEmployeeDevice(t.company_id, t.employee.id, d.key, 'share');
+            enqueueSnackbar('המחשב קושר לעובד', { variant: 'success' });
+            onReload?.();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הקישור נכשל'), { variant: 'error' }); } finally { setBusy(''); }
+    };
+    return (
+        <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 1.5, md: 2 }, mb: 2, ...sx }} data-testid="svc-contact-computers">
+            <Typography sx={{ fontSize: 16, fontWeight: 600, mb: 1 }}>{list.length > 1 ? 'המחשבים' : 'המחשב'} של {who}</Typography>
+            {list.map((d, i) => <ComputerDetails key={d.key} d={d} first={i === 0} onOpen={() => setOpen(scRef(d))} />)}
+            {!list.length && <Typography variant="body2" color="text.secondary" data-testid="svc-contact-computers-why">{WHY[st?.why || 'no_link'] || WHY.no_link}</Typography>}
+            {!list.length && guesses.length > 0 && <Box sx={{ mt: 1.5 }} data-testid="svc-contact-computers-guesses">
+                <Typography sx={{ fontSize: 13, fontWeight: 600, mb: 1 }}>אולי זה המחשב — המשתמש המחובר בו הוא {who}:</Typography>
+                {guesses.map((d, i) => <ComputerDetails key={d.key} d={d} first={i === 0} onOpen={() => setOpen(scRef(d))}
+                    extra={st?.can_link ? <Button size="small" disabled={busy === d.key} onClick={() => link(d)} data-testid="svc-contact-computer-link">לקשר לעובד</Button> : undefined} />)}
+            </Box>}
+            {ticketPcs.length > 0 && <Box sx={{ mt: 1.5, pt: 1.5, borderTop: 1, borderColor: 'divider' }} data-testid="svc-ticket-computers">
+                <Typography sx={{ fontSize: 13, fontWeight: 600, mb: 1 }}>מחשבים שמקושרים לקריאה</Typography>
+                {ticketPcs.map((d, i) => <ComputerDetails key={d.key} d={d} first={i === 0} onOpen={() => setOpen(scRef(d))} />)}
+            </Box>}
             <ScMachineActions machine={open} companyId={t.company_id} onClose={() => setOpen(null)} />
         </Paper>
     );

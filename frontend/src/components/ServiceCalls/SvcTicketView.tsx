@@ -103,7 +103,7 @@ export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full
         {!(full && t.contact_phones?.length) && (t.contact_mobile || t.contact_phone) && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>· <Tooltip describeChild title={t.contact_mobile ? 'נייד של איש הקשר (מ«עובדים»)' + (t.contact_phone && t.contact_phone !== t.contact_mobile ? ` · בקריאה: ${t.contact_phone}` : '') : 'הטלפון שבקריאה ב-Priority'}>
             <bdi dir="ltr" data-testid="svc-contact-phone">{t.contact_mobile || t.contact_phone}</bdi></Tooltip> <DialButton t={t} onDone={onReload} round /> <ContactMachines t={t} /></Box>}
         {!(t.contact_mobile || t.contact_phone) && !(full && t.contact_phones?.length) && !!t.devices?.employee?.length && <span>· <ContactMachines t={t} /></span>}
-        {full && !!t.procedures?.length && <span>· <ProceduresLink t={t} /></span>}
+        {full && t.procedures_access !== 'no_right' && <span>· <ProceduresLink t={t} /></span>}
         {full && <span>· נפתחה {dt(t.started_at)}</span>}
         {full && t.owner && <span>· מטפל: {t.owner}</span>}
         {!t.company && <Tooltip describeChild title="הלקוח ב-Priority לא מקושר לחברה בפורטל («מספר לקוח ב-Priority» ב«דף הבית» שלה)">

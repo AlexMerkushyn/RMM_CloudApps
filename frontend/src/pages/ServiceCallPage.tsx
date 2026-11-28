@@ -88,7 +88,7 @@ const ServiceCallPage: React.FC = () => {
                     </Box>
                     <Box sx={{ minWidth: 0 }}>
                         <Section title="פרטי הקריאה" testId="svc-details"><TicketDetailsGrid t={t} /></Section>
-                        <ContactComputers t={t} sx={cardSx} />
+                        <ContactComputers t={t} sx={cardSx} onReload={reload} />
                         <Section title="תוויות ומעקב">
                             <LabelsBar t={t} canWrite={canWrite} onCard={onCard} />
                             <FollowBar t={t} onCard={onCard} />

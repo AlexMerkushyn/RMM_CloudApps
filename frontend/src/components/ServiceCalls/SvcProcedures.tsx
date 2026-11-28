@@ -9,7 +9,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
-import { Box, Button, ButtonBase, CircularProgress, Paper, Popper, Typography } from '@mui/material';
+import { Box, Button, ButtonBase, CircularProgress, Paper, Popper, Tooltip, Typography } from '@mui/material';
 import { Gavel as ProcIcon, Launch as OpenIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import type { SvcProcedureRef, SvcTicketCard } from '../../types/serviceCalls';
@@ -116,20 +116,29 @@ const OpenPage: React.FC<{ t: SvcTicketCard; onClick?: () => void }> = ({ t, onC
 export const ProceduresLink: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
     const h = useHover();
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-    if (!t.company_id || !t.procedures?.length) return null;
-    const top = levelOf(sorted(t.procedures)[0]);
+    if (!t.company_id) return (
+        <Tooltip describeChild title="הקריאה לא מקושרת לחברה בפורטל — אין נהלים להציג">
+            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, color: SVC.hint }} data-testid="svc-procedures-link-off">
+                <ProcIcon sx={{ fontSize: 16 }} />נהלי החברה
+            </Box>
+        </Tooltip>
+    );
+    const list = t.procedures || [];
+    const top = list.length ? levelOf(sorted(list)[0]) : null;
+    const color = top ? top.color : SVC.hint;
     return (
         <>
             <Box component="span" ref={setAnchor} onMouseEnter={h.keep} onMouseLeave={h.leave} sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
-                <ProcIcon sx={{ fontSize: 16, color: top.color }} />
-                <TextLink onClick={() => (h.open ? h.close() : h.keep())} testid="svc-procedures-link" sx={{ fontSize: 13.5, fontWeight: 600, color: top.color }}>
-                    נהלי החברה ({t.procedures.length})
+                <ProcIcon sx={{ fontSize: 16, color }} />
+                <TextLink onClick={() => (h.open ? h.close() : h.keep())} testid="svc-procedures-link" sx={{ fontSize: 13.5, fontWeight: 600, color }}>
+                    נהלי החברה ({list.length})
                 </TextLink>
             </Box>
             <Popper open={h.open && !!anchor} anchorEl={anchor} placement="bottom-start" sx={{ zIndex: 1500 }} modifiers={[{ name: 'offset', options: { offset: [0, 6] } }]}>
                 <Paper elevation={8} onMouseEnter={h.keep} onMouseLeave={h.leave} data-testid="svc-procedures-pop" sx={{ p: 1.5, width: 340, borderRadius: '12px' }}>
                     <Typography sx={{ fontSize: 15, fontWeight: 600, mb: 1 }}>נהלי החברה</Typography>
-                    <ProceduresList t={t} onEnter={h.keep} onLeave={h.leave} maxHeight="55vh" />
+                    {list.length ? <ProceduresList t={t} onEnter={h.keep} onLeave={h.leave} maxHeight="55vh" />
+                        : <Typography variant="body2" color="text.secondary" data-testid="svc-procedures-empty">ל{t.company || 'חברה'} עדיין אין נהלים ב«נהלי עבודה» של «תיק לקוח».</Typography>}
                     <Box sx={{ mt: 1.25, display: 'flex', justifyContent: 'flex-end' }}><OpenPage t={t} onClick={h.close} /></Box>
                 </Paper>
             </Popper>
@@ -145,7 +154,8 @@ export const ProceduresTab: React.FC<{ t: SvcTicketCard }> = ({ t }) => (
             {t.company_id && <OpenPage t={t} />}
         </Box>
         {!t.company_id ? <Typography variant="body2" color="text.secondary">הלקוח ב-Priority לא מקושר לחברה בפורטל — אין נהלים להציג.</Typography>
-            : !t.procedures.length ? <Typography variant="body2" color="text.secondary">לחברה אין נהלי עבודה (או שאין לך הרשאה «נהלי עבודה»).</Typography>
+            : t.procedures_access === 'no_right' ? <Typography variant="body2" color="text.secondary">אין לך הרשאה «נהלי עבודה» — הנהלים לא מוצגים.</Typography>
+            : !t.procedures.length ? <Typography variant="body2" color="text.secondary" data-testid="svc-procedures-empty">ל{t.company || 'חברה'} עדיין אין נהלים ב«נהלי עבודה» של «תיק לקוח».</Typography>
                 : <>
                     <Typography sx={{ fontSize: 12.5, color: SVC.hint, mb: 1 }}>מצביעים על נוהל כדי לקרוא אותו; לחיצה פותחת אותו בדף «נהלי עבודה».</Typography>
                     <ProceduresList t={t} />

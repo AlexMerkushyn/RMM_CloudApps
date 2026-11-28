@@ -382,6 +382,8 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items)}
                        for c in (await db.execute(select(kits.SvcChecklist).where(kits.SvcChecklist.active.is_(True)).order_by(kits.SvcChecklist.title))).scalars().all()],
         "procedures": await _procedures(db, t, me),
+        # owner 2026-11-28, 2nd round («I don't see it»): the page shows «נהלי החברה» always — with why it is empty
+        "procedures_access": "no_right" if not user_can(me, "portfolio.work_procedures", "read") else "no_company" if not t.company_id else "ok",
         "actions": await kits.prepared(db, t, company.name if company else None, me),
         "templates": [{"id": tp.id, "title": tp.title, "text": work.render(tp.body, t, company.name if company else None, me)}
                       for tp in (await db.execute(select(SvcTemplate).where(SvcTemplate.active.is_(True)).order_by(SvcTemplate.title))).scalars().all()],

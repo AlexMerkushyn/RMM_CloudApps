@@ -12,6 +12,9 @@ All notable changes to this project will be documented in this file.
 - Ticket page: «המחשב של …» — the contact's ScreenConnect computers with the details of our copy (user, system, maker / model, serial, CPU / RAM, IPs / MAC, times).
 - «נהלי החברה» in a ticket: on the page a link «נהלי החברה (n)» — hover opens the company's «נהלי עבודה» one under the other (critical red, important orange, others green), hovering one shows its text, «פתיחת נהלי החברה»; in the side panel the tab «נהלי חברה» after «זמנים».
 
+### Fixed
+- Ticket page (owner 2026-11-28, «I don't see it»): «המחשב של …» and «נהלי החברה» were shown only when there was something to show (on DEV: no ScreenConnect copy, no procedures for the tickets' companies) — now both are always on the full page: «המחשב של …» says why it is empty (no right / ScreenConnect not synced / no company / no group linked / no employee / no computer linked), offers the company's computers whose logged-in user is the contact («לקשר לעובד» — the portal's own link) and shows the ScreenConnect computers tied to the ticket; «נהלי החברה (0)» opens «עדיין אין נהלים…» with «פתיחת נהלי החברה» (card `procedures_access`, `devices.computers` — `assets.computers_state`).
+
 ## [2.53.0] - 2026-11-28
 
 - **Deploy:** backend first (migration `t7w9y1a3c5e7` — `m2p_settings.ignored_senders`, then restart), then the frontend; no new permissions; `scripts/tls/` unchanged.
