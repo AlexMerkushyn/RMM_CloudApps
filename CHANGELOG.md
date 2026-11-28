@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.53.0] - 2026-11-28
+
+- **Deploy:** backend first (migration `t7w9y1a3c5e7` — `m2p_settings.ignored_senders`, then restart), then the frontend; no new permissions; `scripts/tls/` unchanged.
+
 ### Added
 - Service calls, «תשובה ללקוח» (owner 2026-11-28): «שליחה כמייל ללקוח» — the reply also goes by e-mail to the contact's address in «עובדים», after a confirm with the address («האם את/ה בטוח/ה שברצונך לשלוח מייל לכתובת …?»). Sent through the system mail with the reply's files; the subject carries `[SC…]` and Reply-To is the Mail2Priority mailbox, so the customer's answer comes back into the ticket in Priority and into the portal's conversation. Only the ticket's owner; checked before the reply is saved; a failed e-mail is recorded and the reply stays.
 - Mail2Priority (owner 2026-11-28): «שולחים שהמערכת מתעלמת מהם» — addresses / `@domain`s whose e-mails never open a ticket and stay in the folder untouched (log: «התעלמות (שולח ברשימה)»); their reply to an existing ticket (the number in the subject, or the thread of a logged e-mail) still goes into it. Migration `t7w9y1a3c5e7`.
