@@ -18,7 +18,7 @@ import { RouteCard, RoutePanels } from './SvcRoutes';
 import { TaskList } from './SvcTasks';
 import { SlaChip } from './SvcSla';
 import { CallsBlock, DialButton } from './SvcCalls';
-import { DevicesBlock } from './SvcDevices';
+import { ContactMachines, DevicesBlock } from './SvcDevices';
 import { IncidentBanner } from './SvcIncidents';
 import { MentionList } from './SvcTeam';
 import { NoticePanel } from './SvcNotice';
@@ -91,7 +91,8 @@ export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full
             ? <><Link component={RouterLink} to={`/portfolio/${t.company_id}/employees?emp=${t.employee.id}`} data-testid="svc-contact-employee">{t.employee.name}</Link>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
             : t.contact_name}</span>}
         {(t.contact_mobile || t.contact_phone) && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>· <Tooltip describeChild title={t.contact_mobile ? 'נייד של איש הקשר (מ«עובדים»)' + (t.contact_phone && t.contact_phone !== t.contact_mobile ? ` · בקריאה: ${t.contact_phone}` : '') : 'הטלפון שבקריאה ב-Priority'}>
-            <bdi dir="ltr" data-testid="svc-contact-phone">{t.contact_mobile || t.contact_phone}</bdi></Tooltip> <DialButton t={t} onDone={onReload} round /></Box>}
+            <bdi dir="ltr" data-testid="svc-contact-phone">{t.contact_mobile || t.contact_phone}</bdi></Tooltip> <DialButton t={t} onDone={onReload} round /> <ContactMachines t={t} /></Box>}
+        {!(t.contact_mobile || t.contact_phone) && !!t.devices?.employee?.length && <span>· <ContactMachines t={t} /></span>}
         {full && <span>· נפתחה {dt(t.started_at)}</span>}
         {full && t.owner && <span>· מטפל: {t.owner}</span>}
         {!t.company && <Tooltip describeChild title="הלקוח ב-Priority לא מקושר לחברה בפורטל («מספר לקוח ב-Priority» ב«דף הבית» שלה)">
@@ -201,7 +202,7 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                 {tab === 'related' && <Box data-testid="svc-related">
                     <DevicesBlock t={t} onCard={onCard} />
                     <CallsBlock t={t} onCard={onCard} />
-                    {!t.can_work && !(t.devices?.linked.length) && !(t.calls && (t.calls.linked.length || t.calls.suggested.length)) &&
+                    {!t.can_work && !(t.devices?.linked.length) && !(t.devices?.employee?.length) && !(t.calls && (t.calls.linked.length || t.calls.suggested.length)) &&
                         <Typography variant="body2" color="text.secondary">לא קושרו לקריאה מכשירים או שיחות.</Typography>}
                 </Box>}
                 {tab === 'timeline' && <Box data-testid="svc-timeline">

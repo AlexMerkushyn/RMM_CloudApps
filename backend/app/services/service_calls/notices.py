@@ -3,6 +3,8 @@
 * A notice is sent BY HAND only: the technician opens the ready text, edits it and presses «שליחה». E-mail only, through the system
   outgoing mail, to the ticket's contact e-mail in «עובדים» (never a typed address — like «התקשרות דרך המרכזייה», the ticket's own
   contact only). Only the ticket's owner or the manager of the day sends. Every notice is kept (`svc_notices`), a timeline event and audited.
+* «שליחה כמייל ללקוח» (owner 2026-11-28): the reply's text by e-mail too — see `reply_mail` below (same rules: by hand, the contact's
+  e-mail in «עובדים», the system mail; the subject carries the ticket number and Reply-To is the Mail2Priority mailbox).
 * The survey: for a closed ticket the notice may carry a link to /survey/<token> on `options.survey.public_url` — 1–5 and a comment,
   one per ticket, answered once, valid `days` days. Only the SHA-256 of the token is stored; a new link replaces an unanswered one.
 """
@@ -94,7 +96,9 @@ async def _deliver(db: AsyncSession, to: str, subject: str, html_body: str) -> N
     from app.services.domain_email_service import send_html
     if not system_mail.is_server(await system_mail.system_config(db)):
         raise ActionError(503, "הדואר היוצא של המערכת לא מוגדר (ניהול ← דואר יוצא)")
-    await send_html(await system_mail.system_smtp(db), [to], subject, html_body)
+    ok, err = await send_html(await system_mail.system_smtp(db), [to], subject, html_body)
+    if not ok:                                 # send_html reports a failure instead of raising (found 2026-11-28)
+        raise RuntimeError(err or "השליחה נכשלה")
 
 
 async def send(db: AsyncSession, t: SvcTicket, user: User, subject: str, body: str, survey: bool = False,
@@ -146,11 +150,94 @@ async def send(db: AsyncSession, t: SvcTicket, user: User, subject: str, body: s
     return n
 
 
+# ---------- «שליחה כמייל ללקוח» with a reply (owner 2026-11-28) ----------
+# The reply's text also goes by e-mail — by hand (the box under the reply + a confirm with the address), only by the ticket's owner
+# (who alone replies), only to the contact's e-mail in «עובדים», through the system outgoing mail. The subject carries «[SCxxxxxxxx]»
+# and Reply-To is the mailbox Mail2Priority reads: the customer's answer comes back there, Mail2Priority finds the ticket by the
+# number in the subject and appends it to the ticket in Priority (as with every customer reply), and the portal reads it into the
+# conversation (Mail2Priority marks the ticket «hot» — `sync.mark_hot`).
+
+async def m2p_mailbox(db: AsyncSession) -> Optional[str]:
+    """The address Mail2Priority reads (its IMAP mailbox), when the module is set up."""
+    from app.models.mail2priority import Mail2PrioritySettings
+    row = (await db.execute(select(Mail2PrioritySettings).limit(1))).scalars().first()
+    mail = ((row.imap_email or "") if row else "").strip()
+    return mail if EMAIL_RE.fullmatch(mail) and row.imap_server else None
+
+
+async def reply_mail_info(db: AsyncSession, t: SvcTicket) -> dict:
+    """For the box: to whom, where the answer comes back, and why it cannot be sent (None = it can)."""
+    from app.services import system_mail
+    to = await recipient(db, t)
+    back = await m2p_mailbox(db)
+    why = None
+    if not to:
+        why = "לאיש הקשר אין מייל ב«עובדים» — מוסיפים אותו שם"
+    elif not system_mail.is_server(await system_mail.system_config(db)):
+        why = "הדואר היוצא של המערכת לא מוגדר (ניהול ← דואר יוצא)"
+    elif not back:
+        why = "תיבת הדואר של Mail2Priority לא מוגדרת — תשובת הלקוח לא תגיע לקריאה"
+    return {"to": to, "reply_to": back, "why": why}
+
+
+def reply_subject(t: SvcTicket) -> str:
+    details = re.sub(r"\s+", " ", (t.details or "")).strip()[:80]
+    return f"[{t.docno}] {details or 'קריאת שירות'}"[:SUBJECT_MAX]
+
+
+def reply_html(t: SvcTicket, text: str, name: str) -> str:
+    body = f"{text.strip()}\n\nבברכה,\n{name}" if name else text.strip()
+    foot = (f'<p style="margin-top:24px;color:#64748b;font-size:13px">להמשך הטיפול אפשר להשיב למייל הזה — התשובה תצורף לקריאה '
+            f'<bdi dir="ltr">{html.escape(t.docno)}</bdi>. נא לא לשנות את מספר הקריאה בנושא.</p>')
+    return render_html(body, None).replace("</div>", foot + "</div>", 1)
+
+
+async def _deliver_reply(db: AsyncSession, to: str, subject: str, html_body: str, reply_to: str, files: list) -> None:
+    """The system outgoing mail with Reply-To and the reply's files (tests replace this function). A failure raises."""
+    import mimetypes
+    from app.services import system_mail
+    from app.services.domain_email_service import MailAttachment, send_html
+    atts = [MailAttachment(filename=n or "file", content=d, mime_type=mimetypes.guess_type(n or "")[0] or "application/octet-stream")
+            for n, d in files]
+    ok, err = await send_html(await system_mail.system_smtp(db), [to], subject, html_body, attachments=atts or None, reply_to=reply_to)
+    if not ok:
+        raise RuntimeError(err or "השליחה נכשלה")
+
+
+async def reply_mail(db: AsyncSession, t: SvcTicket, user: User, text: str, files: Optional[list] = None) -> SvcNotice:
+    """Send the reply that was just saved by e-mail too. Checked again here (`reply_mail_check` before the reply is saved); an SMTP
+    failure is recorded (`svc_notices.state = failed`, a timeline event) — the reply itself stays."""
+    from app.services.service_calls.actions import display_name
+    info = await reply_mail_check(db, t, user)
+    subject = reply_subject(t)
+    n = SvcNotice(ticket_id=t.id, to_email=info["to"], subject=subject, body=(text or "").strip()[:BODY_MAX] or "(קבצים)", state="sent", sent_by=user.id)
+    try:
+        await _deliver_reply(db, info["to"], subject, reply_html(t, text or "", display_name(user)), info["reply_to"], files or [])
+    except Exception as e:                    # recorded, never retried by itself
+        n.state, n.error = "failed", f"{type(e).__name__}: {str(e)[:300]}"
+    db.add(n)
+    db.add(SvcEvent(ticket_id=t.id, kind="reply_mail", source="portal", user_id=user.id, at=_now(),
+                    data={"to": info["to"], "state": n.state, **({"error": n.error} if n.error else {})}))
+    await db.commit()
+    await db.refresh(n)
+    return n
+
+
+async def reply_mail_check(db: AsyncSession, t: SvcTicket, user: User) -> dict:
+    if t.owner_id != user.id:
+        raise ActionError(403, "רק מי שהקריאה אצלו שולח ללקוח")
+    info = await reply_mail_info(db, t)
+    if info["why"]:
+        raise ActionError(422, info["why"])
+    return info
+
+
 async def card(db: AsyncSession, t: SvcTicket, user: User) -> dict:
     opt = await options(db)
     rows = (await db.execute(select(SvcNotice).where(SvcNotice.ticket_id == t.id).order_by(SvcNotice.id.desc()).limit(10))).scalars().all()
     sv = (await db.execute(select(SvcSurvey).where(SvcSurvey.ticket_id == t.id))).scalars().first()
     return {"enabled": opt["notify"]["enabled"], "can_send": opt["notify"]["enabled"] and await can_send(db, t, user),
+            "reply_mail": await reply_mail_info(db, t),
             "notices": [{"id": n.id, "to": n.to_email, "subject": n.subject, "state": n.state, "error": n.error, "survey": bool(n.survey_id),
                          "at": n.sent_at.isoformat() if n.sent_at else None} for n in rows],
             "survey": ({"rating": sv.rating, "comment": sv.comment, "answered_at": sv.answered_at.isoformat() if sv.answered_at else None,

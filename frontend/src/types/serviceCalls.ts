@@ -107,8 +107,13 @@ export interface SvcVisit { id: number; notes?: string | null; status: string; c
     files?: SvcFile[]; can_upload?: boolean }
 export interface SvcOptions { ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
     urgency?: { yellow_hours: number; red_hours: number; sla: boolean; vip: boolean } }
+/** the reply endpoints' answer: the card, and the e-mail's result when «שליחה כמייל ללקוח» was ticked */
+export type SvcReplyResult = SvcTicketCard & { mail?: { state: 'sent' | 'failed'; to?: string; error: string | null } };
+
 export interface SvcNotify {
     enabled: boolean; can_send: boolean;
+    /** «שליחה כמייל ללקוח» with a reply (owner 2026-11-28): the contact's e-mail, where the answer comes back (the Mail2Priority mailbox), why not */
+    reply_mail?: { to: string | null; reply_to: string | null; why: string | null };
     notices: { id: number; to: string; subject: string; state: 'sent' | 'failed'; error: string | null; survey: boolean; at: string | null }[];
     survey: { rating: number | null; comment: string | null; answered_at: string | null; expires_at: string; expired: boolean } | null;
 }
@@ -291,6 +296,8 @@ export interface SvcDevices {
     linked: { id: number; source: string; source_label: string; key: string; serial: string | null; name?: string; model?: string | null; user?: string | null;
               os?: string | null; history: { total: number; recent: number }; repeat: boolean }[];
     suggested: SvcDevice[]; sources: string[]; repeat_days: number;
+    /** the contact's own ScreenConnect computers («עובדים» → «מחשבים», owner 2026-11-28) — shown at once, untied (`linked`: tied too) */
+    employee?: (SvcDevice & { removed?: boolean })[];
 }
 
 /** «תקלה כללית» (stage 4d) */

@@ -131,6 +131,7 @@ def _to_out(s: Mail2PrioritySettings | None) -> SettingsOut:
         smtp_security=s.smtp_security or "starttls",
         smtp_user=s.smtp_user or "",
         smtp_password_is_set=bool(s.smtp_password_enc),
+        ignored_senders=s.ignored_senders or "",
     )
 
 
@@ -165,6 +166,8 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
         changed_passwords.append("imap")
 
     s.poll_interval_seconds = body.poll_interval_seconds
+    if body.ignored_senders is not None:
+        s.ignored_senders = body.ignored_senders
     if body.is_mock_mode is not None:
         s.is_mock_mode = body.is_mock_mode
     s.attachments_restrict_enabled = body.attachments_restrict_enabled

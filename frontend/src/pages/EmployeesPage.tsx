@@ -24,6 +24,8 @@ import {
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
 import { DevicesCell, EmployeeDevicesDialog } from '../components/Employees/EmployeeDevices';
+import { ScMachineActions } from '../components/ScreenConnect/ScMachineActions';
+import { machineLabel } from '../components/Employees/importSources';
 import { ExcelSourceIcon, M365SourceIcon, PrioritySourceIcon } from '../components/Employees/sourceIcons';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
 import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
@@ -31,7 +33,7 @@ import type { EmpView } from '../components/Employees/employeeFields';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { useSnackbar } from 'notistack';
-import { api, type Company, type EmpDevices, type EmpWaiting, type Employee } from '../api/client';
+import { api, type Company, type EmpDevices, type EmpScMachine, type EmpWaiting, type Employee } from '../api/client';
 import { MergeDialog, type MergeTarget } from '../components/Employees/MergeDialog';
 import { EmployeeMailDialog } from '../components/Employees/EmployeeMailDialog';
 import { ConflictDialog, HiddenDialog, HistoryDialog, SuggestionsDialog } from '../components/Employees/EmployeeSyncDialogs';
@@ -172,6 +174,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     // computers (owner 2026-11-26): ScreenConnect ↔ employees, Acronis ↔ ScreenConnect — the column shows only with the ScreenConnect right
     const [devices, setDevices] = useState<EmpDevices | null>(null);
     const [devicesFor, setDevicesFor] = useState<Employee | null>(null);
+    const [scFor, setScFor] = useState<{ m: EmpScMachine; e: Employee } | null>(null);     // one click on a computer's icon
     const loadDevices = useCallback(() => {
         if (company) api.employeeDevices(company.id).then(setDevices).catch(() => setDevices(null));
     }, [company]);
@@ -506,7 +509,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             renderCell: (p: GridRenderCellParams) => {
                 const e = p.row as Employee;
                 const ids = devices.links[e.id] || [];
-                return <DevicesCell machines={devices.machines.filter(m => ids.includes(m.session_id))} canOpen onOpen={() => setDevicesFor(e)} />;
+                return <DevicesCell machines={devices.machines.filter(m => ids.includes(m.session_id))} canOpen onOpen={() => setDevicesFor(e)}
+                    onMachine={m => setScFor({ m, e })} />;
             },
         } as GridColDef] : []),
         {
@@ -713,6 +717,11 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     recipients={employees.filter(e => selectedIds.includes(e.id)).map(e => ({ id: e.id, full_name: e.full_name, email: e.email }))} />}
                 <HiddenDialog companyId={company.id} open={hiddenOpen} canEdit={canEdit} onClose={() => setHiddenOpen(false)} onChanged={load} />
                 <HistoryDialog companyId={company.id} employee={historyFor} onClose={() => setHistoryFor(null)} />
+                <ScMachineActions machine={scFor && { ...scFor.m, name: machineLabel(scFor.m) }} companyId={company.id} onClose={() => setScFor(null)}>
+                    <Button variant="text" onClick={() => { const e = scFor?.e; setScFor(null); if (e) setDevicesFor(e); }} data-testid="sc-actions-devices">
+                        המחשבים של {scFor?.e.full_name}…
+                    </Button>
+                </ScMachineActions>
                 <EmployeeDevicesDialog companyId={company.id} employee={devicesFor} data={devices} canEdit={canEdit}
                     names={Object.fromEntries(employees.map(e => [e.id, e.full_name]))} onClose={() => setDevicesFor(null)} onChanged={loadDevices} />
                 <EmployeeImportDialog open={importOpen} companyId={company.id} settings={settings}

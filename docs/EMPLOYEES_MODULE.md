@@ -184,3 +184,4 @@
 - Объединение работников переносит компьютеры к оставшемуся (`move_links`).
 - Импорт: шаг «מחשבים» после «בדיקה» (при праве ScreenConnect), опции `devices` {строка: [{session_id, mode}]}, `pairs` {session_id: resource_id}; «הצעה לפי המשתמש המחובר» — компьютер, где ScreenConnect видел залогиненным пользователя строки (`importSources.suggestMachine`).
 - Страница: колонка «מחשבים» (`DevicesCell`) и `EmployeeDevicesDialog`.
+- **2026-11-28 (владелец):** одно нажатие на значок компьютера (`DevicesCell.onMachine`) открывает `ScreenConnect/ScMachineActions` — «התחברות» (Join ScreenConnect), «פתיחה בדף «מחשבים»» (`/portfolio/<id>/computers?machine=<session>`) и «המחשבים של …» (окно привязки); нажатие в другом месте ячейки — окно привязки, как раньше. Те же компьютеры показываются в тикете контакта (`service_calls.assets.employee_machines`).

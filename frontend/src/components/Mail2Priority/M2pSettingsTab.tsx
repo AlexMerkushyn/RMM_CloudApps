@@ -12,7 +12,7 @@ import {
 import {
     AttachFile as AttachIcon, Bolt as PriorityIcon, Delete as DeleteIcon, ExpandMore as ExpandMoreIcon,
     MarkEmailRead as ImapIcon, Save as SaveIcon, Send as SendIcon, Settings as GeneralIcon, Sync as HowIcon,
-    Reply as AutoReplyIcon,
+    Reply as AutoReplyIcon, Block as IgnoreIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { Link } from 'react-router-dom';
@@ -37,7 +37,7 @@ const toForm = (s: M2pSettings): Form => ({
     autoreply_enabled: s.autoreply_enabled, autoreply_from_name: s.autoreply_from_name,
     autoreply_subject: s.autoreply_subject, autoreply_body: s.autoreply_body, autoreply_daily_limit: s.autoreply_daily_limit ?? 3,
     smtp_server: s.smtp_server, smtp_port: s.smtp_port || 587, smtp_security: s.smtp_security || 'starttls',
-    smtp_user: s.smtp_user, smtp_password: '',
+    smtp_user: s.smtp_user, smtp_password: '', ignored_senders: s.ignored_senders || '',
 });
 
 const Section: React.FC<{ icon: React.ReactNode; title: string; desc?: string; children: React.ReactNode }> = ({ icon, title, desc, children }) => (
@@ -282,6 +282,13 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                         label="סיומות מותרות" placeholder="pdf, docx, xlsx, jpg, png" inputProps={{ ...ltr, spellCheck: false }}
                         helperText="מופרדות בפסיק או ברווח, בלי נקודה. לדוגמה: pdf, docx, jpg" />
                     <AttachmentCheck restrict={form.attachments_restrict_enabled} allowed={form.attachments_allowed_ext} maxMb={Number(form.attachments_max_mb) || 5} />
+                </Section>
+
+                <Section icon={<IgnoreIcon />} title="שולחים שהמערכת מתעלמת מהם"
+                    desc="מייל מהשולחים האלה לא יפתח קריאה חדשה ויישאר בתיקייה כמו שהוא. אם זו תשובה לקריאה קיימת — מספר הקריאה בנושא, או תשובה למייל שכבר נקלט לקריאה — היא תתווסף לקריאה כרגיל.">
+                    <TextField {...text('ignored_senders')} disabled={!canWrite} multiline minRows={3} maxRows={12}
+                        label="כתובות ודומיינים" placeholder={'supplier@example.com\n@newsletter.example.com'} inputProps={{ ...ltr, spellCheck: false, 'data-testid': 'm2p-ignored' }}
+                        helperText="כתובת אחת בכל שורה, או ‎@domain‎ לכל הכתובות של דומיין (כולל תתי-דומיינים). במסך המיילים הם יסומנו «התעלמות»." />
                 </Section>
 
                 <Section icon={<AutoReplyIcon />} title="מענה אוטומטי ללקוח" desc="נשלח ללקוח מיד לאחר פתיחת קריאה חדשה, מאותה תיבת דואר.">

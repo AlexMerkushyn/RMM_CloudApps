@@ -61,6 +61,20 @@ class SettingsIn(BaseModel):
     smtp_user: str = Field(default="", description="Empty = same as IMAP")
     smtp_password: str = Field(default="", description="Empty = keep unchanged")
 
+    # «שולחים שהמערכת מתעלמת מהם» (owner 2026-11-28): one address or «@domain» per line; None = keep
+    ignored_senders: str | None = Field(default=None, max_length=20000)
+
+    @field_validator("ignored_senders")
+    @classmethod
+    def normalize_ignored(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        from app.services.mail2priority.ignore import parse
+        rules, bad = parse(v)
+        if bad:
+            raise ValueError("כתובת לא תקינה ברשימת ההתעלמות: " + ", ".join(bad[:5]) + " — כתובת מלאה או ‎@domain‎")
+        return "\n".join(rules)
+
     @model_validator(mode="after")
     def autoreply_text_required_when_enabled(self):
         if self.autoreply_enabled and not (self.autoreply_subject.strip() and self.autoreply_body.strip()):
@@ -125,6 +139,7 @@ class SettingsOut(BaseModel):
     smtp_security: str
     smtp_user: str
     smtp_password_is_set: bool
+    ignored_senders: str = ""
 
     model_config = {"from_attributes": True}
 

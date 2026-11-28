@@ -1,10 +1,11 @@
 /**
  * «תיק לקוח» → «מחשבים»: the computers of the ScreenConnect groups linked to this company (all of them, connected or not),
  * in folding sections by Site / Tag. Read-only: groups are linked only on the module page «מחשבים» → «קבוצות וחברות»
- * (owner 2026-10-18) — here the company's groups are only shown, on the title line.
+ * (owner 2026-10-18) — here the company's groups are only shown, on the title line. `?machine=<session id>` opens that
+ * computer's details (the ScreenConnect icon's «פתיחה בדף «מחשבים»», owner 2026-11-28).
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Alert, Box, Chip, Typography } from '@mui/material';
 import { Computer as PcIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -20,6 +21,8 @@ export const ScCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
     const [d, setD] = useState<ScCompany | null>(null);
+    const [params] = useSearchParams();
+    const openId = params.get('machine');                     // «פתיחה בדף «מחשבים»» (owner 2026-11-28)
     const fetchData = useCallback(() => api.scCompany(companyId).then(setD)
         .catch(e => { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את המחשבים'), { variant: 'error' }); }), [companyId, enqueueSnackbar]);
     useEffect(() => { fetchData(); }, [fetchData]);
@@ -41,7 +44,7 @@ export const ScCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                 לחברה עוד לא שויכה קבוצה ב-ScreenConnect. השיוך נעשה בדף «מחשבים» ← «קבוצות וחברות»{canLink ? <> — <Link to="/screenconnect/groups">לשיוך</Link></> : ''}.
             </Alert>}
             {d.groups.length > 0 && <ScMachinesGrid rows={d.machines} showCompany={false} bySite height="calc(100vh - 360px)" onChanged={fetchData}
-                exportName={`computers-${companyId.slice(0, 8)}`} />}
+                exportName={`computers-${companyId.slice(0, 8)}`} openId={openId} />}
         </Box>
     );
 };

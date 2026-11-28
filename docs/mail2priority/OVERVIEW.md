@@ -26,6 +26,11 @@ Mail2Priority is a background service that checks the support mailbox **every mi
 
 The system checks **all** emails in the folder — including ones already read: if someone opened an email by accident earlier, the ticket will still be opened. Emails older than the start date (set in the settings) are left alone, so that tickets are not opened for long-closed issues.
 
+### 2a. Ignored senders and replies from the portal (owner 2026-11-28)
+
+- **«שולחים שהמערכת מתעלמת מהם»** (`m2p_settings.ignored_senders`, `services/mail2priority/ignore.py`): one address or `@domain` per line. An e-mail from them never opens a ticket and is left in the folder as it is (not moved, not flagged; logged `action=ignored`). A reply to an existing ticket still goes into it: by `SC…` in the subject, or — for these senders only — by In-Reply-To / References of an e-mail already logged with a ticket.
+- **Replies sent from «קריאות שירות»** with «שליחה כמייל ללקוח» carry `[SC…]` in the subject and Reply-To = this mailbox, so the customer's answer is handled here like any reply. After a reply is appended the worker marks the ticket for the portal (`service_calls.sync.mark_due`, Redis) so the conversation shows it within minutes.
+
 ## 3. What the technician sees
 
 **In the mailbox**

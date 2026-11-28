@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_password
+from app.services.mail2priority import ignore
 from app.models.mail2priority import Mail2PrioritySettings
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ def snapshot_of(s: Mail2PrioritySettings) -> dict:
         "smtp_security": s.smtp_security,
         "smtp_user": s.smtp_user,
         "smtp_password": decrypt(s.smtp_password_enc),
+        "ignored_senders": ignore.parse(s.ignored_senders)[0],
     }
 
 

@@ -434,7 +434,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await sd.getByRole('button', { name: 'ביטול' }).click();
             await sd.waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
             await page.unroute('**/api/service-calls/quotes');
-            check('boards «מעבדה» and «הצעות מחיר»: a column per step', ['התקבל', 'הכנה / תיקון', 'מעבדה חיצונית', 'מוכן להחזרה'].every(x => labText.includes(x)) && ['להכנה', 'נשלחה', 'פג תוקף'].every(x => quotesText.includes(x)));
+            check('boards «מעבדה» and «הצעות מחיר»: a column per step', ['התקבל', 'הכנה / תיקון', 'מעבדה חיצונית', 'מוכן להחזרה / הספקה'].every(x => labText.includes(x)) && ['להכנה', 'נשלחה', 'פג תוקף'].every(x => quotesText.includes(x)));
             await shot('boards');
             writes.length = 0;
         }

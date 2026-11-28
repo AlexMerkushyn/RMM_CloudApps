@@ -27,10 +27,17 @@ const saveCols = (key: string, v: GridColumnVisibilityModel) => { try { localSto
 
 export const ScMachinesGrid: React.FC<{
     rows: ScMachine[]; showCompany: boolean; newest?: string | null; height?: string; onChanged?: () => void; bySite?: boolean; exportName?: string;
-}> = ({ rows, showCompany, newest, height = 'calc(100vh - 400px)', onChanged, bySite, exportName = 'computers' }) => {
+    /** a computer whose details open at once (`?machine=` — «פתיחה בדף «מחשבים»», owner 2026-11-28) */
+    openId?: string | null;
+}> = ({ rows, showCompany, newest, height = 'calc(100vh - 400px)', onChanged, bySite, exportName = 'computers', openId }) => {
     const [q, setQ] = useState('');
     const [filter, setFilter] = useState<Filter>('all');
-    const [open, setOpen] = useState<string | null>(null);
+    const [open, setOpen] = useState<string | null>(openId || null);
+    const [seenOpenId, setSeenOpenId] = useState(openId);
+    if (openId !== seenOpenId) {                                // a new `?machine=` while the tab is open
+        setSeenOpenId(openId);
+        if (openId) setOpen(openId);
+    }
     const colsKey = `sc.columns.v2.${showCompany ? 'all' : 'company'}`;
     const [vis, setVis] = useState<GridColumnVisibilityModel>(() => loadCols(colsKey));
     const [colsEl, setColsEl] = useState<HTMLElement | null>(null);

@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Service calls, «תשובה ללקוח» (owner 2026-11-28): «שליחה כמייל ללקוח» — the reply also goes by e-mail to the contact's address in «עובדים», after a confirm with the address («האם את/ה בטוח/ה שברצונך לשלוח מייל לכתובת …?»). Sent through the system mail with the reply's files; the subject carries `[SC…]` and Reply-To is the Mail2Priority mailbox, so the customer's answer comes back into the ticket in Priority and into the portal's conversation. Only the ticket's owner; checked before the reply is saved; a failed e-mail is recorded and the reply stays.
+- Mail2Priority (owner 2026-11-28): «שולחים שהמערכת מתעלמת מהם» — addresses / `@domain`s whose e-mails never open a ticket and stay in the folder untouched (log: «התעלמות (שולח ברשימה)»); their reply to an existing ticket (the number in the subject, or the thread of a logged e-mail) still goes into it. Migration `t7w9y1a3c5e7`.
+- Mail2Priority marks a ticket it appended a reply to, so «קריאות שירות» reads it on the next runs — the customer's answer shows in the portal conversation within minutes.
+- Service calls (owner 2026-11-28): the contact's ScreenConnect computers (from «עובדים» → «מחשבים») show at once — icons next to the phone and «המחשבים של …» in «קשור» → «ציוד», with «קישור לקריאה».
+- Employees, «מחשבים» (owner 2026-11-28): one click on a computer's icon opens «התחברות» (ScreenConnect Join) / «פתיחה בדף «מחשבים»» (the company's «מחשבים» tab with that computer open, `?machine=`) / «המחשבים של …»; the same window in tickets.
+
+### Changed
+- Service calls, lab board: the column «מוכן להחזרה» is now «מוכן להחזרה / הספקה».
+
+### Fixed
+- «עדכון ללקוח»: a failed SMTP send was recorded as sent (`send_html` returns the error instead of raising) — now «נכשל» with the error.
+
 ## [2.52.3] - 2026-11-27
 
 - **Deploy:** backend first (restart), then the frontend; no migrations; no new permissions; `scripts/tls/` unchanged.

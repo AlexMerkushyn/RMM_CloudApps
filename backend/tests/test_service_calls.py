@@ -2306,6 +2306,27 @@ def test_devices_in_tickets(env, monkeypatch):
     card = c.delete(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}", headers=h["worker"]).json()
     assert card["devices"]["linked"] == []
 
+    # owner 2026-11-28: the contact's own ScreenConnect computers («עובדים» → «מחשבים») come with the card, untied — only with
+    # the ScreenConnect right; one tied to the ticket is marked
+    async def contact():
+        from sqlalchemy import select as sel
+        from app.models.employee import Employee, EmployeeDevice
+        from app.models.service_calls import SvcTicket
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=uuid_of(env.cid), full_name="דנה SVT", source="manual")
+            db.add(e); await db.flush()
+            db.add(EmployeeDevice(company_id=uuid_of(env.cid), employee_id=e.id, sc_session_id="svt-sess-1", linked_by="test"))
+            t = (await db.execute(sel(SvcTicket).where(SvcTicket.docno == "SVT26000182"))).scalar_one()
+            t.employee_id = e.id
+            await db.commit()
+    c.portal.call(contact)
+    card = c.get("/api/service-calls/tickets/SVT26000182", headers=h["devs"]).json()
+    mine = card["devices"]["employee"]
+    assert [(m["key"], m["name"], m["status"], m["linked"], m["removed"]) for m in mine] == [("svt-sess-1", "SVT-LAPTOP", "online", False, False)], mine
+    assert c.get("/api/service-calls/tickets/SVT26000182", headers=h["worker"]).json()["devices"]["employee"] == []   # no ScreenConnect right
+    card = c.post("/api/service-calls/tickets/SVT26000182/devices", headers=h["devs"], json={"source": "sc", "key": "svt-sess-1"}).json()
+    assert card["devices"]["employee"][0]["linked"]
+
 
 def test_scrub_customer_data_and_secrets():
     from app.services.service_calls.knowledge import scrub
@@ -3599,3 +3620,68 @@ def test_owner_2026_11_26_cancelled_label_and_kept(env):
                 return str(exc)
     assert "kept forever" in c.portal.call(try_delete)
     assert c.portal.call(_ticket, "SVT26000361")[0] is not None
+
+
+def test_reply_also_by_mail(env, monkeypatch):
+    """Owner 2026-11-28: «שליחה כמייל ללקוח» with a reply — only the owner, only to the contact's e-mail in «עובדים», the subject
+    carries the ticket number and Reply-To is the Mail2Priority mailbox (the customer's answer comes back into the ticket); checked
+    before the reply is saved; an SMTP failure is recorded and the reply stays."""
+    import uuid as _uuid
+    from app.models.employee import Employee
+    from app.routers import service_calls as router
+    from app.services import system_mail
+    from app.services.service_calls import notices
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    mails: list = []
+
+    async def fake_deliver(db, to, subject, html_body, reply_to, files):
+        if "FAIL" in html_body:
+            raise OSError("connection refused")
+        mails.append((to, subject, html_body, reply_to, [n for n, _ in files]))
+    monkeypatch.setattr(notices, "_deliver_reply", fake_deliver)
+    monkeypatch.setattr(system_mail, "is_server", lambda cfg: True)
+    box: list = [None]
+
+    async def mailbox(db):
+        return box[0]
+    monkeypatch.setattr(notices, "m2p_mailbox", mailbox)
+    fake = FakeClient()
+    fake.put("SVT26000291", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="המדפסת לא מדפיסה", NAME="יעל")
+    c.portal.call(_run, "full", fake, now)
+
+    async def tie(email):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000291"))).scalars().one()
+            e = Employee(company_id=_uuid.UUID(env.cid), full_name="יעל SVT", email=email)
+            db.add(e)
+            await db.flush()
+            t.employee_id = e.id
+            await db.commit()
+    url = "/api/service-calls/tickets/SVT26000291/reply"
+    card = c.get("/api/service-calls/tickets/SVT26000291", headers=h["worker"]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000291/take", headers=h["worker"], json={"version": card["version"]}).json()
+    assert "אין מייל" in card["notify"]["reply_mail"]["why"]
+    n_before = len(card["messages"])
+    assert c.post(url, headers=h["worker"], json={"text": "שלום", "email": True}).status_code == 422          # no e-mail: nothing saved
+    assert len(c.get("/api/service-calls/tickets/SVT26000291", headers=h["worker"]).json()["messages"]) == n_before
+    c.portal.call(tie, "yael@customer.example")
+    info = c.get("/api/service-calls/tickets/SVT26000291", headers=h["worker"]).json()["notify"]["reply_mail"]
+    assert info["to"] == "yael@customer.example" and "Mail2Priority" in info["why"]                       # no mailbox → the answer would be lost
+    assert c.post(url, headers=h["worker"], json={"text": "שלום", "email": True}).status_code == 422
+    box[0] = "support@cloudapps.example"
+    assert c.post(url, headers=h["other"], json={"text": "שלום", "email": True}).status_code in (403, 409)   # not his ticket
+    r = c.post(url, headers=h["worker"], json={"text": "שלום <b>יעל</b>\nהמדפסת תוקנה", "email": True}).json()
+    assert r["mail"] == {"state": "sent", "to": "yael@customer.example", "error": None}
+    to, subject, body_html, reply_to, files = mails[-1]
+    assert to == "yael@customer.example" and subject.startswith("[SVT26000291] המדפסת") and reply_to == "support@cloudapps.example"
+    assert "&lt;b&gt;" in body_html and "<b>יעל" not in body_html and "SVT26000291" in body_html and not files
+    assert any(e["kind"] == "reply_mail" for e in r["events"]) and r["messages"][-1]["kind"] == "reply"
+    r = c.post(url, headers=h["worker"], json={"text": "בלי מייל"}).json()                                 # no box ticked: no mail
+    assert "mail" not in r and len(mails) == 1
+    r = c.post(url, headers=h["worker"], json={"text": "FAIL", "email": True}).json()                       # SMTP failure: recorded, the reply stays
+    assert r["mail"]["state"] == "failed" and "connection refused" in r["mail"]["error"] and r["notify"]["notices"][0]["state"] == "failed"
+    r = c.post("/api/service-calls/tickets/SVT26000291/reply-files", headers=h["worker"], data={"text": "מצורף", "email": "true"},
+               files=[("files", ("report.pdf", b"%PDF-1.4 x", "application/pdf"))]).json()
+    assert r["mail"]["state"] == "sent" and mails[-1][4] == ["report.pdf"]
