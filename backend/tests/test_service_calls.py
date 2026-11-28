@@ -4140,3 +4140,74 @@ def test_task_reminders(env, monkeypatch):
     assert c.get(M, headers=h["worker"]).json() == {"due": [], "next": [], "enabled": False}
     assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"reminders": {"nobody": "x"}}}}).status_code == 422
 
+
+
+def test_task_fixed_time(env, monkeypatch):
+    """«מועד קבוע מראש» (owner 2026-11-28): a task done AT an exact date and time (e.g. restart the terminal server on 10.12 at 18:30) —
+    not «until»: it pops up at that moment for whose it is (an `auto` reminder kept equal to the due), a person's own «תזכורת» does not
+    replace it; «עד תאריך» drops it; from the ticket card, the bulk «מועד…» and a ticket's «המתנה» too."""
+    from app.models.service_calls import SvcReminder
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    T = "/api/service-calls/tasks"
+    M = f"{T}/reminders/mine"
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"reminders": True}}}})
+    at = (now + timedelta(days=2)).replace(microsecond=0)
+
+    async def autos(kid):
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(select(SvcReminder).where(SvcReminder.task_id == kid, SvcReminder.auto.is_(True),
+                                                               SvcReminder.cancelled_at.is_(None)))).scalars().all()
+
+    async def past(kid):
+        async with AsyncSessionLocal() as db:
+            for r in (await db.execute(select(SvcReminder).where(SvcReminder.task_id == kid, SvcReminder.cancelled_at.is_(None)))).scalars():
+                r.remind_at = now - timedelta(minutes=1)
+            await db.commit()
+    k = c.post(T, headers=h["worker"], json={"title": "SVT לאתחל את שרת הטרמינל", "assignee_id": u["other"], "due_at": at.isoformat(), "due_mode": "at"}).json()
+    assert k["due_mode"] == "at" and k["reminder"] is None                     # the fixed moment is the due, not a «תזכורת» pill
+    rs = c.portal.call(autos, k["id"])
+    assert len(rs) == 1 and rs[0].remind_at == at
+    assert c.post(T, headers=h["worker"], json={"title": "SVT x", "due_mode": "zz", "due_at": at.isoformat()}).status_code == 422
+    assert c.post(T, headers=h["worker"], json={"title": "SVT בלי מועד", "due_mode": "at"}).json()["due_mode"] == "by"   # no date → «עד»
+    # a new moment moves the pop-up; a person's «תזכורת» an hour before stays beside it
+    at2 = at + timedelta(hours=1)
+    c.put(f"{T}/{k['id']}", headers=h["other"], json={"due_at": at2.isoformat()})
+    rs = c.portal.call(autos, k["id"])
+    assert len(rs) == 1 and rs[0].remind_at == at2
+    r = c.put(f"{T}/{k['id']}/reminder", headers=h["other"], json={"at": (at2 - timedelta(hours=1)).isoformat(), "wait": False}).json()
+    assert r["reminder"] and len(c.portal.call(autos, k["id"])) == 1
+    d = c.get(f"{T}/{k['id']}", headers=h["other"]).json()
+    assert any("מועד קבוע מראש" in (n["text"] or "") for n in d["notes"])
+    # at the moment: the pop-up for whose it is, marked «fixed»
+    c.portal.call(past, k["id"])
+    due = [x for x in c.get(M, headers=h["other"]).json()["due"] if x["task"] and x["task"]["id"] == k["id"]]
+    assert any(x["fixed"] for x in due) and not [x for x in c.get(M, headers=h["worker"]).json()["due"] if x["task"] and x["task"]["id"] == k["id"]]
+    # «עד תאריך» → no pop-up of its own
+    k2 = c.post(T, headers=h["worker"], json={"title": "SVT עד תאריך", "assignee_id": u["worker"], "due_at": at.isoformat(), "due_mode": "at"}).json()
+    assert c.put(f"{T}/{k2['id']}", headers=h["worker"], json={"due_mode": "by"}).json()["due_mode"] == "by"
+    assert not c.portal.call(autos, k2["id"])
+    # bulk «מועד…» with «מועד קבוע מראש»
+    r = c.post(f"{T}/bulk", headers=h["worker"], json={"ids": [k2["id"]], "action": "due", "value": at.isoformat(), "mode": "at"}).json()
+    assert r["done"] == [k2["id"]] and len(c.portal.call(autos, k2["id"])) == 1
+    # closed → no pop-up; reopened → it is back
+    c.post(f"{T}/{k2['id']}/resolve", headers=h["worker"], json={})
+    assert not c.portal.call(autos, k2["id"])
+    c.post(f"{T}/{k2['id']}/reopen", headers=h["worker"])
+    assert len(c.portal.call(autos, k2["id"])) == 1
+    # the ticket card and a ticket's «המתנה»
+    fake = FakeClient()
+    fake.put("SVT26000701", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="טרמינל", NAME="רון", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    card = c.post("/api/service-calls/tickets/SVT26000701/tasks", headers=h["worker"],
+                  json={"title": "SVT לאתחל בערב", "due_at": at.isoformat(), "due_mode": "at", "assignee_id": u["worker"]}).json()
+    ct = [x for x in card["tasks"] if x["title"] == "SVT לאתחל בערב"][0]
+    assert len(c.portal.call(autos, ct["id"])) == 1
+    card = c.post("/api/service-calls/tickets/SVT26000701/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000701/state", headers=h["worker"],
+                  json={"version": card["version"], "state": "waiting", "wait_reason": "agreed_date", "due_mode": "at", "follow_up_at": at.isoformat()}).json()
+    assert card["reminder"] and card["reminder"]["at"].startswith(at.isoformat()[:16])
+    wt = [x for x in c.get(T, headers=h["worker"], params={"scope": "open", "docno": "SVT26000701", "kind": "wait"}).json()["items"]]
+    assert wt and wt[0]["due_mode"] == "at"

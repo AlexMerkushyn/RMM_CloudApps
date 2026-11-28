@@ -107,7 +107,7 @@ async def add_file(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: U
     return f
 
 
-async def bulk(db: AsyncSession, user: User, ids: list[int], action: str, value=None, note: str = "") -> dict:
+async def bulk(db: AsyncSession, user: User, ids: list[int], action: str, value=None, note: str = "", mode: str = "by") -> dict:
     """Each task through its own action and checks; returns {done: [ids], refused: [{id, title, why}]}."""
     from datetime import datetime
     await feature(db, "bulk")
@@ -128,6 +128,7 @@ async def bulk(db: AsyncSession, user: User, ids: list[int], action: str, value=
                 raise ActionError(422, "מועד לא תקין")
             due = due.replace(tzinfo=due.tzinfo or tasks.cfg.TZ)
         data["due_at"] = due
+        data["due_mode"] = tasks.check_mode(mode, due)
     elif action == "priority":
         data["priority"] = value
     elif action == "status":

@@ -1,6 +1,10 @@
 """«תזכורת» — a pop-up at an exact date and time (owner 2026-11-28, 3rd round of «משימות»: «не до определённого числа а именно в
 определённое число и время… всплывать окно во всех вкладках портала… только по нажатию אישור окно закрывается»).
 
+«מועד קבוע מראש» (owner 2026-11-28, 4th round): a task whose due is a fixed moment (`svc_tasks.due_mode = at`) gets an `auto` reminder at
+that moment from the portal itself (`sync_fixed`, kept equal to the due) — it pops up like any reminder; a person's own «תזכורת» is
+separate (`auto` false) and never cancels it.
+
 A reminder belongs to a task (the task's window / row / the ticket card) or to a ticket in «ממתינה» («המתנה» → «חוזרים לטיפול ב…» with
 «חלון תזכורת»). One active per task / ticket — a new one cancels the old (`cancelled_at`); nothing is deleted.
 
@@ -37,8 +41,9 @@ def _fmt(at: datetime) -> str:
     return at.astimezone(cfg.TZ).strftime("%d/%m/%Y %H:%M")
 
 
-async def _cancel(db: AsyncSession, *, task_id: Optional[int] = None, ticket_id: Optional[int] = None) -> list[SvcReminder]:
-    q = select(SvcReminder).where(SvcReminder.cancelled_at.is_(None))
+async def _cancel(db: AsyncSession, *, task_id: Optional[int] = None, ticket_id: Optional[int] = None, auto: bool = False) -> list[SvcReminder]:
+    """Cancel the active reminders of a task / ticket — a person's (`auto` False) or the «מועד קבוע מראש» pop-up (`auto` True)."""
+    q = select(SvcReminder).where(SvcReminder.cancelled_at.is_(None), SvcReminder.auto.is_(auto))
     q = q.where(SvcReminder.task_id == task_id) if task_id else q.where(SvcReminder.ticket_id == ticket_id)
     old = (await db.execute(q)).scalars().all()
     for r in old:
@@ -104,6 +109,23 @@ async def set_ticket(db: AsyncSession, t: SvcTicket, user: User, at: Optional[da
     db.add(r)
     await db.commit()
     return r
+
+
+async def sync_fixed(db: AsyncSession, k: SvcTask, user: Optional[User]) -> None:
+    """«מועד קבוע מראש» (owner 2026-11-28): an 'at' task pops up AT its due for whose it is — one `auto` reminder kept equal to the due;
+    another due / mode / the task closed → the old one is cancelled. Nothing while «תזכורת» is off in the settings. No commit."""
+    want = (k.due_mode == "at" and k.due_at is not None and not k.done_at and k.due_at > tasks._now() - timedelta(minutes=1)
+            and (await tasks.options(db))["features"]["reminders"])
+    if k.id is None:
+        await db.flush()
+    cur = (await db.execute(select(SvcReminder).where(SvcReminder.task_id == k.id, SvcReminder.auto.is_(True),
+                                                      SvcReminder.cancelled_at.is_(None)))).scalars().all()
+    if want and any(r.remind_at == k.due_at and not r.fired_at for r in cur):
+        return
+    for r in cur:
+        r.cancelled_at = tasks._now()
+    if want:
+        db.add(SvcReminder(task_id=k.id, remind_at=k.due_at, auto=True, created_by=user.id if user else None))
 
 
 async def clear_ticket(db: AsyncSession, t: SvcTicket) -> None:
@@ -177,7 +199,7 @@ async def mine(db: AsyncSession, user: User) -> dict:
     names = await tasks._names(db, people)
     for r, k, t, who in picked[:MINE_MAX]:
         due.append({
-            "id": r.id, "at": r.remind_at.isoformat(), "note": r.note, "by": names.get(r.created_by),
+            "id": r.id, "at": r.remind_at.isoformat(), "note": r.note, "by": names.get(r.created_by), "fixed": bool(r.auto),
             "kind": "task" if k is not None else "ticket", "nobody": who is None,
             "can_take": who is None and k is not None and await tasks.may_act(db, k, t, user),
             "task": {"id": k.id, "title": k.title, "description": (k.description or "")[:400] or None, "priority": k.priority} if k is not None else None,
@@ -231,7 +253,7 @@ async def fire(db: AsyncSession, now: Optional[datetime] = None, only: Optional[
             back = r.return_status if k.status == "waiting" and r.return_status else None
             if back:
                 k.status = back
-            tasks.history(db, k, None, "הגיע מועד התזכורת" + (f" — חזרה ל«{labels.get(back, back)}»" if back else ""))
+            tasks.history(db, k, None, ("הגיע המועד הקבוע" if r.auto else "הגיע מועד התזכורת") + (f" — חזרה ל«{labels.get(back, back)}»" if back else ""))
     await db.commit()
     return n
 
@@ -244,7 +266,7 @@ async def active_for(db: AsyncSession, task_ids) -> dict:
     if not ids:
         return {}
     rows = (await db.execute(select(SvcReminder).where(SvcReminder.task_id.in_(ids), SvcReminder.cancelled_at.is_(None),
-                                                       SvcReminder.fired_at.is_(None)))).scalars().all()
+                                                       SvcReminder.fired_at.is_(None), SvcReminder.auto.is_(False)))).scalars().all()
     return {r.task_id: {"id": r.id, "at": r.remind_at.isoformat(), "note": r.note} for r in rows}
 
 

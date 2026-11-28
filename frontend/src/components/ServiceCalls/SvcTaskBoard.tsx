@@ -8,14 +8,14 @@
 import React, { useState } from 'react';
 import { Box, IconButton, Menu, MenuItem, Tooltip, Typography } from '@mui/material';
 import {
-    MoreVert as MoreIcon, PriorityHigh as HighIcon, ChecklistRtl as CheckIcon, SubdirectoryArrowLeft as SubIcon, ScheduleOutlined as ScheduleIcon,
+    MoreVert as MoreIcon, PriorityHigh as HighIcon, ChecklistRtl as CheckIcon, SubdirectoryArrowLeft as SubIcon,
 } from '@mui/icons-material';
 import type { SvcTask, SvcTaskStatus } from '../../types/serviceCalls';
 import { DocLink } from './SvcDocLink';
 import { Column, Pill } from './SvcBoardUi';
-import { AssigneeButton, MiniProgress, ReminderPill } from './SvcTaskUi';
+import { AssigneeButton, DueLabel, MiniProgress, ReminderPill } from './SvcTaskUi';
 import { BOARD } from './svcBoards';
-import { STATUS_DOT, STATUS_ORDER, kindTone, showKind, when } from './svcTasks';
+import { STATUS_DOT, STATUS_ORDER, kindTone, showKind } from './svcTasks';
 import { SVC } from './svcStyle';
 
 const Card: React.FC<{ k: SvcTask; statuses: Record<SvcTaskStatus, string>; onMove: (id: number, s: SvcTaskStatus) => void; onOpen: (id: number) => void;
@@ -54,8 +54,7 @@ const Card: React.FC<{ k: SvcTask; statuses: Record<SvcTaskStatus, string>; onMo
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 0.125 }}>
                 <AssigneeButton k={k} can={k.can} onChanged={onChanged} />
                 <Box sx={{ flex: 1 }} />
-                {k.due_at && <Typography sx={{ fontSize: 12, color: k.late ? 'error.main' : BOARD.sub, fontWeight: k.late ? 600 : 400, display: 'inline-flex', alignItems: 'center', gap: 0.25,
-                    whiteSpace: 'nowrap' }}><ScheduleIcon sx={{ fontSize: 13 }} />{when(k.due_at)}</Typography>}
+                {k.due_at && <Box sx={{ fontSize: 12, color: BOARD.sub }}><DueLabel due={k.due_at} mode={k.due_mode} late={k.late} short /></Box>}
             </Box>
             <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)} onClick={e => e.stopPropagation()}>
                 {STATUS_ORDER.filter(s => s !== k.status).map(s => <MenuItem key={s} onClick={() => { setMenu(null); onMove(k.id, s); }} data-testid={`svc-board-to-${s}`}>
