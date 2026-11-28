@@ -4,6 +4,8 @@
  * README.md): fewer hover hints, the Priority status moved from the header to «פרטי הקריאה», the work zone with the route card and «עוד» as
  * a menu, the tabs «התכתבות» / «פנימי» / «קשור» / «זמנים» / «ציר זמן» without their own writing boxes (one `TicketComposer` for both).
  * Everything acts through the same API and the same server checks as before.
+ * Owner 2026-11-28: the page's meta line shows every phone of the contact and «נהלי החברה» (hover → the procedures by level); the side
+ * panel has the tab «נהלי חברה» after «זמנים» (`procTab`).
  */
 import React, { useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
@@ -19,6 +21,7 @@ import { TaskList } from './SvcTasks';
 import { SlaChip } from './SvcSla';
 import { CallsBlock, DialButton } from './SvcCalls';
 import { ContactMachines, DevicesBlock } from './SvcDevices';
+import { ProceduresLink, ProceduresTab } from './SvcProcedures';
 import { IncidentBanner } from './SvcIncidents';
 import { MentionList } from './SvcTeam';
 import { NoticePanel } from './SvcNotice';
@@ -90,9 +93,17 @@ export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full
         {(t.employee || t.contact_name) && <span>· {t.employee && t.company_id
             ? <><Link component={RouterLink} to={`/portfolio/${t.company_id}/employees?emp=${t.employee.id}`} data-testid="svc-contact-employee">{t.employee.name}</Link>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
             : t.contact_name}</span>}
-        {(t.contact_mobile || t.contact_phone) && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>· <Tooltip describeChild title={t.contact_mobile ? 'נייד של איש הקשר (מ«עובדים»)' + (t.contact_phone && t.contact_phone !== t.contact_mobile ? ` · בקריאה: ${t.contact_phone}` : '') : 'הטלפון שבקריאה ב-Priority'}>
+        {full && !!t.contact_phones?.length && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }} data-testid="svc-contact-phones">·
+            {t.contact_phones.map((p, i) => <Box component="span" key={p.which} sx={{ display: 'inline-flex', alignItems: 'baseline', gap: 0.5 }} data-testid="svc-contact-phone-item">
+                {i > 0 && <Box component="span" sx={{ color: SVC.hint }}>|</Box>}
+                <bdi dir="ltr" data-testid={i === 0 ? 'svc-contact-phone' : undefined}>{p.number}</bdi>
+                <Box component="span" sx={{ fontSize: 12, color: SVC.hint }}>{p.label.replace(' (עובדים)', '')}</Box>
+            </Box>)}
+            <DialButton t={t} onDone={onReload} round /> <ContactMachines t={t} /></Box>}
+        {!(full && t.contact_phones?.length) && (t.contact_mobile || t.contact_phone) && <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>· <Tooltip describeChild title={t.contact_mobile ? 'נייד של איש הקשר (מ«עובדים»)' + (t.contact_phone && t.contact_phone !== t.contact_mobile ? ` · בקריאה: ${t.contact_phone}` : '') : 'הטלפון שבקריאה ב-Priority'}>
             <bdi dir="ltr" data-testid="svc-contact-phone">{t.contact_mobile || t.contact_phone}</bdi></Tooltip> <DialButton t={t} onDone={onReload} round /> <ContactMachines t={t} /></Box>}
-        {!(t.contact_mobile || t.contact_phone) && !!t.devices?.employee?.length && <span>· <ContactMachines t={t} /></span>}
+        {!(t.contact_mobile || t.contact_phone) && !(full && t.contact_phones?.length) && !!t.devices?.employee?.length && <span>· <ContactMachines t={t} /></span>}
+        {full && t.procedures_access !== 'no_right' && <span>· <ProceduresLink t={t} /></span>}
         {full && <span>· נפתחה {dt(t.started_at)}</span>}
         {full && t.owner && <span>· מטפל: {t.owner}</span>}
         {!t.company && <Tooltip describeChild title="הלקוח ב-Priority לא מקושר לחברה בפורטל («מספר לקוח ב-Priority» ב«דף הבית» שלה)">
@@ -151,7 +162,7 @@ export const TicketDetailsGrid: React.FC<{ t: SvcTicketCard; owner?: boolean }> 
 
 /** the five tabs (owner 2026-11-24: «קשור» — devices and calls); the tab row stays on top while the panel / page scrolls. The tab is the
  *  parent's (`tab` / `onTab`) so the writing box under them follows it. */
-export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void; pad?: object; tab: TicketTab; onTab: (x: TicketTab) => void }> = ({ t, onCard, reload, pad, tab, onTab }) => {
+export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void; pad?: object; tab: TicketTab; onTab: (x: TicketTab) => void; procTab?: boolean }> = ({ t, onCard, reload, pad, tab, onTab, procTab }) => {
     const [full, setFull] = useState(false);
     const internal = t.messages.filter(m => m.kind === 'internal');
     const chat = t.messages.filter(m => m.kind !== 'internal');
@@ -166,6 +177,7 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                 <Tab value="internal" label={`פנימי${n(internal.length)}`} />
                 <Tab value="related" label={`קשור${n(related)}`} data-testid="svc-tab-related" />
                 <Tab value="time" label="זמנים" />
+                {procTab && <Tab value="procedures" label={`נהלי חברה${n(t.procedures?.length || 0)}`} data-testid="svc-tab-procedures" />}
                 <Tab value="timeline" label="ציר זמן" />
             </Tabs>
             <Box sx={{ p: { xs: 1.5, md: 2 }, ...pad }}>
@@ -219,6 +231,7 @@ export const TicketTabs: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard)
                         </Box>
                     ))}
                 </Box>}
+                {tab === 'procedures' && procTab && <ProceduresTab t={t} />}
                 {tab === 'time' && <TimeTab t={t} onCard={c => { onCard(c); window.dispatchEvent(new Event('svc-timer')); }} />}
             </Box>
         </>

@@ -46,6 +46,7 @@ POST /service-calls/tickets/{docno}/checklist             service_calls.work:wri
 POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
 GET  /service-calls/rules/journal                         service_calls.work:read — «יומן כללים» (automatic rules: record + notify only)
 """
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
@@ -367,18 +368,24 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
     return {
         **_row(t, company.name if company else None, actions.display_name(owner) if owner else None, tech, rules, urg),
         "can_urgency": user_can(me, "service_calls.urgency", "write"),
-        "contact_phone": t.contact_phone, "contact_mobile": (await _mobiles(db, [t.employee_id])).get(t.employee_id), "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
+        "contact_phone": t.contact_phone, "contact_mobile": (await _mobiles(db, [t.employee_id])).get(t.employee_id),
+        "contact_phones": await _contact_phones(db, t), "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
         "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
         "vip_source": t.vip_source,
         "wait_reason": t.wait_reason, "wait_reason_label": cfg.WAIT_REASONS.get(t.wait_reason or ""), "follow_up_at": _iso(t.follow_up_at),
+        "wait_note": t.wait_note if t.state == "waiting" else None,
         "close_code": t.close_code, "close_label": cfg.CLOSE_CODES.get(t.close_code or ""), "closed_at": _iso(t.closed_at),
         "mine": t.owner_id == me.id, "can_work": user_can(me, "service_calls.work", "write"),
         "can_assign": await manager.is_manager(db, me),
         "transfer": (transfers.row(tr, await _names(db), me, await manager.is_manager(db, me)) if (tr := await transfers.pending_of(db, t.id)) else None),
         "tasks": await _tasks_of(db, t.id, me),
+        "task_features": cfg.normalize_options((await sync.get_or_create(db)).options)["tasks"]["features"],
+        "reminder": await _ticket_reminder(db, t.id),
         "checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items)}
                        for c in (await db.execute(select(kits.SvcChecklist).where(kits.SvcChecklist.active.is_(True)).order_by(kits.SvcChecklist.title))).scalars().all()],
         "procedures": await _procedures(db, t, me),
+        # owner 2026-11-28, 2nd round («I don't see it»): the page shows «נהלי החברה» always — with why it is empty
+        "procedures_access": "no_right" if not user_can(me, "portfolio.work_procedures", "read") else "no_company" if not t.company_id else "ok",
         "actions": await kits.prepared(db, t, company.name if company else None, me),
         "templates": [{"id": tp.id, "title": tp.title, "text": work.render(tp.body, t, company.name if company else None, me)}
                       for tp in (await db.execute(select(SvcTemplate).where(SvcTemplate.active.is_(True)).order_by(SvcTemplate.title))).scalars().all()],
@@ -441,6 +448,8 @@ class MoveIn(BaseModel):
     follow_up_at: Optional[datetime] = None
     close_code: Optional[str] = Field(None, max_length=32)
     override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
+    wait_note: Optional[str] = Field(None, max_length=4000)   # «המתנה»: the description / reason (owner 2026-11-28) → the task
+    remind: bool = False          # «המתנה» → «חלון תזכורת» at `follow_up_at` exactly (owner 2026-11-28, 3rd round; task_reminders)
 
 
 async def _act(db: AsyncSession, fn, *args, **kw):
@@ -468,6 +477,18 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
     await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason)
+    if body.state == "waiting":                  # «משימות» (owner 2026-11-28): the wait and its description become a task at once
+        from app.services.service_calls import tasks as task_center
+        await db.refresh(t)
+        await task_center.on_wait(db, t, me, body.wait_note)
+        from app.services.service_calls import task_reminders
+        if body.remind and until:
+            try:
+                await task_reminders.set_ticket(db, t, me, until, body.wait_note or "")
+            except actions.ActionError as e:          # the wait itself is kept; the reminder's problem is said
+                raise HTTPException(status_code=e.status, detail=f"הקריאה עברה ל«ממתינה», אבל התזכורת לא נקבעה: {e.message}")
+        else:
+            await task_reminders.clear_ticket(db, t)
     return await ticket(docno, db, me)
 
 
@@ -1490,12 +1511,36 @@ async def dashboard(db: AsyncSession = Depends(get_db), me: User = Depends(work_
 
 # ---------- templates, tasks, «היום שלי» (stage 2c) ----------
 
+async def _ticket_reminder(db: AsyncSession, tid: int) -> Optional[dict]:
+    from app.services.service_calls import task_reminders
+    return await task_reminders.of_ticket(db, tid)
+
+
 async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
     names = await _names(db)
     now = datetime.now(timezone.utc)
     rows = (await db.execute(select(SvcTask).where(SvcTask.ticket_id == tid).order_by(SvcTask.done_at.isnot(None), SvcTask.due_at.nullslast(), SvcTask.id))).scalars().all()
-    return [{"id": k.id, "title": k.title, "assignee": names.get(k.assignee_id), "mine": k.assignee_id == me.id, "due_at": _iso(k.due_at),
-             "required": k.required, "done_at": _iso(k.done_at), "done_by": k.done_by, "late": bool(k.due_at and not k.done_at and k.due_at < now)} for k in rows]
+    from app.services.service_calls import tasks as task_center
+    t = await db.get(SvcTicket, tid)
+    duty = await task_center.duty_id(db)
+    out = []
+    for k in rows:
+        who, how = task_center.effective(k, t, duty)
+        out.append({"id": k.id, "title": k.title, "assignee": names.get(who), "assignee_how": how, "mine": who == me.id, "due_at": _iso(k.due_at),
+                    "required": k.required, "done_at": _iso(k.done_at), "done_by": k.done_by, "late": bool(k.due_at and not k.done_at and k.due_at < now),
+                    "kind": k.kind, "kind_label": task_center.KINDS.get(k.kind, k.kind), "description": k.description,
+                    "outcome": k.outcome, "outcome_label": task_center.OUTCOMES.get(k.outcome or ""), "resolution": k.resolution,
+                    # owner 2026-11-28, 2nd round: assign on the card, the column, the checklist
+                    "assignee_id": str(who) if who else None, "assigned_id": str(k.assignee_id) if k.assignee_id else None,
+                    "priority": k.priority, "status": k.status or "new", "parent_id": k.parent_id,
+                    "checklist_total": len(k.checklist or []), "checklist_done": sum(1 for i in (k.checklist or []) if i.get("done"))})
+    # 3rd round (owner 2026-11-28): the reminder still to come, the main task of a sub-task, can this user act on it
+    from app.services.service_calls import task_reminders
+    rems = await task_reminders.active_for(db, [k.id for k in rows])
+    for k, x in zip(rows, out):
+        x["reminder"] = rems.get(k.id)
+        x["can"] = await task_center.may_act(db, k, t, me)
+    return out
 
 
 class TemplateIn(BaseModel):
@@ -1549,6 +1594,8 @@ class TaskIn(BaseModel):
     assignee_id: Optional[UUID] = None
     due_at: Optional[datetime] = None
     required: bool = False
+    description: Optional[str] = Field(None, max_length=4000)      # owner 2026-11-28: a task given to someone right on the card
+    priority: str = Field("normal", max_length=8)
 
 
 @router.post("/tickets/{docno}/tasks")
@@ -1558,7 +1605,7 @@ async def task_add(docno: str, body: TaskIn, db: AsyncSession = Depends(get_db),
     if body.assignee_id and not who:
         raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
     try:
-        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required)
+        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required, body.description, body.priority)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)
@@ -1809,7 +1856,12 @@ async def _procedures(db: AsyncSession, t: SvcTicket, me: User) -> list[dict]:
     ids = await company_tree.with_ancestors(db, t.company_id)
     rank = {cid: i for i, cid in enumerate(ids)}
     rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id.in_(ids)).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
-    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in sorted(rows, key=lambda p: rank[p.company_id])]
+    names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_(ids)))).scalars()} if ids else {}
+    # level / the main company it comes from (owner 2026-11-28: «נהלי החברה» on the ticket — the text is read only on hover,
+    # through GET /companies/{the ticket's company}/work-procedures/{id})
+    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content), "level": p.level,
+             "inherited": names.get(p.company_id) if p.company_id != t.company_id else None}
+            for p in sorted(rows, key=lambda p: rank[p.company_id])]
 
 
 class ChecklistIn(BaseModel):
@@ -2611,18 +2663,52 @@ class TicketDialIn(BaseModel):
     device: Optional[str] = Field(None, max_length=64)
 
 
+_PHONE_LABEL = re.compile(r"טלפון|נייד|פלאפון|סלולרי|phone|mobile|cell", re.I)
+_PHONE_VALUE = re.compile(r"\+?[\d\-\s().]{7,20}")
+
+
+def _phone_digits(n: str) -> str:
+    d = re.sub(r"\D", "", n or "")
+    return "0" + d[3:] if d.startswith("972") else d
+
+
+async def _contact_phones(db: AsyncSession, t) -> list[dict]:
+    """Every phone of the ticket's contact (owner 2026-11-28 — the ticket page shows them all): the employee's mobile first
+    (owner 2026-11-25), the ticket's PHONENUM, the work phone, then the company's own visible «טלפון» fields of «עובדים»;
+    the same number once. Only the ticket's own records — these are also the only numbers «התקשרות» may dial."""
+    from app.services.employee_fields import normalize_settings, phone_text
+    out, seen = [], set()
+
+    def add(which: str, label: str, number) -> None:
+        n = phone_text(number).strip() if number not in (None, "") else ""
+        d = _phone_digits(n)
+        if n and len(d) >= 3 and d not in seen:
+            seen.add(d)
+            out.append({"which": which, "label": label, "number": n})
+
+    emp = await db.get(Employee, t.employee_id) if t.employee_id else None
+    fields = []
+    if emp is not None:
+        co = await db.get(Company, emp.company_id)
+        # a «טלפון» field, or (old v1 fields are «text») one named like a phone whose value looks like a number
+        fields = [f for f in normalize_settings(co.employee_settings if co else None)["fields"]
+                  if not f["builtin"] and f.get("visible", True) and (f["type"] == "phone" or _PHONE_LABEL.search(f["label"] or ""))]
+        add("employee_mobile", "נייד (עובדים)", emp.mobile_phone)
+    add("contact", "איש הקשר בקריאה", t.contact_phone)
+    if emp is not None:
+        add("employee_work", "טלפון בעבודה (עובדים)", emp.work_phone)
+        extra = emp.extra_data or {}
+        for f in fields:
+            v = extra.get(f["key"])
+            if f["type"] == "phone" or (isinstance(v, (str, int)) and _PHONE_VALUE.fullmatch(str(v).strip())):
+                add(f"field:{f['key']}", f"{f['label']} (עובדים)", v)
+    return out
+
+
 async def _ticket_numbers(db: AsyncSession, t) -> dict:
     """The numbers the portal may dial for a ticket — only its own records, never one typed by hand."""
     from app.routers.telephony_dial import dial_number
-    out = {}
-    emp = await db.get(Employee, t.employee_id) if t.employee_id else None
-    if emp is not None and emp.mobile_phone and dial_number(emp.mobile_phone):     # the mobile first (owner 2026-11-25)
-        out["employee_mobile"] = emp.mobile_phone
-    if t.contact_phone and dial_number(t.contact_phone):
-        out["contact"] = t.contact_phone
-    if emp is not None and emp.work_phone and dial_number(emp.work_phone):
-        out["employee_work"] = emp.work_phone
-    return out
+    return {p["which"]: p["number"] for p in await _contact_phones(db, t) if dial_number(p["number"])}
 
 
 @router.get("/tickets/{docno}/dial")
@@ -2631,9 +2717,9 @@ async def ticket_dial_options(docno: str, db: AsyncSession = Depends(get_db), me
     from app.dependencies import user_can
     t = await _get(db, docno)
     ok = await svc_calls.telephony_on(db) and bool(me.pbx_extension) and (user_can(me, "telephony.calls_own", "read") or user_can(me, "telephony.calls_all", "read"))
-    labels = {"contact": "איש הקשר בקריאה", "employee_work": "טלפון בעבודה (עובדים)", "employee_mobile": "נייד (עובדים)"}
+    labels = {p["which"]: p["label"] for p in await _contact_phones(db, t)} if ok else {}
     nums = await _ticket_numbers(db, t) if ok else {}
-    return {"can": ok and bool(nums), "numbers": [{"which": k, "label": labels[k], "number": v} for k, v in nums.items()]}
+    return {"can": ok and bool(nums), "numbers": [{"which": k, "label": labels.get(k, k), "number": v} for k, v in nums.items()]}
 
 
 @router.post("/tickets/{docno}/dial")
@@ -2873,6 +2959,17 @@ async def _file_for(db: AsyncSession, file_id: int, user: User, write: bool):
     if f is None or f.removed_at is not None:
         raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
     level = "write" if write else "read"
+    if f.kind == "task":                     # a task's file (owner 2026-11-28): whoever may open the task; removing — its uploader / a manager
+        from app.services.service_calls import task_more, tasks as task_center
+        try:
+            k, kt = await task_center.get(db, f.task_id)
+        except actions.ActionError:
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+        if not await task_more.can_see(db, k, kt, user):
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+        if write and f.uploaded_by != user.id and not await manager.is_manager(db, user):
+            raise HTTPException(status_code=403, detail="רק מי שהעלה את הקובץ או המנהל התורן")
+        return f
     if f.kind == "agreement":
         if not user_can(user, "service_calls.agreements", level):
             raise HTTPException(status_code=404, detail="הקובץ לא נמצא")

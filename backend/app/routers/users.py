@@ -334,6 +334,55 @@ async def delete_my_photo(request: Request, current_user: User = Depends(get_cur
 
 
 # ---------------------------------------------------------------------------
+# «חתימה למיילים» (owner 2026-11-28, services/mail_signature.py): only the own signature; added to the e-mails the user sends
+# ---------------------------------------------------------------------------
+
+class SignatureIn(BaseModel):
+    text: str | None = Field(default=None, max_length=4000)
+    image_place: str | None = Field(default=None, max_length=8)
+
+
+@router.get("/me/signature")
+async def my_signature(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from app.services import mail_signature
+    return mail_signature.out(await mail_signature.get(db, current_user.id))
+
+
+@router.put("/me/signature")
+async def save_my_signature(body: SignatureIn, request: Request, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from app.services import mail_signature
+    try:
+        row = await mail_signature.save(db, current_user.id, body.text, body.image_place)
+    except mail_signature.SignatureError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await db.commit()
+    await _audit(request, current_user, "PROFILE_SIGNATURE_UPDATE", current_user)
+    return mail_signature.out(row)
+
+
+@router.post("/me/signature/image")
+async def upload_signature_image(request: Request, file: UploadFile = File(...), current_user: User = Depends(get_current_user),
+                                 db: AsyncSession = Depends(get_db)):
+    from app.services import mail_signature
+    try:
+        row = await mail_signature.set_image(db, current_user.id, await file.read(mail_signature.UPLOAD_MAX + 1))
+    except mail_signature.SignatureError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await db.commit()
+    await _audit(request, current_user, "PROFILE_SIGNATURE_IMAGE", current_user)
+    return mail_signature.out(row)
+
+
+@router.delete("/me/signature/image")
+async def delete_signature_image(request: Request, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from app.services import mail_signature
+    row = await mail_signature.remove_image(db, current_user.id)
+    await db.commit()
+    await _audit(request, current_user, "PROFILE_SIGNATURE_IMAGE_DELETE", current_user)
+    return mail_signature.out(row)
+
+
+# ---------------------------------------------------------------------------
 # Administration
 # ---------------------------------------------------------------------------
 

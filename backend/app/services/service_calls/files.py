@@ -30,7 +30,7 @@ from app.services.service_calls.actions import ActionError
 STORE = Path("data/service_calls_files")      # outside data/uploads: nginx serves that folder as /static without a sign-in
 MAX_BYTES = 25 * 1024 * 1024
 KINDS = {"internal": "קובץ פנימי", "quote": "PDF ההצעה", "quote_ok": "אישור הלקוח", "agreement": "ההסכם החתום",
-         "delivery": "תעודת משלוח חתומה", "reply": "קובץ בתשובה ללקוח"}
+         "delivery": "תעודת משלוח חתומה", "reply": "קובץ בתשובה ללקוח", "task": "קובץ במשימה"}
 # a file attached to a reply goes to the ticket's attachments in Priority (owner 2026-11-25) — a smaller limit there (base64 in one
 # request), at most REPLY_MAX_FILES with one reply
 PRIORITY_MAX_BYTES = 10 * 1024 * 1024
@@ -57,7 +57,7 @@ ALLOWED: dict[str, tuple[str, Optional[tuple[bytes, ...]]]] = {
     "eml": ("message/rfc822", None),
 }
 # the agreement and the quote files are documents — no archives / logs there
-FOR_KIND = {"internal": set(ALLOWED), "quote": {"pdf"}, "quote_ok": {"pdf", "png", "jpg", "jpeg", "gif", "webp", "eml", "msg", "docx"},
+FOR_KIND = {"internal": set(ALLOWED), "task": set(ALLOWED), "quote": {"pdf"}, "quote_ok": {"pdf", "png", "jpg", "jpeg", "gif", "webp", "eml", "msg", "docx"},
             "agreement": {"pdf", "png", "jpg", "jpeg", "docx", "doc"},
             "delivery": {"pdf", "png", "jpg", "jpeg", "gif", "webp"},          # a scan or a phone photo
             "reply": {"pdf", "png", "jpg", "jpeg", "gif", "webp", "docx", "xlsx", "doc", "xls", "zip", "txt", "csv", "log", "eml", "msg"}}
@@ -109,7 +109,7 @@ def _write(stored: str, data: bytes) -> None:
 
 async def save(db: AsyncSession, user: User, kind: str, name: str, data: bytes, *, ticket_id: Optional[int] = None,
                quote_id: Optional[int] = None, agreement_id: Optional[int] = None, visit_id: Optional[int] = None,
-               message_id: Optional[int] = None, commit: bool = True) -> SvcFile:
+               message_id: Optional[int] = None, task_id: Optional[int] = None, commit: bool = True) -> SvcFile:
     """Check, store and record one file (the caller already checked the permission on the object). A ticket file is a timeline event."""
     from app.utils.disk_guard import ensure_free_space
     name = clean_name(name)
@@ -119,7 +119,7 @@ async def save(db: AsyncSession, user: User, kind: str, name: str, data: bytes, 
     stored = f"{uuid.uuid4().hex}.{ext_of(name)}"
     await asyncio.to_thread(_write, stored, data)
     f = SvcFile(kind=kind, ticket_id=ticket_id, quote_id=quote_id, agreement_id=agreement_id, visit_id=visit_id, message_id=message_id,
-                filename=name, stored=stored, size=len(data), mime=mime, sha256=hashlib.sha256(data).hexdigest(), uploaded_by=user.id)
+                task_id=task_id, filename=name, stored=stored, size=len(data), mime=mime, sha256=hashlib.sha256(data).hexdigest(), uploaded_by=user.id)
     db.add(f)
     if ticket_id:
         db.add(SvcEvent(ticket_id=ticket_id, kind="file", source="portal", user_id=user.id, at=datetime.now(timezone.utc),
@@ -149,8 +149,11 @@ def row(f: SvcFile, names: dict) -> dict:
 
 
 async def of(db: AsyncSession, names: dict, *, ticket_id: Optional[int] = None, quote_id: Optional[int] = None,
-             agreement_id: Optional[int] = None, visit_id: Optional[int] = None, kinds: tuple[str, ...] = ()) -> list[dict]:
+             agreement_id: Optional[int] = None, visit_id: Optional[int] = None, kinds: tuple[str, ...] = (),
+             task_id: Optional[int] = None) -> list[dict]:
     q = select(SvcFile).where(SvcFile.removed_at.is_(None))
+    if task_id is not None:
+        q = q.where(SvcFile.task_id == task_id)
     if ticket_id is not None:
         q = q.where(SvcFile.ticket_id == ticket_id)
     if quote_id is not None:

@@ -189,7 +189,7 @@ async def missed_tasks(db: AsyncSession, now: Optional[datetime] = None, only: O
                 continue
             t = tickets[0]
             when = c.started_at.astimezone(cfg.TZ).strftime("%d/%m %H:%M")
-            db.add(SvcTask(ticket_id=t.id, title=f"לחזור ל{t.contact_name or c.external_number or 'לקוח'} — שיחה שלא נענתה {when}",
+            db.add(SvcTask(ticket_id=t.id, kind="call", title=f"לחזור ל{t.contact_name or c.external_number or 'לקוח'} — שיחה שלא נענתה {when}",
                            assignee_id=t.owner_id, due_at=now, call_id=c.id))
             db.add(SvcEvent(ticket_id=t.id, kind="call_missed_task", source="system", at=now, data={"at": c.started_at.isoformat()}))
             made += 1

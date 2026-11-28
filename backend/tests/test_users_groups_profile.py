@@ -121,6 +121,49 @@ def test_profile_and_photo(ctx):
     assert client.post(f"/api/users/{u['c']}/photo", headers=h("admin"), files={"file": ("me.png", _png(), "image/png")}).status_code == 403
 
 
+def test_mail_signature(ctx):
+    """«חתימה למיילים» (owner 2026-11-28): only the own one; text + a resized picture; links; escaped; a CID picture in the e-mail."""
+    from PIL import Image
+    from app.db.session import AsyncSessionLocal
+    from app.models.user import User
+    from app.services import mail_signature as ms
+    client, g, u, creator, h = ctx
+    r = client.get("/api/users/me/signature", headers=h("a"))
+    assert r.status_code == 200 and r.json()["set"] is False and r.json()["preview"] == ""
+    r = client.put("/api/users/me/signature", headers=h("a"), json={"text": "\nדנה כהן <script>x</script>\nתמיכה · 03-5551234\nwww.example.co.il · dana@example.com\n\n"})
+    j = r.json()
+    assert r.status_code == 200 and j["set"] and j["text"].startswith("דנה כהן") and not j["text"].endswith("\n")
+    assert "<script>" not in j["preview"] and "&lt;script&gt;" in j["preview"]
+    assert 'href="https://www.example.co.il"' in j["preview"] and 'href="mailto:dana@example.com"' in j["preview"]
+    assert client.put("/api/users/me/signature", headers=h("a"), json={"text": "\n".join("x" * 5 for _ in range(30))}).status_code == 422
+    assert client.put("/api/users/me/signature", headers=h("a"), json={"image_place": "left"}).status_code == 422
+    # a picture: resized into the box; a transparent one stays PNG; not an image → 422
+    big = io.BytesIO(); Image.new("RGBA", (1200, 900), (255, 0, 0, 0)).save(big, "PNG")
+    r = client.post("/api/users/me/signature/image", headers=h("a"), files={"file": ("logo.png", big.getvalue(), "image/png")})
+    assert r.status_code == 200 and r.json()["image"].startswith("data:image/png;base64,") and "<img" in r.json()["preview"]
+    r = client.post("/api/users/me/signature/image", headers=h("a"), files={"file": ("logo.png", _png(), "image/png")})
+    assert r.json()["image"].startswith("data:image/jpeg;base64,")
+    assert client.post("/api/users/me/signature/image", headers=h("a"), files={"file": ("x.png", b"<svg onload=alert(1)>", "image/png")}).status_code == 422
+    assert client.put("/api/users/me/signature", headers=h("a"), json={"image_place": "below"}).json()["image_place"] == "below"
+    # another user's signature is untouched; only /me exists
+
+    async def check():
+        async with AsyncSessionLocal() as db:
+            import uuid as _uuid
+            ua, ub = await db.get(User, _uuid.UUID(u["a"])), await db.get(User, _uuid.UUID(u["admin"]))
+            sig = await ms.for_mail(db, ua)
+            assert sig and len(sig.attachments) == 1 and sig.attachments[0].content_id
+            assert f'src="cid:{sig.attachments[0].content_id}"' in sig.html and "data:" not in sig.html
+            w, hh = Image.open(io.BytesIO(sig.attachments[0].content)).size
+            assert w <= ms.BOX[0] and hh <= ms.BOX[1]
+            assert await ms.for_mail(db, ub) is None
+    client.portal.call(check)
+    assert client.get("/api/users/me/signature", headers=h("admin")).json()["set"] is False
+    r = client.delete("/api/users/me/signature/image", headers=h("a"))
+    assert r.json()["image"] is None and r.json()["set"] is True          # the text stays
+    assert client.put("/api/users/me/signature", headers=h("a"), json={"text": ""}).json()["set"] is False
+
+
 def test_forgot_password(ctx, monkeypatch):
     client, g, u, creator, h = ctx
     import redis

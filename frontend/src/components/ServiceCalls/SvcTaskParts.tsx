@@ -1,0 +1,327 @@
+/**
+ * «משימות» — the parts shared by the tasks page (pages/ServiceCallsTasksPage.tsx) and «היום שלי» (owner 2026-11-28; backend
+ * services/service_calls/tasks.py, routers/service_calls_tasks.py): a task row (kind, title, description, ticket, company, whose,
+ * until when) with «טופל» and «עוד» (עריכה / ביטול; in the archive — «פתיחה מחדש»), and the dialogs: a new / edited task, «טופל»
+ * (what was done; with a ticket — «לסגור גם את הקריאה» with «איך נסגרה», the normal close of the ticket) and «ביטול» (why).
+ * A task is never deleted — «ביטול» keeps it in the archive.
+ * 2nd round (owner 2026-11-28): the row shows the checklist / sub-tasks / «הוסלמה» / the other module's link, opens the task's window
+ * (`onOpen`), can be ticked for «פעולה על כמה משימות» (`checked` / `onCheck`); the form takes a template, a checklist, a company, a parent.
+ */
+import React, { useEffect, useState } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
+import {
+    Alert, Autocomplete, Box, Button, ButtonBase, Checkbox, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography,
+} from '@mui/material';
+import {
+    Block as CancelIcon, Close as CloseIcon, EditOutlined as EditIcon, MoreVert as MoreIcon, PriorityHigh as HighIcon, Replay as ReopenIcon, TaskAlt as DoneIcon,
+    ChecklistRtl as CheckIcon, SubdirectoryArrowLeft as SubIcon, Launch as LinkIcon, Add as AddIcon, AlarmOutlined as AlarmIcon, ScheduleOutlined as ScheduleIcon,
+    ChevronLeft as ChevronIcon,
+} from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { api, type SvcTaskIn } from '../../api/client';
+import type { SvcTask, SvcTaskCheck, SvcTaskFeatures, SvcTaskTemplate } from '../../types/serviceCalls';
+import { apiErrorText } from '../../utils/passwords';
+import { useAuth } from '../../contexts/AuthContext';
+import { SvcActionDialog } from './SvcActionDialog';
+import { DocLink, TextLink } from './SvcDocLink';
+import { Pill } from './SvcBoardUi';
+import { AssigneeButton, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
+import { BOARD } from './svcBoards';
+import { STATUS_DOT, dt, kindTone, showKind, when } from './svcTasks';
+import { localInput } from './svcTicketUtil';
+import { SVC } from './svcStyle';
+
+/** one task: `onOpenTicket` opens the ticket's side panel; `onChanged` gets the updated task. 3rd round (owner 2026-11-28): one clear line —
+ *  the column's dot, the title, what it is about (kind / ticket / company / checklist / reminder / until when) under it, whose it is as an
+ *  avatar that is changed in two clicks, «טופל» and «עוד». `sub` — a row under its main task (TaskTree); `toggle` — the main task's
+ *  «תת-משימות» opener; a sub-task shown alone says whose part it is («חלק מ«…»»). */
+export const TaskRow: React.FC<{ k: SvcTask; onOpenTicket?: (docno: string) => void; onChanged: (k: SvcTask) => void; closeCodes: Record<string, string>;
+    selected?: boolean; dense?: boolean; onOpen?: (id: number) => void; checked?: boolean; onCheck?: (v: boolean) => void; statusLabel?: string;
+    sub?: boolean; toggle?: React.ReactNode; features?: Partial<SvcTaskFeatures>; waitLabel?: string; onAddSub?: () => void; showParent?: boolean }> = (
+    { k, onOpenTicket, onChanged, closeCodes, selected, dense, onOpen, checked, onCheck, statusLabel, sub, toggle, features, waitLabel, onAddSub, showParent = true }) => {
+    const [menu, setMenu] = useState<HTMLElement | null>(null);
+    const [dlg, setDlg] = useState<'' | 'resolve' | 'cancel' | 'edit' | 'remind'>('');
+    const { enqueueSnackbar } = useSnackbar();
+    const open = !k.done_at;
+    const reminders = features?.reminders !== false;
+    const reopen = async () => {
+        setMenu(null);
+        try { onChanged(await api.svcTaskReopen(k.id)); enqueueSnackbar('המשימה נפתחה מחדש', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
+    };
+    const titleSx = { fontSize: sub ? 13.5 : 14, fontWeight: 600, color: BOARD.ink, textDecoration: k.outcome === 'cancelled' ? 'line-through' : 'none', lineHeight: 1.35 };
+    const company = k.company || k.ticket?.company;
+    return (
+        <Box data-testid="svc-task-row" data-kind={k.kind} data-id={k.id} data-sub={sub ? '1' : undefined}
+            sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', py: dense ? 0.75 : sub ? 0.75 : 1.1, px: sub ? 1 : dense ? 0 : 1.5, position: 'relative',
+                borderInlineStart: dense ? 0 : `3px solid ${open && k.priority === 'high' ? SVC.bad : 'transparent'}`,
+                bgcolor: selected ? SVC.sky : sub ? '#FAFCFE' : 'transparent', opacity: open ? 1 : 0.8, borderRadius: sub ? '8px' : 0,
+                transition: 'background-color .15s', '&:hover': { bgcolor: selected ? SVC.sky : sub ? '#F3F8FC' : SVC.elevated } }}>
+            {onCheck && <Checkbox size="small" checked={!!checked} onChange={e => onCheck(e.target.checked)} sx={{ p: 0.25, mt: 0.1 }}
+                inputProps={{ 'aria-label': `בחירת ${k.title}` }} data-testid="svc-task-check" />}
+            <Tooltip title={open ? (statusLabel || 'פתוחה') : k.outcome_label || 'בארכיון'}>
+                <Box sx={{ mt: 0.75, width: 9, height: 9, borderRadius: '50%', flexShrink: 0, bgcolor: open ? STATUS_DOT[k.status] || STATUS_DOT.new : k.outcome === 'done' ? '#00C853' : '#B0BEC5' }} />
+            </Tooltip>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+                {showParent && !sub && k.parent && <Typography component="div" sx={{ fontSize: 12, color: SVC.hint, display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.125 }} data-testid="svc-task-parent">
+                    <SubIcon sx={{ fontSize: 13, transform: 'scaleX(-1)' }} />חלק מ«{onOpen ? <TextLink onClick={() => onOpen(k.parent!.id)} sx={{ fontSize: 12 }}>{k.parent.title}</TextLink> : k.parent.title}»
+                </Typography>}
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                    {k.priority === 'high' && open && <Tooltip title="עדיפות גבוהה"><HighIcon sx={{ fontSize: 16, color: 'error.main', mx: -0.25 }} /></Tooltip>}
+                    {onOpen ? <ButtonBase onClick={() => onOpen(k.id)} data-testid="svc-task-open" sx={{ textAlign: 'start', borderRadius: 1, '&:hover .t': { textDecoration: 'underline' } }}>
+                        <Typography className="t" sx={titleSx} data-testid="svc-task-title">{k.title}</Typography>
+                    </ButtonBase> : <Typography sx={titleSx} data-testid="svc-task-title">{k.title}</Typography>}
+                    {statusLabel && open && !sub && <Pill tone="grey" testid="svc-task-status">{statusLabel}</Pill>}
+                    {k.required && open && <Pill tone="amber">חובה</Pill>}
+                    {k.escalated_at && open && <Tooltip title={`הוסלמה ${dt(k.escalated_at)} — עבר המועד`}><span><Pill tone="red">הוסלמה</Pill></span></Tooltip>}
+                    {k.outcome && <Pill tone={k.outcome === 'done' ? 'green' : 'grey'}>{k.outcome_label}</Pill>}
+                </Box>
+                <Box sx={{ fontSize: 12.5, color: BOARD.sub, mt: 0.375, display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', rowGap: 0.5 }}>
+                    {showKind(k.kind) && <Pill tone={kindTone(k.kind)}>{k.kind_label}</Pill>}
+                    {k.ticket && !sub && <span>{onOpenTicket ? <DocLink docno={k.ticket.docno} onOpen={onOpenTicket} testid="svc-task-ticket" /> : <bdi dir="ltr">{k.ticket.docno}</bdi>}
+                        {k.ticket.closed ? ' · נסגרה' : ''}</span>}
+                    {company && !sub && <Typography component="span" noWrap sx={{ fontSize: 12.5, maxWidth: 220 }}>{company}</Typography>}
+                    {!!k.checklist?.length && <MiniProgress done={k.checklist_done} total={k.checklist.length} label="רשימת תיוג — בוצעו / הכול" icon={<CheckIcon sx={{ fontSize: 14 }} />} />}
+                    {toggle}
+                    {k.reminder && open && <ReminderPill r={k.reminder} onClick={k.can && reminders ? () => setDlg('remind') : undefined} />}
+                    {k.due_at && open && <Box component="span" sx={{ color: k.late ? 'error.main' : undefined, fontWeight: k.late ? 600 : 400, display: 'inline-flex', alignItems: 'center', gap: 0.25 }}
+                        data-testid="svc-task-due"><ScheduleIcon sx={{ fontSize: 14 }} />{k.late ? 'באיחור · ' : 'עד '}{when(k.due_at)}</Box>}
+                    {k.done_at && <span>{k.done_by ? `${k.done_by} · ` : ''}{dt(k.done_at)}{k.resolution ? ` — ${k.resolution}` : ''}</span>}
+                    {k.link && <Box component={RouterLink} to={k.link.to} sx={{ color: 'primary.main', display: 'inline-flex', alignItems: 'center', gap: 0.25 }} data-testid="svc-task-link">
+                        {k.link.label}<LinkIcon sx={{ fontSize: 13 }} /></Box>}
+                    {!dense && !sub && open && <Typography component="span" sx={{ fontSize: 12, color: SVC.hint }}>{k.created_by ? `${k.created_by} · ` : ''}{when(k.created_at)}</Typography>}
+                </Box>
+                {k.description && !dense && !sub && open && <Typography sx={{ fontSize: 13, color: 'text.secondary', whiteSpace: 'pre-wrap', mt: 0.375, display: '-webkit-box', WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical', overflow: 'hidden' }} data-testid="svc-task-desc">{k.description}</Typography>}
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0, mt: 0.125 }}>
+                <AssigneeButton k={k} can={k.can} onChanged={onChanged} compact={dense} />
+                {open && k.can && <Tooltip title="טופל — לארכיון (אפשר לסגור איתה גם את הקריאה)"><Button size="small" variant="outlined" color="success" startIcon={<DoneIcon />}
+                    onClick={() => setDlg('resolve')} data-testid="svc-task-resolve" sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 1, height: 28 }}>טופל</Button></Tooltip>}
+                {k.can && <IconButton size="small" aria-label="עוד" onClick={e => setMenu(e.currentTarget)} data-testid="svc-task-more"><MoreIcon fontSize="small" /></IconButton>}
+            </Box>
+            <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
+                {open && <MenuItem onClick={() => { setMenu(null); setDlg('edit'); }} data-testid="svc-task-edit"><ListItemIcon><EditIcon fontSize="small" /></ListItemIcon><ListItemText>עריכה</ListItemText></MenuItem>}
+                {open && reminders && <MenuItem onClick={() => { setMenu(null); setDlg('remind'); }} data-testid="svc-task-remind"><ListItemIcon><AlarmIcon fontSize="small" /></ListItemIcon>
+                    <ListItemText>{k.reminder ? 'שינוי התזכורת' : 'תזכורת בתאריך ובשעה…'}</ListItemText></MenuItem>}
+                {open && onAddSub && <MenuItem onClick={() => { setMenu(null); onAddSub(); }} data-testid="svc-task-add-sub"><ListItemIcon><AddIcon fontSize="small" /></ListItemIcon><ListItemText>תת-משימה</ListItemText></MenuItem>}
+                {open && <MenuItem onClick={() => { setMenu(null); setDlg('cancel'); }} data-testid="svc-task-cancel"><ListItemIcon><CancelIcon fontSize="small" /></ListItemIcon><ListItemText>ביטול המשימה</ListItemText></MenuItem>}
+                {!open && <MenuItem onClick={reopen} data-testid="svc-task-reopen"><ListItemIcon><ReopenIcon fontSize="small" /></ListItemIcon><ListItemText>פתיחה מחדש</ListItemText></MenuItem>}
+            </Menu>
+            {dlg === 'resolve' && <ResolveDialog k={k} closeCodes={closeCodes} onClose={() => setDlg('')} onDone={x => { setDlg(''); onChanged(x); }} />}
+            {dlg === 'cancel' && <CancelDialog k={k} onClose={() => setDlg('')} onDone={x => { setDlg(''); onChanged(x); }} />}
+            {dlg === 'edit' && <TaskFormDialog task={k} onClose={() => setDlg('')} onSaved={x => { setDlg(''); onChanged(x); }} />}
+            {dlg === 'remind' && <ReminderDialog k={k} waitLabel={waitLabel} onClose={() => setDlg('')} onSaved={x => { setDlg(''); onChanged(x); }} />}
+        </Box>
+    );
+};
+
+/** «תת-משימה» typed right under the main task — a title and Enter (whose / until when — later, in the row) */
+const QuickSub: React.FC<{ parent: SvcTask; onAdded: (k: SvcTask) => void; autoOpen?: boolean; onDone?: () => void }> = ({ parent, onAdded, autoOpen, onDone }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [edit, setEdit] = useState(!!autoOpen);
+    const [text, setText] = useState('');
+    const [busy, setBusy] = useState(false);
+    const add = async () => {
+        const t = text.trim();
+        if (!t) return;
+        setBusy(true);
+        try { onAdded(await api.svcTaskCreate({ title: t, parent_id: parent.id })); setText(''); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'התת-משימה לא נוצרה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    if (!edit) return (
+        <ButtonBase onClick={() => setEdit(true)} data-testid="svc-task-sub-quick" sx={{ fontSize: 12.5, color: 'primary.main', gap: 0.5, py: 0.5, px: 0.75, borderRadius: '8px', '&:hover': { bgcolor: SVC.sky } }}>
+            <AddIcon sx={{ fontSize: 16 }} />תת-משימה</ButtonBase>
+    );
+    return (
+        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, paddingInlineEnd: '12px' }}>
+            <TextField size="small" autoFocus fullWidth placeholder="מה לעשות — Enter להוספה, Esc לסגירה" value={text} disabled={busy} onChange={e => setText(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } if (e.key === 'Escape') { setEdit(false); onDone?.(); } }}
+                onBlur={() => { if (!text.trim()) { setEdit(false); onDone?.(); } }}
+                inputProps={{ maxLength: 300, 'data-testid': 'svc-task-sub-quick-input' }} sx={{ '& .MuiInputBase-root': { height: 32, fontSize: 13.5, bgcolor: '#fff' } }} />
+            <Button size="small" variant="contained" disabled={busy || !text.trim()} onClick={add} data-testid="svc-task-sub-quick-add">הוספה</Button>
+        </Box>
+    );
+};
+
+/** a main task with its sub-tasks under it (joined by a line, folded / unfolded with «תת-משימות N/M»); a quick «תת-משימה» at the end */
+export const TaskTree: React.FC<React.ComponentProps<typeof TaskRow> & { onSubAdded?: () => void }> = props => {
+    const { k, onSubAdded, features, ...rest } = props;
+    const kids = k.children || [];
+    const openKids = kids.filter(c => !c.done_at).length;
+    const [show, setShow] = useState<boolean | null>(null);
+    const [adding, setAdding] = useState(false);
+    const unfolded = show ?? (openKids > 0 || adding);
+    const canSub = features?.subtasks !== false && !k.parent_id && !k.done_at && k.can;
+    const toggle = kids.length ? (
+        <ButtonBase onClick={() => setShow(!unfolded)} data-testid="svc-task-subs-toggle" aria-expanded={unfolded}
+            sx={{ gap: 0.25, borderRadius: '10px', px: 0.5, py: 0.125, color: BOARD.sub, fontSize: 12, '&:hover': { bgcolor: SVC.sky } }}>
+            <ChevronIcon sx={{ fontSize: 16, transform: unfolded ? 'rotate(-90deg)' : 'none', transition: 'transform .15s' }} />
+            <MiniProgress done={kids.length - openKids} total={kids.length} label="תת-משימות — בוצעו / הכול" icon={<SubIcon sx={{ fontSize: 14 }} />} />
+        </ButtonBase>
+    ) : undefined;
+    return (
+        <Box data-testid="svc-task-tree" data-id={k.id}>
+            <TaskRow {...rest} k={k} features={features} toggle={toggle} onAddSub={canSub ? () => { setAdding(true); setShow(true); } : undefined} />
+            {unfolded && (kids.length > 0 || adding) && <Box sx={{ pb: 1, paddingInlineEnd: '8px' }}>
+                <SubTree>
+                    {kids.map(c => <TaskRow key={c.id} {...rest} k={c} sub features={features} selected={false} checked={undefined} onCheck={undefined} />)}
+                    {canSub && <QuickSub parent={k} autoOpen={adding} onDone={() => setAdding(false)} onAdded={() => { setAdding(false); onSubAdded?.(); }} />}
+                </SubTree>
+            </Box>}
+        </Box>
+    );
+};
+
+/** «טופל»: what was done; a ticket that is still open may close with it (the normal close — only its owner, «איך נסגרה») */
+export const ResolveDialog: React.FC<{ k: SvcTask; closeCodes: Record<string, string>; onClose: () => void; onDone: (k: SvcTask) => void }> = ({ k, closeCodes, onClose, onDone }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [note, setNote] = useState('');
+    const canClose = !!k.ticket && !k.ticket.closed;
+    const [close, setClose] = useState(canClose);
+    const [code, setCode] = useState('solved' in closeCodes ? 'solved' : Object.keys(closeCodes)[0] || 'solved');
+    const [busy, setBusy] = useState(false);
+    const go = async () => {
+        setBusy(true);
+        try {
+            const x = await api.svcTaskResolve(k.id, { note, close_ticket: canClose && close, close_code: code });
+            enqueueSnackbar(canClose && close ? `המשימה טופלה והקריאה ${k.ticket!.docno} נסגרה` : 'המשימה טופלה ועברה לארכיון', { variant: 'success' });
+            onDone(x);
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 9000 }); } finally { setBusy(false); }
+    };
+    return (
+        <SvcActionDialog open title="טופל" docno={k.ticket?.docno} confirm={canClose && close ? 'טופל וסגירת הקריאה' : 'טופל'} tone="success" busy={busy}
+            testid="svc-task-resolve-dialog" description={`«${k.title}» עוברת לארכיון «משימות» — היא לא נמחקת.`} onClose={onClose} onConfirm={go}>
+            <TextField size="small" label="מה נעשה (לא חובה)" multiline minRows={2} value={note} onChange={e => setNote(e.target.value)} inputProps={{ maxLength: 4000, 'data-testid': 'svc-task-note' }} />
+            {canClose && <>
+                <FormControlLabel control={<Checkbox checked={close} onChange={e => setClose(e.target.checked)} data-testid="svc-task-close-ticket" />}
+                    label={`לסגור גם את הקריאה ${k.ticket!.docno}`} />
+                {close && <TextField select size="small" label="איך נסגרה" value={code} onChange={e => setCode(e.target.value)} inputProps={{ 'data-testid': 'svc-task-close-code' }}>
+                    {Object.entries(closeCodes).map(([c, l]) => <MenuItem key={c} value={c}>{l}</MenuItem>)}
+                </TextField>}
+                {close && <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>הסגירה כמו מכרטיס הקריאה: רק מי שהקריאה אצלו, ול-Priority נשלח «סוג קריאה» לפי «איך נסגרה».</Typography>}
+            </>}
+        </SvcActionDialog>
+    );
+};
+
+export const CancelDialog: React.FC<{ k: SvcTask; onClose: () => void; onDone: (k: SvcTask) => void }> = ({ k, onClose, onDone }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [reason, setReason] = useState('');
+    const [busy, setBusy] = useState(false);
+    const go = async () => {
+        setBusy(true);
+        try { onDone(await api.svcTaskCancel(k.id, reason)); enqueueSnackbar('המשימה בוטלה (נשמרת בארכיון)', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    return (
+        <SvcActionDialog open title="ביטול המשימה" docno={k.ticket?.docno} confirm="ביטול המשימה" busy={busy} testid="svc-task-cancel-dialog"
+            description="המשימה לא נמחקת — היא עוברת לארכיון כ«בוטלה», עם הסיבה." onClose={onClose} onConfirm={go}>
+            <TextField size="small" label="למה (לא חובה)" value={reason} onChange={e => setReason(e.target.value)} inputProps={{ maxLength: 4000, 'data-testid': 'svc-task-cancel-reason' }} />
+        </SvcActionDialog>
+    );
+};
+
+type Person = { id: string; name: string; access: boolean };
+
+/** a checklist being edited (the form, a template, a recurring task, the task's window): add, tick, remove */
+export const ChecklistEditor: React.FC<{ items: SvcTaskCheck[]; onChange: (items: SvcTaskCheck[]) => void; tick?: boolean; disabled?: boolean }> = ({ items, onChange, tick, disabled }) => {
+    const [text, setText] = useState('');
+    const add = () => {
+        const t = text.trim();
+        if (!t) return;
+        onChange([...items, { id: Math.random().toString(36).slice(2, 12), text: t, done: false, by: null, at: null }]);
+        setText('');
+    };
+    return (
+        <Box data-testid="svc-task-checklist">
+            {items.map((it, i) => (
+                <Box key={it.id} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }} data-testid="svc-task-check-item">
+                    {tick && <Checkbox size="small" checked={it.done} disabled={disabled} onChange={e => onChange(items.map((x, j) => (j === i ? { ...x, done: e.target.checked } : x)))}
+                        inputProps={{ 'aria-label': it.text }} sx={{ p: 0.5 }} />}
+                    <Typography sx={{ flex: 1, fontSize: 13.5, textDecoration: it.done ? 'line-through' : 'none', color: it.done ? 'text.secondary' : 'text.primary' }}>{it.text}
+                        {it.done && it.by && <Typography component="span" sx={{ fontSize: 11.5, color: 'text.secondary' }}> · {it.by}</Typography>}</Typography>
+                    {!disabled && <IconButton size="small" aria-label={`הסרת ${it.text}`} onClick={() => onChange(items.filter((_, j) => j !== i))}><CloseIcon sx={{ fontSize: 16 }} /></IconButton>}
+                </Box>
+            ))}
+            {!disabled && <Box sx={{ display: 'flex', gap: 1, mt: 0.5 }}>
+                <TextField size="small" placeholder="פריט ברשימת התיוג" value={text} onChange={e => setText(e.target.value)} sx={{ flex: 1 }}
+                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} inputProps={{ maxLength: 300, 'data-testid': 'svc-task-check-new' }} />
+                <Button size="small" startIcon={<AddIcon />} onClick={add} disabled={!text.trim()} data-testid="svc-task-check-add">הוספה</Button>
+            </Box>}
+        </Box>
+    );
+};
+
+const toChecks = (items: SvcTaskCheck[]) => items.map(i => ({ ...i, done: false, by: null, at: null }));
+
+/** a new task (`task` empty) or editing one: title, description, any active user of the portal, until when, priority; on create — a
+ *  template, a ticket, a checklist; `companyId` («תיק לקוח») / `parentId` (a sub-task) are fixed by where it is made */
+export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyId?: string; parentId?: number; parentTitle?: string; checklists?: boolean;
+    templates?: boolean; onClose: () => void; onSaved: (k: SvcTask) => void }> = ({ task, docno, companyId, parentId, parentTitle, checklists = true, templates = true, onClose, onSaved }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
+    const [people, setPeople] = useState<Person[]>([]);
+    const [tpls, setTpls] = useState<SvcTaskTemplate[]>([]);
+    const [f, setF] = useState({ title: task?.title || '', description: task?.description || '', assignee_id: task?.assigned_id || '',
+        due_at: task?.due_at ? localInput(new Date(task.due_at)) : '', priority: task?.priority || 'normal', docno: docno || '' });
+    const [checks, setChecks] = useState<SvcTaskCheck[]>([]);
+    const [busy, setBusy] = useState(false);
+    useEffect(() => { api.svcTaskPeople().then(setPeople).catch(() => setPeople([])); }, []);
+    useEffect(() => {
+        if (task || !templates) return;
+        api.svcTaskTemplates().then(r => setTpls(r.enabled ? r.items.filter(x => x.active) : [])).catch(() => setTpls([]));
+    }, [task, templates]);
+    const who = people.find(p => p.id === f.assignee_id) || null;
+    const applyTpl = (id: string) => {
+        const x = tpls.find(t => String(t.id) === id);
+        if (!x) return;
+        setF({ ...f, title: x.title, description: x.description || '', priority: x.priority, assignee_id: x.assignee_id || f.assignee_id,
+            due_at: x.due_hours ? localInput(new Date(Date.now() + x.due_hours * 3600_000)) : f.due_at });
+        setChecks(toChecks(x.checklist || []));
+    };
+    const save = async () => {
+        setBusy(true);
+        const body: SvcTaskIn = { title: f.title, description: f.description || null, assignee_id: f.assignee_id || null,
+            due_at: f.due_at ? new Date(f.due_at).toISOString() : null, priority: f.priority };
+        try {
+            const k = task ? await api.svcTaskEdit(task.id, body)
+                : await api.svcTaskCreate({ ...body, docno: f.docno.trim() || undefined, company_id: companyId, parent_id: parentId ?? null,
+                    checklist: checks.length ? checks.map(c => c.text) : undefined });
+            enqueueSnackbar(task ? 'המשימה נשמרה' : 'המשימה נוצרה', { variant: 'success' });
+            onSaved(k);
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    return (
+        <SvcActionDialog open title={task ? 'עריכת משימה' : parentId ? 'תת-משימה חדשה' : 'משימה חדשה'} confirm={task ? 'שמירה' : 'יצירת המשימה'} busy={busy} disabled={!f.title.trim()}
+            testid="svc-task-form" onClose={onClose} onConfirm={save} description={parentTitle ? `תחת «${parentTitle}»` : undefined}>
+            {!task && tpls.length > 0 && <TextField select size="small" label="מתבנית (לא חובה)" value="" onChange={e => applyTpl(e.target.value)} inputProps={{ 'data-testid': 'svc-task-form-tpl' }}>
+                {tpls.map(x => <MenuItem key={x.id} value={String(x.id)}>{x.name}</MenuItem>)}
+            </TextField>}
+            <TextField size="small" label="מה לעשות" value={f.title} onChange={e => setF({ ...f, title: e.target.value })} autoFocus required inputProps={{ maxLength: 300, 'data-testid': 'svc-task-form-title' }} />
+            <TextField size="small" label="תיאור" multiline minRows={2} maxRows={8} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} inputProps={{ maxLength: 4000, 'data-testid': 'svc-task-form-desc' }} />
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+            <Autocomplete size="small" options={people} value={who} getOptionLabel={p => p.name} isOptionEqualToValue={(a, b) => a.id === b.id} sx={{ flex: 1 }}
+                onChange={(_, v) => setF({ ...f, assignee_id: v?.id || '' })}
+                renderOption={(props, p) => <li {...props} key={p.id}>{p.name}{!p.access && <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', ml: 1 }}> · בלי «קריאות שירות»</Typography>}</li>}
+                renderInput={p => <TextField {...p} label="למי (ריק — בלי אחראי)" inputProps={{ ...p.inputProps, 'data-testid': 'svc-task-form-who' }} />} />
+            {user && f.assignee_id !== user.id && people.some(p => p.id === user.id) && <Button size="small" variant="outlined" onClick={() => setF({ ...f, assignee_id: user.id })}
+                data-testid="svc-task-form-me" sx={{ whiteSpace: 'nowrap' }}>אליי</Button>}
+            </Box>
+            {who && !who.access && <Alert severity="info" sx={{ py: 0 }}>ל{who.name} אין גישה ל«קריאות שירות» — הוא יראה את המשימה בפעמון ובדף «משימות» (רק את שלו).</Alert>}
+            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: '1fr 1fr' }}>
+                <TextField size="small" type="datetime-local" label="עד מתי (לא חובה)" value={f.due_at} onChange={e => setF({ ...f, due_at: e.target.value })} InputLabelProps={{ shrink: true }}
+                    inputProps={{ 'data-testid': 'svc-task-form-due' }} />
+                <TextField select size="small" label="עדיפות" value={f.priority} onChange={e => setF({ ...f, priority: e.target.value as 'normal' | 'high' })}>
+                    <MenuItem value="normal">רגילה</MenuItem><MenuItem value="high">גבוהה</MenuItem>
+                </TextField>
+            </Box>
+            {!task && !companyId && !parentId && <TextField size="small" label="מספר קריאה (לא חובה)" value={f.docno} onChange={e => setF({ ...f, docno: e.target.value })}
+                inputProps={{ dir: 'ltr', maxLength: 16, 'data-testid': 'svc-task-form-docno' }} helperText="המשימה תופיע גם בכרטיס הקריאה, ו«טופל» יוכל לסגור אותה" />}
+            {!task && checklists && <Box>
+                <Typography sx={{ fontSize: 13, fontWeight: 600, mb: 0.5 }}>רשימת תיוג (לא חובה)</Typography>
+                <ChecklistEditor items={checks} onChange={setChecks} />
+            </Box>}
+        </SvcActionDialog>
+    );
+};

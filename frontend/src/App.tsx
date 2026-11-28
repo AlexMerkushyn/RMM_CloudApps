@@ -10,6 +10,7 @@ import { LoginPage } from './pages/LoginPage';
 import FeedbackButton from './components/Feedback/FeedbackButton';
 import { CallWatcher } from './components/Telephony/CallWatcher';
 import { SvcAssignWatcher } from './components/ServiceCalls/SvcAssignWatcher';
+import { SvcReminderWatcher } from './components/ServiceCalls/SvcReminderWatcher';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { RequireAuth, HomeRedirect } from './components/RequireAuth';
@@ -37,6 +38,7 @@ const ServiceCallsPage = React.lazy(() => import('./pages/ServiceCallsPage'));
 const ServiceCallsBoardsPage = React.lazy(() => import('./pages/ServiceCallsBoardsPage'));
 const ServiceCallsDashboardPage = React.lazy(() => import('./pages/ServiceCallsDashboardPage'));
 const ServiceCallsMyDayPage = React.lazy(() => import('./pages/ServiceCallsMyDayPage'));
+const ServiceCallsTasksPage = React.lazy(() => import('./pages/ServiceCallsTasksPage'));
 const ServiceCallsAgreementsPage = React.lazy(() => import('./pages/ServiceCallsAgreementsPage'));
 const ServiceCallsReportsPage = React.lazy(() => import('./pages/ServiceCallsReportsPage'));
 const ServiceCallPage = React.lazy(() => import('./pages/ServiceCallPage'));
@@ -170,6 +172,8 @@ function App() {
                       <Route path="/service-calls/ticket/:docno" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallPage /></RequireAuth>} />
                       <Route path="/service-calls/boards" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsBoardsPage /></RequireAuth>} />
                       <Route path="/service-calls/dashboard" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsDashboardPage /></RequireAuth>} />
+                      {/* «משימות» (owner 2026-11-28): every signed-in user — a task may go to anyone; the page scopes itself */}
+                      <Route path="/service-calls/tasks" element={<RequireAuth module="service_calls"><ServiceCallsTasksPage /></RequireAuth>} />
                       <Route path="/service-calls/my-day" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsMyDayPage /></RequireAuth>} />
                       <Route path="/service-calls/agreements" element={<RequireAuth permission="service_calls.agreements" module="service_calls"><ServiceCallsAgreementsPage /></RequireAuth>} />
                       <Route path="/service-calls/reports" element={<RequireAuth permission="service_calls.reports" module="service_calls"><ServiceCallsReportsPage /></RequireAuth>} />
@@ -192,6 +196,7 @@ function App() {
                 <FeedbackButton />
                 <CallWatcher />
                 <SvcAssignWatcher />
+                <SvcReminderWatcher />
                </HelpGate>
               </SettingsProvider>
             </AuthProvider>

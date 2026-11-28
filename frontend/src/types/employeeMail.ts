@@ -6,4 +6,4 @@ export interface EmployeeMailTemplate { id: string; name: string; subject: strin
 export interface MailRecipientPlan { id: string; name: string; email: string; ok: boolean; reason: string | null; subject?: string; html?: string; missing?: string[] }
 export interface MailPreview { recipients: MailRecipientPlan[]; uses_password: boolean; can_send: number }
 export interface MailSendResult { sent: number; failed: number; skipped: number; results: { id: string; name: string; email: string; ok: boolean; skipped: boolean; reason: string | null }[] }
-export interface MailBody { employee_ids: string[]; subject: string; body: string; attachments: { type: string; id: string }[]; template_id?: string | null }
+export interface MailBody { employee_ids: string[]; subject: string; body: string; attachments: { type: string; id: string }[]; template_id?: string | null; signature?: boolean }

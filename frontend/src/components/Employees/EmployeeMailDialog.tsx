@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, List, ListItem,
+    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, List, ListItem,
     ListItemText, Paper, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
@@ -56,6 +56,7 @@ export function EmployeeMailDialog({ open, companyId, recipients, onClose, onSen
     const [preview, setPreview] = useState<MailPreview | null>(null);
     const [shown, setShown] = useState(0);
     const [result, setResult] = useState<MailSendResult | null>(null);
+    const [withSig, setWithSig] = useState(true);              // «חתימה למיילים» of the sender (owner 2026-11-28)
     const [saveName, setSaveName] = useState<string | null>(null);
     const editor = useRef<RichTextEditorHandle>(null);
     const subjectRef = useRef<HTMLInputElement>(null);
@@ -109,7 +110,7 @@ export function EmployeeMailDialog({ open, companyId, recipients, onClose, onSen
         catch (e) { enqueueSnackbar(apiErrorText(e, 'מחיקת התבנית נכשלה'), { variant: 'error' }); }
     };
 
-    const payload = () => ({ employee_ids: recipients.map(r => r.id), subject: subject.trim(), body, attachments: refs(), template_id: template?.id || null });
+    const payload = () => ({ employee_ids: recipients.map(r => r.id), subject: subject.trim(), body, attachments: refs(), template_id: template?.id || null, signature: withSig });
     const goPreview = async () => {
         setBusy(true);
         try { const p = await api.mailPreview(companyId, payload()); setPreview(p); setShown(Math.max(0, p.recipients.findIndex(r => r.ok))); setStep('preview'); }
@@ -161,6 +162,10 @@ export function EmployeeMailDialog({ open, companyId, recipients, onClose, onSen
                         <Box onFocus={() => { lastFocus.current = 'body'; }}>
                             <RichTextEditor ref={editor} key={editorKey} value={body} onChange={setBody} minHeight={220} onError={m => enqueueSnackbar(m, { variant: 'error' })} />
                         </Box>
+                        <Tooltip title="החתימה שהוגדרה ב«הפרופיל שלי» תתווסף בסוף המייל (אם הוגדרה)">
+                            <FormControlLabel sx={{ mt: -1 }} control={<Checkbox size="small" checked={withSig} onChange={e => setWithSig(e.target.checked)} data-testid="mail-signature" />}
+                                label={<Typography variant="body2">לצרף את החתימה שלי</Typography>} />
+                        </Tooltip>
                         <Box>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                                 <Typography variant="body2" fontWeight={600}>קבצים מצורפים</Typography>

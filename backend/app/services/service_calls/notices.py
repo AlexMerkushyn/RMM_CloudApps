@@ -24,6 +24,7 @@ from app.models.company import Company
 from app.models.employee import Employee
 from app.models.service_calls import SvcEvent, SvcNotice, SvcSettings, SvcSurvey, SvcTicket
 from app.models.user import User
+from app.services import mail_signature
 from app.services.service_calls import settings as cfg
 from app.services.service_calls.actions import ActionError
 
@@ -73,30 +74,34 @@ async def preview(db: AsyncSession, t: SvcTicket, user: User) -> dict:
     else:
         body = (f"שלום{(' ' + first) if first else ''},\n\nעדכון לגבי הקריאה שלך «{(t.details or '').strip()}»: "
                 f"{cfg.STATES.get(t.state, t.state)}.\n\nתודה,\nצוות התמיכה")
+    sig = await mail_signature.get(db, user.id)
+    if mail_signature.is_set(sig):              # owner 2026-11-28: the personal signature closes the e-mail instead of «צוות התמיכה»
+        body = body.replace("\n\nתודה,\nצוות התמיכה", "\n\nתודה,")
     sv = (await db.execute(select(SvcSurvey).where(SvcSurvey.ticket_id == t.id))).scalars().first()
     return {"enabled": opt["notify"]["enabled"], "to": await recipient(db, t), "subject": subject, "body": body,
+            "signature": mail_signature.out(sig)["preview"],
             "company": co.name if co else None, "can_send": await can_send(db, t, user),
             "survey_possible": bool(opt["survey"]["enabled"] and closed and not (sv and sv.answered_at)),
             "survey_days": opt["survey"]["days"]}
 
 
-def render_html(body: str, survey_url: Optional[str]) -> str:
+def render_html(body: str, survey_url: Optional[str], signature: str = "") -> str:
     text = "<br>".join(html.escape(line) for line in body.splitlines())
     link = ""
     if survey_url:
         u = html.escape(survey_url, quote=True)
         link = (f'<p style="margin-top:24px">נשמח לשמוע איך היה השירות — שאלה אחת, פחות מדקה:</p>'
                 f'<p><a href="{u}" style="display:inline-block;padding:10px 18px;background:#1976d2;color:#fff;border-radius:6px;text-decoration:none">דירוג השירות</a></p>')
-    return f'<div dir="rtl" style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6">{text}{link}</div>'
+    return f'<div dir="rtl" style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6">{text}{signature}{link}</div>'
 
 
-async def _deliver(db: AsyncSession, to: str, subject: str, html_body: str) -> None:
+async def _deliver(db: AsyncSession, to: str, subject: str, html_body: str, attachments: Optional[list] = None) -> None:
     """The system outgoing mail (tests replace this function)."""
     from app.services import system_mail
     from app.services.domain_email_service import send_html
     if not system_mail.is_server(await system_mail.system_config(db)):
         raise ActionError(503, "הדואר היוצא של המערכת לא מוגדר (ניהול ← דואר יוצא)")
-    ok, err = await send_html(await system_mail.system_smtp(db), [to], subject, html_body)
+    ok, err = await send_html(await system_mail.system_smtp(db), [to], subject, html_body, attachments=attachments or None)
     if not ok:                                 # send_html reports a failure instead of raising (found 2026-11-28)
         raise RuntimeError(err or "השליחה נכשלה")
 
@@ -136,7 +141,9 @@ async def send(db: AsyncSession, t: SvcTicket, user: User, subject: str, body: s
         url = f"{opt['survey']['public_url']}/survey/{token}"
     n = SvcNotice(ticket_id=t.id, to_email=to, subject=subject, body=body, survey_id=sv.id if sv else None, state="sent", sent_by=user.id)
     try:
-        await (deliver or _deliver)(db, to, subject, render_html(body, url))
+        sig = await mail_signature.for_mail(db, user)          # «חתימה למיילים» of who sends (owner 2026-11-28)
+        await (deliver or _deliver)(db, to, subject, render_html(body, url, sig.html if sig else ""),
+                                    **({"attachments": sig.attachments} if sig and sig.attachments else {}))
     except ActionError:
         await db.rollback()
         raise
@@ -185,20 +192,21 @@ def reply_subject(t: SvcTicket) -> str:
     return f"[{t.docno}] {details or 'קריאת שירות'}"[:SUBJECT_MAX]
 
 
-def reply_html(t: SvcTicket, text: str, name: str) -> str:
-    body = f"{text.strip()}\n\nבברכה,\n{name}" if name else text.strip()
+def reply_html(t: SvcTicket, text: str, name: str, signature: str = "") -> str:
+    """With the sender's own signature (owner 2026-11-28) it replaces «בברכה, <name>»."""
+    body = f"{text.strip()}\n\nבברכה,\n{name}" if name and not signature else text.strip()
     foot = (f'<p style="margin-top:24px;color:#64748b;font-size:13px">להמשך הטיפול אפשר להשיב למייל הזה — התשובה תצורף לקריאה '
             f'<bdi dir="ltr">{html.escape(t.docno)}</bdi>. נא לא לשנות את מספר הקריאה בנושא.</p>')
-    return render_html(body, None).replace("</div>", foot + "</div>", 1)
+    return render_html(body, None, signature)[:-len("</div>")] + foot + "</div>"
 
 
-async def _deliver_reply(db: AsyncSession, to: str, subject: str, html_body: str, reply_to: str, files: list) -> None:
+async def _deliver_reply(db: AsyncSession, to: str, subject: str, html_body: str, reply_to: str, files: list, inline: Optional[list] = None) -> None:
     """The system outgoing mail with Reply-To and the reply's files (tests replace this function). A failure raises."""
     import mimetypes
     from app.services import system_mail
     from app.services.domain_email_service import MailAttachment, send_html
     atts = [MailAttachment(filename=n or "file", content=d, mime_type=mimetypes.guess_type(n or "")[0] or "application/octet-stream")
-            for n, d in files]
+            for n, d in files] + list(inline or [])
     ok, err = await send_html(await system_mail.system_smtp(db), [to], subject, html_body, attachments=atts or None, reply_to=reply_to)
     if not ok:
         raise RuntimeError(err or "השליחה נכשלה")
@@ -212,7 +220,9 @@ async def reply_mail(db: AsyncSession, t: SvcTicket, user: User, text: str, file
     subject = reply_subject(t)
     n = SvcNotice(ticket_id=t.id, to_email=info["to"], subject=subject, body=(text or "").strip()[:BODY_MAX] or "(קבצים)", state="sent", sent_by=user.id)
     try:
-        await _deliver_reply(db, info["to"], subject, reply_html(t, text or "", display_name(user)), info["reply_to"], files or [])
+        sig = await mail_signature.for_mail(db, user)          # «חתימה למיילים» (owner 2026-11-28)
+        await _deliver_reply(db, info["to"], subject, reply_html(t, text or "", display_name(user), sig.html if sig else ""), info["reply_to"],
+                             files or [], **({"inline": sig.attachments} if sig and sig.attachments else {}))
     except Exception as e:                    # recorded, never retried by itself
         n.state, n.error = "failed", f"{type(e).__name__}: {str(e)[:300]}"
     db.add(n)

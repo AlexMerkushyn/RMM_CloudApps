@@ -2,6 +2,7 @@
  * «עדכון ללקוח» and the survey on the ticket page (stage 5c-3, options; owner 2026-11-21: by hand only, e-mail, the technician edits and
  * sends). The text is prepared by the server (GET …/notice), edited here and sent only by «שליחה» — to the contact's e-mail in «עובדים».
  * A closed ticket may carry the satisfaction-survey link. The sent notices and the survey's answer are listed under it.
+ * Owner 2026-11-28: «תבנית» fills the text from the module's templates; the sender's «חתימה למיילים» closes the e-mail (shown here).
  */
 import React, { useState } from 'react';
 import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Paper, TextField, Typography, Tooltip } from '@mui/material';
@@ -11,6 +12,7 @@ import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcNoticePreview, SvcTicketCard } from '../../types/serviceCalls';
 import { dt } from './svcTicketUtil';
+import { SignaturePreview, TemplatePick } from './SvcComposer';
 
 export const NoticePanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -66,7 +68,9 @@ export const NoticePanel: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard
                     {pv && !pv.to && <Alert severity="warning" sx={{ mb: 1 }}>לאיש הקשר אין מייל ב«עובדים» — מוסיפים אותו שם, ואז שולחים.</Alert>}
                     {pv?.to && <Typography variant="body2" sx={{ mb: 1 }}>אל: <bdi dir="ltr">{pv.to}</bdi> (איש הקשר ב«עובדים»)</Typography>}
                     <TextField fullWidth size="small" label="נושא" value={subject} onChange={e => setSubject(e.target.value)} sx={{ my: 1 }} inputProps={{ maxLength: 200, 'data-testid': 'svc-notice-subject' }} />
+                    <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1 }}><TemplatePick outlined templates={t.templates || []} onPick={setBody} testId="svc-notice-template" /></Box>
                     <TextField fullWidth multiline minRows={6} label="הטקסט" value={body} onChange={e => setBody(e.target.value)} inputProps={{ maxLength: 5000, 'data-testid': 'svc-notice-body' }} />
+                    {pv && <SignaturePreview html={pv.signature ?? ''} fallback="בלי חתימה משלך — המייל נחתם בטקסט שלמעלה" />}
                     {pv?.survey_possible && <FormControlLabel sx={{ mt: 1 }} control={<Checkbox checked={survey} onChange={e => setSurvey(e.target.checked)} />}
                         label={`לצרף סקר שביעות רצון (קישור, בתוקף ${pv.survey_days} ימים)`} />}
                     <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>

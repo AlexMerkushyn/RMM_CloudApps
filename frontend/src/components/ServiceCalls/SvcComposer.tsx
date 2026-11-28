@@ -6,7 +6,9 @@
  * tabs on the ticket page. The same API as before: a reply is `POST …/reply` (written to Priority through the outbox), a note `POST
  * …/notes` with its mentions (stays in the portal). No browser confirm any more — the hint line says it.
  * «שליחה כמייל ללקוח» (owner 2026-11-28): the reply also by e-mail to the contact's address in «עובדים» — asked once more with the
- * address; the customer's answer comes back through Mail2Priority (backend notices.reply_mail).
+ * address; the customer's answer comes back through Mail2Priority (backend notices.reply_mail). Owner 2026-11-28: the confirm shows the
+ * sender's «חתימה למיילים» (from «הפרופיל שלי») that closes the e-mail, and «תבנית» is always there for a reply (the templates of
+ * «הגדרות» → «תבניות»; none yet → a hint where to add them).
  * Who may: a reply — only the ticket's owner while it is open in Priority (otherwise a grey line says why, with «קח אליי» when nobody has
  * it); a note — everyone who works on tickets.
  */
@@ -43,6 +45,7 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
     const [files, setFiles] = useState<File[]>([]);          // attached to the reply → the ticket's attachments in Priority (owner 2026-11-25)
     const [byMail, setByMail] = useState(false);            // «שליחה כמייל ללקוח» (owner 2026-11-28) — asked again with the address
     const [confirm, setConfirm] = useState(false);
+    const [sigHtml, setSigHtml] = useState<string | null>(null);   // the confirm's preview of «חתימה למיילים» ('' = none)
     const pick = useRef<HTMLInputElement>(null);
     if (!t.can_work) return null;
     const closed = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
@@ -91,7 +94,11 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
     };
     const mail = t.notify?.reply_mail;
     const mailWhy = mail ? mail.why : 'לא זמין';
-    const onSend = () => (!note && byMail && !mailWhy ? setConfirm(true) : send());
+    const askMail = () => {
+        setConfirm(true); setSigHtml(null);
+        api.mySignature().then(sg => setSigHtml(sg.preview || '')).catch(() => setSigHtml(''));
+    };
+    const onSend = () => (!note && byMail && !mailWhy ? askMail() : send());
     const pickPeople = async (el: HTMLElement) => {
         setAt(el);
         if (!people) { try { setPeople(await api.svcPeople()); } catch { setPeople([]); } }
@@ -143,13 +150,7 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
                     </Box>}
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.75, py: 0.5, borderTop: 1, borderColor: note ? '#FFE082' : SVC.rowLine, bgcolor: note ? 'transparent' : SVC.elevated }}>
                         {!note && <DraftButton t={t} onDraft={d => setText(x => ({ ...x, reply: d }))} />}
-                        {!note && !!t.templates?.length && (
-                            <TextField select size="small" variant="standard" value="" onChange={e => { const tp = t.templates.find(x => String(x.id) === e.target.value); if (tp) set(tp.text); }}
-                                SelectProps={{ displayEmpty: true, renderValue: () => 'תבנית', disableUnderline: true } as object} sx={{ minWidth: 76, '& .MuiSelect-select': { fontSize: 13, color: 'text.secondary', py: 0.25 } }}
-                                inputProps={{ 'data-testid': 'svc-reply-template' }}>
-                                {t.templates.map(tp => <MenuItem key={tp.id} value={String(tp.id)}>{tp.title}</MenuItem>)}
-                            </TextField>
-                        )}
+                        {!note && <TemplatePick templates={t.templates || []} onPick={set} testId="svc-reply-template" />}
                         {!note && <>
                             <input ref={pick} type="file" hidden multiple accept={REPLY_ACCEPT} data-testid="svc-reply-file-input" onChange={e => addFiles(e.target.files)} />
                             <Tooltip title={`צירוף קבצים לתשובה — יצורפו לקריאה ב-Priority (עד ${REPLY_MAX_FILES}, ${REPLY_MAX_MB}MB כל אחד)`}>
@@ -179,6 +180,7 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
                     <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
                         התשובה תתווסף לקריאה ב-Priority כרגיל, ותישלח גם במייל{files.length ? ' עם הקבצים' : ''}. בנושא המייל יופיע מספר הקריאה — אם הלקוח ישיב, התשובה תצורף לקריאה ותופיע בהתכתבות.
                     </Typography>
+                    <SignaturePreview html={sigHtml} />
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setConfirm(false)}>ביטול</Button>
@@ -193,3 +195,26 @@ export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onM
         </Box>
     );
 };
+
+/** «תבנית» (the templates of «הגדרות» → «תבניות», filled with the ticket's details by the server) — for a reply and «עדכון ללקוח»;
+ *  none yet → one disabled line saying where to add them (owner 2026-11-28). */
+export const TemplatePick: React.FC<{ templates: { id: number; title: string; text: string }[]; onPick: (text: string) => void; testId: string; outlined?: boolean }> = ({ templates, onPick, testId, outlined }) => (
+    <TextField select size="small" variant={outlined ? 'outlined' : 'standard'} value="" label={outlined ? 'תבנית' : undefined}
+        onChange={e => { const tp = templates.find(x => String(x.id) === e.target.value); if (tp) onPick(tp.text); }}
+        SelectProps={{ displayEmpty: !outlined, renderValue: () => (outlined ? '' : 'תבנית'), ...(outlined ? {} : { disableUnderline: true }) } as object}
+        sx={outlined ? { minWidth: 180 } : { minWidth: 76, '& .MuiSelect-select': { fontSize: 13, color: 'text.secondary', py: 0.25 } }}
+        inputProps={{ 'data-testid': testId }}>
+        {templates.map(tp => <MenuItem key={tp.id} value={String(tp.id)}>{tp.title}</MenuItem>)}
+        {!templates.length && <MenuItem value="" disabled sx={{ whiteSpace: 'normal', maxWidth: 280, fontSize: 13 }}>אין תבניות פעילות — מוסיפים ב«ניהול» ← «מודולים ואינטגרציות» ← «קריאות שירות» ← «תבניות»</MenuItem>}
+    </TextField>
+);
+
+/** what closes the e-mail: the sender's «חתימה למיילים» — the server's own markup (escaped text, the picture as a data URI) */
+export const SignaturePreview: React.FC<{ html: string | null; fallback?: string }> = ({ html, fallback }) => (
+    <Box sx={{ mt: 1.5, p: 1.25, borderRadius: 2, bgcolor: SVC.elevated }} data-testid="svc-mail-signature">
+        <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 0.5 }}>החתימה שתתווסף למייל</Typography>
+        {html === null ? <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>…</Typography>
+            : html ? <Box sx={{ '& [data-signature]': { mt: '0 !important' } }} dangerouslySetInnerHTML={{ __html: html }} />
+                : <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>{fallback || '«בברכה,» ושמך'} — חתימה משלך מגדירים ב«הפרופיל שלי» ← «חתימה למיילים».</Typography>}
+    </Box>
+);

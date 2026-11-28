@@ -76,7 +76,7 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
                             </Box>
                         </Collapse>
                     </Box>
-                    <TicketTabs t={t} onCard={onCard} reload={reload} pad={{ px: 2 }} tab={tm.tab} onTab={tm.onTab} />
+                    <TicketTabs t={t} onCard={onCard} reload={reload} pad={{ px: 2 }} tab={tm.tab} onTab={tm.onTab} procTab />
                 </>}
             </Box>
             {ready && t.can_work && <Box sx={{ flexShrink: 0 }}><TicketComposer t={t} mode={tm.mode} onMode={tm.onMode} onCard={onCard} onSent={tm.onSent} footer /></Box>}

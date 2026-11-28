@@ -8,6 +8,7 @@
  * (`useSvcTicket`, owner 2026-11-23) and «רענון מ-Priority» reads the ticket from Priority now.
  * Owner 2026-11-24 («Service Calls v3»): the Priority status is in «פרטי הקריאה»; devices and calls are the tab «קשור»; one writing box
  * («תשובה ללקוח» / «הערה פנימית», `TicketComposer`) under the tabs — the same as at the bottom of the side panel.
+ * Owner 2026-11-28: every phone of the contact and «נהלי החברה» in the meta line; «המחשב של …» (ScreenConnect details) in the side column.
  */
 import React from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -25,6 +26,7 @@ import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 import { PriorityRefreshButton, TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from '../components/ServiceCalls/SvcTicketView';
 import { useSvcTicket, useTabAndMode } from '../components/ServiceCalls/useSvcTicket';
 import { TicketComposer } from '../components/ServiceCalls/SvcComposer';
+import { ContactComputers } from '../components/ServiceCalls/SvcDevices';
 import { cardSx } from '../components/ServiceCalls/svcStyle';
 
 const Section: React.FC<{ title?: string; children: React.ReactNode; testId?: string; sx?: object }> = ({ title, children, testId, sx }) => (
@@ -86,6 +88,7 @@ const ServiceCallPage: React.FC = () => {
                     </Box>
                     <Box sx={{ minWidth: 0 }}>
                         <Section title="פרטי הקריאה" testId="svc-details"><TicketDetailsGrid t={t} /></Section>
+                        <ContactComputers t={t} sx={cardSx} onReload={reload} />
                         <Section title="תוויות ומעקב">
                             <LabelsBar t={t} canWrite={canWrite} onCard={onCard} />
                             <FollowBar t={t} onCard={onCard} />

@@ -8,12 +8,13 @@ import { BOARD, avatarBg, initial } from './svcBoards';
 import { SVC } from './svcStyle';
 
 /** the four boards as one segmented control; the name of each tab is its label (the count is beside it) */
-export const BoardSeg: React.FC<{ tabs: { key: string; label: string; count?: number }[]; value: string; onChange: (k: string) => void }> = ({ tabs, value, onChange }) => (
-    <Box role="tablist" sx={{ display: 'inline-flex', gap: 0.5, p: 0.5, borderRadius: '10px', bgcolor: BOARD.segBg, flexShrink: 0, maxWidth: '100%', overflowX: 'auto' }} data-testid="svc-board-seg">
+export const BoardSeg: React.FC<{ tabs: { key: string; label: string; count?: number }[]; value: string; onChange: (k: string) => void; testid?: string; prefix?: string }> = (
+    { tabs, value, onChange, testid = 'svc-board-seg', prefix = 'svc-board-tab' }) => (
+    <Box role="tablist" sx={{ display: 'inline-flex', gap: 0.5, p: 0.5, borderRadius: '10px', bgcolor: BOARD.segBg, flexShrink: 0, maxWidth: '100%', overflowX: 'auto' }} data-testid={testid}>
         {tabs.map(t => {
             const on = t.key === value;
             return (
-                <ButtonBase key={t.key} role="tab" aria-selected={on} aria-label={t.label} onClick={() => onChange(t.key)} data-testid={`svc-board-tab-${t.key}`}
+                <ButtonBase key={t.key} role="tab" aria-selected={on} aria-label={t.label} onClick={() => onChange(t.key)} data-testid={`${prefix}-${t.key}`}
                     sx={{ height: 34, px: 1.5, gap: 0.75, borderRadius: '8px', fontSize: 14, whiteSpace: 'nowrap', color: on ? BOARD.ink : BOARD.sub, fontWeight: on ? 600 : 400,
                         bgcolor: on ? '#fff' : 'transparent', boxShadow: on ? '0 1px 3px rgba(13,31,53,0.12)' : 'none', '&:hover': { color: BOARD.ink } }}>
                     {t.label}

@@ -227,6 +227,16 @@ def env(app_client):
             # the database keeps tickets forever (migration r5u7w9y1a3c5) — only this session's own «SVT…» tickets go
             await db.execute(text("SET LOCAL svc.allow_ticket_delete = 'on'"))
             await db.execute(delete(SvcEvent).where(SvcEvent.ticket_id.in_(ids)))
+            from app.models.service_calls import SvcTask
+            await db.execute(delete(SvcTask).where(SvcTask.title.like("SVT%")))      # tasks without a ticket (kept forever — same switch)
+            # the other modules' tasks of the test company (task_sources) and the 2nd round's tables (owner 2026-11-28)
+            await db.execute(delete(SvcTask).where(SvcTask.company_id.in_(select(Company.id).where(Company.name.like(PREFIX + "%")))))
+            from app.models.service_calls import SvcTaskRecurrence, SvcTaskTemplate
+            await db.execute(delete(SvcTask).where(SvcTask.recurrence_id.in_(select(SvcTaskRecurrence.id).where(SvcTaskRecurrence.title.like("SVT%")))))
+            await db.execute(delete(SvcTaskRecurrence).where(SvcTaskRecurrence.title.like("SVT%")))
+            await db.execute(delete(SvcTaskTemplate).where(SvcTaskTemplate.name.like("SVT%")))
+            from app.models.domain import Domain
+            await db.execute(delete(Domain).where(Domain.url.like("svt-%")))
             await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
             from app.models.service_calls import SvcTemplate
             await db.execute(delete(SvcTemplate).where(SvcTemplate.title.like("SVT%")))
@@ -1647,10 +1657,11 @@ def test_checklists_procedures_actions(env, monkeypatch):
             await db.commit()
             return str(p.id)
     pid = c.portal.call(add_proc)
-    assert get("worker")["procedures"] == []
+    assert get("worker")["procedures"] == [] and get("worker")["procedures_access"] == "no_right"
+    assert get("lead")["procedures_access"] == "ok"
     assert c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["worker"], json={"procedure_id": pid}).status_code == 404
     procs = get("lead")["procedures"]
-    assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"]}]
+    assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"], "level": "other", "inherited": None}]
     card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": pid}).json()
     assert {"לכבות", "להחליף"} <= {k["title"] for k in card["tasks"]}
     # owner 2026-11-26: the main company's procedures too (the ticket's company is its child); an unrelated one's never
@@ -1674,6 +1685,10 @@ def test_checklists_procedures_actions(env, monkeypatch):
     try:
         mpid = c.portal.call(main_company, True)
         assert [x["title"] for x in get("lead")["procedures"]] == ["SVT החלפת טונר", "SVT נוהל של הראשית"]
+        # «נהלי החברה» on the ticket (owner 2026-11-28): the main company's name; the text on hover through the ticket company's route
+        assert get("lead")["procedures"][1]["inherited"] == PREFIX + "_main"
+        one = c.get(f"/api/companies/{env.cid}/work-procedures/{mpid}", headers=h["lead"]).json()
+        assert "<li>לדווח</li>" in one["content"] and one["inherited"]["company"] == PREFIX + "_main"
         card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": mpid}).json()
         assert "לדווח" in {k["title"] for k in card["tasks"]}
     finally:
@@ -2306,6 +2321,23 @@ def test_devices_in_tickets(env, monkeypatch):
     card = c.delete(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}", headers=h["worker"]).json()
     assert card["devices"]["linked"] == []
 
+    # owner 2026-11-28, 2nd round: the page's «המחשב של …» is always there — why it is empty, guesses by the logged-in user,
+    # the ScreenConnect computers tied to the ticket
+    st = c.get("/api/service-calls/tickets/SVT26000181", headers=h["devs"]).json()["devices"]["computers"]
+    assert st["why"] == "no_employee" and [m["key"] for m in st["ticket"]] == ["svt-sess-1"] and st["ticket"][0]["details"]["machine_name"] == "SVT-LAPTOP"
+    assert c.get("/api/service-calls/tickets/SVT26000181", headers=h["worker"]).json()["devices"]["computers"]["why"] == "no_right"
+    async def guess_emp():
+        from sqlalchemy import select as sel
+        from app.models.employee import Employee
+        from app.models.service_calls import SvcTicket
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=uuid_of(env.cid), full_name="דנה מנחשת SVT", username="dana", source="manual")
+            db.add(e); await db.flush()
+            (await db.execute(sel(SvcTicket).where(SvcTicket.docno == "SVT26000181"))).scalar_one().employee_id = e.id
+            await db.commit()
+    c.portal.call(guess_emp)
+    st = c.get("/api/service-calls/tickets/SVT26000181", headers=h["devs"]).json()["devices"]["computers"]
+    assert st["why"] == "no_link" and [m["key"] for m in st["guesses"]] == ["svt-sess-1"], st
     # owner 2026-11-28: the contact's own ScreenConnect computers («עובדים» → «מחשבים») come with the card, untied — only with
     # the ScreenConnect right; one tied to the ticket is marked
     async def contact():
@@ -2324,8 +2356,39 @@ def test_devices_in_tickets(env, monkeypatch):
     mine = card["devices"]["employee"]
     assert [(m["key"], m["name"], m["status"], m["linked"], m["removed"]) for m in mine] == [("svt-sess-1", "SVT-LAPTOP", "online", False, False)], mine
     assert c.get("/api/service-calls/tickets/SVT26000182", headers=h["worker"]).json()["devices"]["employee"] == []   # no ScreenConnect right
+    # the ticket page's «מחשב» block (owner 2026-11-28): the details of our copy only
+    det = mine[0]["details"]
+    assert det["machine_name"] == "SVT-LAPTOP" and det["user"] == "ALPHA\\dana" and det["serial"] == "SVT-SER-2" and "notes" not in det
     card = c.post("/api/service-calls/tickets/SVT26000182/devices", headers=h["devs"], json={"source": "sc", "key": "svt-sess-1"}).json()
     assert card["devices"]["employee"][0]["linked"]
+    # every phone of the contact (owner 2026-11-28): mobile, the ticket's, work, the company's own «טלפון» fields — each number once
+    async def phones(on: bool):
+        from sqlalchemy import select as sel
+        from app.models.company import Company
+        from app.models.employee import Employee
+        from app.models.service_calls import SvcTicket
+        async with AsyncSessionLocal() as db:
+            co = await db.get(Company, uuid_of(env.cid))
+            t = (await db.execute(sel(SvcTicket).where(SvcTicket.docno == "SVT26000182"))).scalar_one()
+            if not on:
+                co.employee_settings = phones.saved
+                await db.commit()
+                return
+            phones.saved = co.employee_settings
+            co.employee_settings = {"custom_fields": ["טלפון בבית", "טלפון נוסף"]}
+            e = await db.get(Employee, t.employee_id)
+            e.mobile_phone, e.work_phone = "050-1112233", "03-7654321"
+            e.extra_data = {"טלפון בבית": "08-9998877", "טלפון נוסף": "+972-50-111-2233"}
+            t.contact_phone = "03-7654321"
+            await db.commit()
+    c.portal.call(phones, True)
+    try:
+        got = c.get("/api/service-calls/tickets/SVT26000182", headers=h["devs"]).json()["contact_phones"]
+        assert [(p["which"], p["number"]) for p in got] == [("employee_mobile", "050-1112233"), ("contact", "03-7654321"),
+                                                           ("field:טלפון בבית", "08-9998877")], got
+        assert got[2]["label"] == "טלפון בבית (עובדים)"
+    finally:
+        c.portal.call(phones, False)
 
 
 def test_scrub_customer_data_and_secrets():
@@ -2992,10 +3055,10 @@ def test_notice_and_survey_options(env, monkeypatch):
     now = datetime.now(timezone.utc)
     mails: list = []
 
-    async def fake_deliver(db, to, subject, html_body):
+    async def fake_deliver(db, to, subject, html_body, attachments=None):
         if "SMTP-FAIL" in subject:
             raise OSError("connection refused")
-        mails.append((to, subject, html_body))
+        mails.append((to, subject, html_body, attachments))
     monkeypatch.setattr(notices, "_deliver", fake_deliver)
     fake = FakeClient()
     fake.put("SVT26000271", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="אין אינטרנט", NAME="רונית")
@@ -3025,7 +3088,22 @@ def test_notice_and_survey_options(env, monkeypatch):
     assert c.post(url, headers=h["other"], json=msg).status_code == 403                                   # not his ticket
     assert c.post(url, headers=h["worker"], json={**msg, "survey": True}).status_code == 422             # the ticket is open
     card = c.post(url, headers=h["worker"], json={**msg, "to": "evil@x.example"}).json()                  # a typed address is ignored
-    to, subj, body_html = mails[-1]
+    to, subj, body_html, _a = mails[-1]
+    assert "צוות התמיכה" in pv["body"] and pv["signature"] == ""                                       # no own signature: as before
+    # «חתימה למיילים» (owner 2026-11-28): the sender's own signature closes the e-mail, its picture inline (cid)
+    from PIL import Image as _Image
+    import io as _io
+    pic = _io.BytesIO(); _Image.new("RGB", (500, 200), "navy").save(pic, "JPEG")
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": "דני — תמיכה טכנית\n03-5551234"})
+    c.post("/api/users/me/signature/image", headers=h["worker"], files={"file": ("logo.jpg", pic.getvalue(), "image/jpeg")})
+    pv2 = c.get(url, headers=h["worker"]).json()
+    assert "צוות התמיכה" not in pv2["body"] and "דני — תמיכה טכנית" in pv2["signature"] and "data:image/jpeg" in pv2["signature"]
+    c.post(url, headers=h["worker"], json={"subject": "עדכון", "body": pv2["body"]})
+    _to, _s, sig_html, sig_atts = mails[-1]
+    assert "דני — תמיכה טכנית" in sig_html and sig_atts and f"cid:{sig_atts[0].content_id}" in sig_html and "data:" not in sig_html
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": ""})
+    c.delete("/api/users/me/signature/image", headers=h["worker"])
+    assert c.get(url, headers=h["worker"]).json()["signature"] == ""
     assert to == "ronit@customer.example" and "&lt;script&gt;" in body_html and "<script>" not in body_html and "survey" not in body_html
     assert card["notify"]["notices"][0]["state"] == "sent" and any(e["kind"] == "notice" for e in card["events"])
     card = c.post(url, headers=h["lead"], json={"subject": "SMTP-FAIL", "body": "x"}).json()               # the manager may; a failure is recorded
@@ -3636,10 +3714,10 @@ def test_reply_also_by_mail(env, monkeypatch):
     now = datetime.now(timezone.utc)
     mails: list = []
 
-    async def fake_deliver(db, to, subject, html_body, reply_to, files):
+    async def fake_deliver(db, to, subject, html_body, reply_to, files, inline=None):
         if "FAIL" in html_body:
             raise OSError("connection refused")
-        mails.append((to, subject, html_body, reply_to, [n for n, _ in files]))
+        mails.append((to, subject, html_body, reply_to, [n for n, _ in files], inline))
     monkeypatch.setattr(notices, "_deliver_reply", fake_deliver)
     monkeypatch.setattr(system_mail, "is_server", lambda cfg: True)
     box: list = [None]
@@ -3674,7 +3752,8 @@ def test_reply_also_by_mail(env, monkeypatch):
     assert c.post(url, headers=h["other"], json={"text": "שלום", "email": True}).status_code in (403, 409)   # not his ticket
     r = c.post(url, headers=h["worker"], json={"text": "שלום <b>יעל</b>\nהמדפסת תוקנה", "email": True}).json()
     assert r["mail"] == {"state": "sent", "to": "yael@customer.example", "error": None}
-    to, subject, body_html, reply_to, files = mails[-1]
+    to, subject, body_html, reply_to, files, _inline = mails[-1]
+    assert "בברכה" in body_html                                                                         # no own signature: «בברכה, <name>»
     assert to == "yael@customer.example" and subject.startswith("[SVT26000291] המדפסת") and reply_to == "support@cloudapps.example"
     assert "&lt;b&gt;" in body_html and "<b>יעל" not in body_html and "SVT26000291" in body_html and not files
     assert any(e["kind"] == "reply_mail" for e in r["events"]) and r["messages"][-1]["kind"] == "reply"
@@ -3685,3 +3764,379 @@ def test_reply_also_by_mail(env, monkeypatch):
     r = c.post("/api/service-calls/tickets/SVT26000291/reply-files", headers=h["worker"], data={"text": "מצורף", "email": "true"},
                files=[("files", ("report.pdf", b"%PDF-1.4 x", "application/pdf"))]).json()
     assert r["mail"]["state"] == "sent" and mails[-1][4] == ["report.pdf"]
+    # the own signature replaces «בברכה, <name>» and its picture goes inline (owner 2026-11-28)
+    from PIL import Image as _Image
+    import io as _io
+    pic = _io.BytesIO(); _Image.new("RGB", (300, 120), "teal").save(pic, "PNG")
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": "דני\nwww.cloudapps.example", "image_place": "above"})
+    c.post("/api/users/me/signature/image", headers=h["worker"], files={"file": ("logo.png", pic.getvalue(), "image/png")})
+    c.post(url, headers=h["worker"], json={"text": "עם חתימה", "email": True})
+    body_html, inline = mails[-1][2], mails[-1][5]
+    assert "בברכה" not in body_html and 'href="https://www.cloudapps.example"' in body_html and inline and inline[0].content_id
+    assert body_html.index("data-signature") < body_html.index("להמשך הטיפול")                          # the signature, then the footer
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": ""})
+    c.delete("/api/users/me/signature/image", headers=h["worker"])
+
+
+def test_task_center(env, monkeypatch):
+    """«משימות» (owner 2026-11-28): a task on the portal for any user (also one without «קריאות שירות» — he sees only his); «המתנה»
+    with its description becomes a task of the ticket's owner, shown in «היום שלי»; the sweep makes tasks of the important reasons
+    once and closes them when the reason is gone; «טופל» → the archive, optionally closing the ticket through the normal close; a
+    task is never deleted (the database refuses it); «ביטול» / «פתיחה מחדש»."""
+    from sqlalchemy import text as sql
+    from app.models.service_calls import SvcQuote, SvcTask
+    from app.routers import service_calls as router
+    from app.services.service_calls import tasks
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000401", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="אין חיבור לשרת", NAME="רונן", CUSTNAME="SVT001")
+    fake.put("SVT26000402", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="הצעה למחשב", NAME="מיה", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+    T = "/api/service-calls/tasks"
+    # ---- a task on the portal: work write only; any active user, also one without the module's rights
+    assert c.post(T, headers=h["tech"], json={"title": "SVT x"}).status_code == 403
+    assert c.post(T, headers=h["worker"], json={"title": "  "}).status_code == 422
+    assert c.post(T, headers=h["worker"], json={"title": "SVT x", "docno": "SVT99999999"}).status_code == 422
+    people = c.get(f"{T}/people", headers=h["worker"]).json()
+    assert {p["id"]: p["access"] for p in people}[u["none"]] is False and {p["id"]: p["access"] for p in people}[u["worker"]] is True
+    k = c.post(T, headers=h["worker"], json={"title": "SVT להזמין טונר", "description": "שני טונרים שחורים", "assignee_id": u["none"],
+                                              "priority": "high", "due_at": (now - timedelta(minutes=5)).isoformat()}).json()
+    assert k["kind"] == "manual" and k["assignee_id"] == u["none"] and k["priority"] == "high" and k["late"] and k["ticket"] is None
+    mine_none = c.get(T, headers=h["none"], params={"scope": "mine"}).json()
+    assert [x["id"] for x in mine_none["items"]] == [k["id"]] and mine_none["full"] is False and mine_none["can_create"] is False
+    assert any(i["key"] == f"svc:task:{k['id']}" for i in c.get("/api/notifications", headers=h["none"]).json()["items"])   # his bell
+    assert all(x["id"] != k["id"] for x in c.get(T, headers=h["tech"], params={"scope": "mine"}).json()["items"])
+    assert any(x["id"] == k["id"] for x in c.get(T, headers=h["tech"], params={"scope": "open"}).json()["items"])          # «כל הפתוחות»
+    assert c.post(f"{T}/{k['id']}/resolve", headers=h["other"], json={}).status_code == 403                                 # not his
+    r = c.post(f"{T}/{k['id']}/resolve", headers=h["none"], json={"note": "הוזמן"}).json()
+    assert r["outcome"] == "done" and r["resolution"] == "הוזמן" and r["done_at"]
+    assert any(x["id"] == k["id"] for x in c.get(T, headers=h["worker"], params={"scope": "archive"}).json()["items"])
+    assert c.post(f"{T}/{k['id']}/reopen", headers=h["worker"]).json()["done_at"] is None                                    # who made it
+    assert c.post(f"{T}/{k['id']}/cancel", headers=h["worker"], json={"reason": "לא צריך"}).json()["outcome"] == "cancelled"
+
+    async def try_delete(kid):
+        async with AsyncSessionLocal() as db:
+            try:
+                await db.execute(delete(SvcTask).where(SvcTask.id == kid))
+                await db.commit()
+                return "deleted"
+            except Exception as e:
+                await db.rollback()
+                return str(e)
+    assert "never deleted" in c.portal.call(try_delete, k["id"])
+    # ---- «המתנה» with a description → a task of the ticket's owner, in «היום שלי»
+    card = get("SVT26000401")
+    card = c.post("/api/service-calls/tickets/SVT26000401/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000401/state", headers=h["worker"], json={"version": card["version"], "state": "waiting",
+                  "wait_reason": "customer", "wait_note": "הלקוח שולח צילום של הודעת השגיאה"}).json()
+    assert card["state"] == "waiting" and card["wait_note"] == "הלקוח שולח צילום של הודעת השגיאה"
+    wt = [x for x in card["tasks"] if x["kind"] == "wait"]
+    assert len(wt) == 1 and wt[0]["description"] == "הלקוח שולח צילום של הודעת השגיאה" and wt[0]["mine"] and wt[0]["assignee_how"] == "owner"
+    day = c.get("/api/service-calls/my-day", headers=h["worker"]).json()
+    assert any(x["kind"] == "wait" and x["docno"] == "SVT26000401" for x in day["tasks"])
+    # the sweep does not make it twice; back to work → closed by itself (the archive keeps it)
+    tid = card["id"] if "id" in card else None
+
+    async def ids_of(*docnos):
+        async with AsyncSessionLocal() as db:
+            return [x for (x,) in (await db.execute(select(SvcTicket.id).where(SvcTicket.docno.in_(docnos)))).all()]
+    tids = c.portal.call(ids_of, "SVT26000401", "SVT26000402")
+
+    async def sweep(at=None):
+        async with AsyncSessionLocal() as db:
+            return await tasks.sweep(db, now=at or datetime.now(timezone.utc), since=now - timedelta(days=1), only=tids)
+    assert c.portal.call(sweep)["made"] == 0
+    card = c.post("/api/service-calls/tickets/SVT26000401/state", headers=h["worker"], json={"version": get("SVT26000401")["version"], "state": "in_progress"}).json()
+    assert c.portal.call(sweep)["closed"] >= 1
+    wt = [x for x in get("SVT26000401")["tasks"] if x["kind"] == "wait"][0]
+    assert wt["outcome"] == "auto" and wt["resolution"] == "הקריאה כבר לא ממתינה"
+    # ---- the customer answered and nobody replied for half an hour → «הלקוח השיב»; a late quote → its preparer
+    async def setup_reasons():
+        async with AsyncSessionLocal() as db:
+            t1, t2 = [(await db.execute(select(SvcTicket).where(SvcTicket.docno == d))).scalar_one() for d in ("SVT26000401", "SVT26000402")]
+            t1.last_customer_at, t1.last_tech_at = now - timedelta(hours=1), now - timedelta(hours=2)
+            t2.state = "quote"
+            db.add(SvcQuote(ticket_id=t2.id, step="prepare", description="SVT מחשב נייד", preparer_id=__import__("uuid").UUID(u["other"]),
+                            due_date=(now - timedelta(days=2)).date()))
+            await db.commit()
+    c.portal.call(setup_reasons)
+    assert c.portal.call(sweep)["made"] == 2
+    assert c.portal.call(sweep)["made"] == 0                                                                    # once per reason
+    rep = [x for x in get("SVT26000401")["tasks"] if x["kind"] == "replied" and not x["done_at"]]
+    assert len(rep) == 1 and rep[0]["mine"]
+    other_mine = c.get(T, headers=h["other"], params={"scope": "mine", "kind": "quote_late"}).json()["items"]
+    assert len(other_mine) == 1 and other_mine[0]["ticket"]["docno"] == "SVT26000402"
+    # a switched-off source closes its open tasks
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {"quote_late": False}}}})
+    c.portal.call(sweep)
+    assert c.get(T, headers=h["other"], params={"scope": "mine", "kind": "quote_late"}).json()["items"] == []
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {"nope": True}}}}).status_code == 422
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {}}}})
+    # ---- «טופל» with closing the ticket: the normal close (its owner only, «איך נסגרה»); refused → nothing changes
+    kid = rep[0]["id"]
+    assert c.post(f"{T}/{kid}/resolve", headers=h["lead"], json={"close_ticket": True, "close_code": "solved"}).status_code == 409   # not his ticket
+    assert get("SVT26000401")["state"] != "closed" and not [x for x in get("SVT26000401")["tasks"] if x["id"] == kid][0]["done_at"]
+    r = c.post(f"{T}/{kid}/resolve", headers=h["worker"], json={"note": "נפתר בטלפון", "close_ticket": True, "close_code": "solved"}).json()
+    assert r["outcome"] == "done" and r["ticket"]["closed"]
+    card = get("SVT26000401")
+    assert card["state"] == "closed" and any(e["kind"] == "task_done" for e in card["events"])
+    # the archive: everything stays
+    arch = c.get(T, headers=h["worker"], params={"scope": "archive", "docno": "SVT26000401"}).json()["items"]
+    assert {x["outcome"] for x in arch} >= {"auto", "done"}
+
+
+def test_task_center_more(env, monkeypatch):
+    """«משימות», 2nd round (owner 2026-11-28: every proposal, everything configurable): the task's window with comments / history /
+    checklist / sub-tasks / files, the board's columns, «פעולה על כמה משימות», templates, recurring tasks, escalation, the morning
+    e-mail, reports, the company's tasks for «תיק לקוח», the other modules' problems as tasks, a task given to someone on the card;
+    a part switched off in the settings is refused."""
+    from uuid import UUID as U
+    from app.models.service_calls import SvcTask, SvcTaskRecurrence
+    from app.routers import service_calls as router
+    from app.services.service_calls import task_digest, task_recurring, tasks
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    T = "/api/service-calls/tasks"
+    fake = FakeClient()
+    fake.put("SVT26000501", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="מדפסת", NAME="רונן", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    # ---- a task given to someone right on the ticket card, with a description
+    card = c.post("/api/service-calls/tickets/SVT26000501/tasks", headers=h["worker"],
+                  json={"title": "SVT לבדוק את הטונר", "assignee_id": u["other"], "description": "בקומה 2", "priority": "high"}).json()
+    ct = [x for x in card["tasks"] if x["title"] == "SVT לבדוק את הטונר"][0]
+    assert ct["description"] == "בקומה 2" and ct["assignee_id"] == u["other"]
+    # ---- the window: checklist, column, comment, history, sub-task, file
+    k = c.post(T, headers=h["worker"], json={"title": "SVT להתקין שרת", "assignee_id": u["none"], "checklist": ["לפרוק", {"text": "לחבר"}]}).json()
+    assert [i["text"] for i in k["checklist"]] == ["לפרוק", "לחבר"] and k["status"] == "new" and k["checklist_done"] == 0
+    items = k["checklist"]
+    items[0]["done"] = True
+    k2 = c.put(f"{T}/{k['id']}", headers=h["none"], json={"checklist": items, "status": "doing"}).json()
+    assert k2["checklist_done"] == 1 and k2["checklist"][0]["by"] and k2["status"] == "doing"
+    assert c.put(f"{T}/{k['id']}", headers=h["none"], json={"status": "nope"}).status_code == 422
+    d = c.post(f"{T}/{k['id']}/comments", headers=h["none"], json={"text": "התחלתי"}).json()
+    assert [n["text"] for n in d["notes"] if n["kind"] == "comment"] == ["התחלתי"]
+    assert any("«בעבודה»" in (n["text"] or "") for n in d["notes"] if n["kind"] == "change")       # history: who moved it
+    sub = c.post(T, headers=h["worker"], json={"title": "SVT לקנות כבלים", "parent_id": k["id"]}).json()
+    assert sub["parent_id"] == k["id"]
+    assert c.post(T, headers=h["worker"], json={"title": "SVT נכד", "parent_id": sub["id"]}).status_code == 422      # one level
+    d = c.get(f"{T}/{k['id']}", headers=h["none"]).json()
+    assert [x["id"] for x in d["subtasks_list"]] == [sub["id"]] and d["subtasks"] == 1 and d["subtasks_open"] == 1
+    d = c.post(f"{T}/{k['id']}/files", headers=h["none"], files={"file": ("readme.txt", b"hello", "text/plain")}).json()
+    fid = d["files"][0]["id"]
+    assert c.get(f"/api/service-calls/files/{fid}", headers=h["none"]).content == b"hello"
+    assert c.get(f"/api/service-calls/files/{fid}", headers=h["folio"]).status_code == 404       # not his task, no «קריאות שירות»
+    assert c.post(f"{T}/{k['id']}/files", headers=h["none"], files={"file": ("x.html", b"<html>", "text/html")}).status_code == 422
+    assert c.get(f"{T}/{k['id']}", headers=h["folio"]).status_code == 404
+    # ---- bulk: each through its own checks
+    k3 = c.post(T, headers=h["other"], json={"title": "SVT של אחר", "assignee_id": u["other"]}).json()
+    r = c.post(f"{T}/bulk", headers=h["none"], json={"ids": [k["id"], k3["id"]], "action": "priority", "value": "high"})
+    assert r.status_code == 403                                                    # no work write
+    r = c.post(f"{T}/bulk", headers=h["tech"], json={"ids": [k["id"]], "action": "priority", "value": "high"}).status_code == 403
+    r = c.post(f"{T}/bulk", headers=h["worker"], json={"ids": [k["id"], k3["id"]], "action": "status", "value": "waiting"}).json()
+    assert r["done"] == [k["id"]] and [x["id"] for x in r["refused"]] == [k3["id"]]        # k3 is someone else's, made by another
+    r = c.post(f"{T}/bulk", headers=h["lead"], json={"ids": [k3["id"]], "action": "assign", "value": u["worker"]}).json()
+    assert r["done"] == [k3["id"]]
+    assert c.post(f"{T}/bulk", headers=h["worker"], json={"ids": [k3["id"]], "action": "drop"}).status_code == 422
+    # ---- templates: edited only with settings write; the active ones offered to who works
+    assert c.post(f"{T}/templates", headers=h["worker"], json={"name": "SVT התקנה", "title": "x"}).status_code == 403
+    tpl = c.post(f"{T}/templates", headers=h["admin"], json={"name": "SVT התקנה", "title": "SVT התקנת עמדה", "due_hours": 24,
+                                                               "checklist": ["Windows", "Office"]}).json()
+    assert tpl["checklist"][1]["text"] == "Office"
+    assert [x["name"] for x in c.get(f"{T}/templates", headers=h["worker"]).json()["items"] if x["name"].startswith("SVT")] == ["SVT התקנה"]
+    c.put(f"{T}/templates/{tpl['id']}", headers=h["admin"], json={**tpl, "active": False, "checklist": []})
+    assert not [x for x in c.get(f"{T}/templates", headers=h["worker"]).json()["items"] if x["name"].startswith("SVT")]
+    # ---- recurring: made once per occurrence, the next counted from now
+    rec = c.post(f"{T}/recurring", headers=h["worker"], json={"title": "SVT בדיקת גיבויים", "every": "day", "at_time": "07:00",
+                                                                "assignee_id": u["other"], "checklist": ["Acronis"]}).json()
+    rid = [x for x in rec["items"] if x["title"] == "SVT בדיקת גיבויים"][0]["id"]
+    assert c.post(f"{T}/recurring", headers=h["worker"], json={"title": "SVT x", "every": "week", "weekdays": []}).status_code == 422
+    assert c.put(f"{T}/recurring/{rid}", headers=h["other"], json={"title": "SVT בדיקת גיבויים", "every": "day"}).status_code == 403
+
+    async def due_now():
+        async with AsyncSessionLocal() as db:
+            r = await db.get(SvcTaskRecurrence, rid)
+            r.next_at = now - timedelta(minutes=1)
+            await db.commit()
+
+    async def run_rec():
+        async with AsyncSessionLocal() as db:
+            return await task_recurring.run(db, now=now, only=[rid])
+    c.portal.call(due_now)
+    assert c.portal.call(run_rec) == 1
+    assert c.portal.call(run_rec) == 0                                        # next_at moved on
+    made = [x for x in c.get(T, headers=h["other"], params={"scope": "mine", "kind": "recurring"}).json()["items"] if x["recurrence_id"] == rid]
+    assert len(made) == 1 and made[0]["checklist"][0]["text"] == "Acronis" and made[0]["due_at"]
+    # ---- escalation: off by default; on → once, to the chosen user, reassigned; the bell tells him
+    late = c.post(T, headers=h["worker"], json={"title": "SVT באיחור", "assignee_id": u["other"], "due_at": (now - timedelta(hours=6)).isoformat()}).json()
+
+    async def esc():
+        async with AsyncSessionLocal() as db:
+            return await task_digest.escalate(db, now=now, only=[late["id"]])
+    monkeypatch.setattr(tasks, "_since", lambda _now: _async(now - timedelta(days=1)))
+    assert c.portal.call(esc) == 0
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"escalation": {"enabled": True, "hours": 2, "to": u["lead"], "reassign": True}}}}).status_code == 200
+    assert c.portal.call(esc) == 1 and c.portal.call(esc) == 0
+    e = c.get(f"{T}/{late['id']}", headers=h["lead"]).json()
+    assert e["escalated_at"] and e["assignee_id"] == u["lead"] and any("הוסלמה" in (n["text"] or "") for n in e["notes"])
+    assert any(i["key"] == f"svc:task:{late['id']}:esc" or i["key"] == f"svc:task:{late['id']}" for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"escalation": {"to": "nobody"}}}}).status_code == 422
+    # ---- the morning e-mail: only the chosen users (tests), late / today / new; the user may turn it off
+    sent = []
+
+    async def fake_send(db, to, subject, body):
+        sent.append((to, subject, body))
+        return True, None
+    monkeypatch.setattr(task_digest, "_send", fake_send)
+
+    async def dig():
+        async with AsyncSessionLocal() as db:
+            return await task_digest.digest(db, now=now, only=[U(u["lead"])], force=True)
+    assert c.portal.call(dig)["sent"] == 1 and "SVT באיחור" in sent[0][2] and sent[0][0].endswith("@example.com")
+    assert c.put(f"{T}/prefs", headers=h["lead"], json={"digest": False}).json()["digest"] is False
+    sent.clear()
+
+    async def dig_tick():
+        async with AsyncSessionLocal() as db:
+            return await task_digest.digest(db, now=now, only=[U(u["lead"])])
+    assert c.portal.call(dig_tick)["sent"] == 0 and not sent                   # off in the settings: not due
+    # ---- reports: «דוחות» or a manager
+    assert c.get(f"{T}/report", headers=h["tech"]).status_code == 403
+    rep = c.get(f"{T}/report", headers=h["lead"], params={"days": 30}).json()
+    assert rep["total"]["made"] >= 4 and any(p["id"] == u["lead"] for p in rep["people"]) and any(x["kind"] == "recurring" for x in rep["kinds"])
+    # ---- «תיק לקוח»: the company's tasks
+    assert c.get(f"{T}/company/{env.cid}", headers=h["none"]).status_code == 403
+    co = c.get(f"{T}/company/{env.cid}", headers=h["folio"]).json()
+    assert any(x["title"] == "SVT לבדוק את הטונר" for x in co["open"]) and co["can_create"] is False
+    # ---- the other modules: a company's SSL certificate that expires → a task of the manager of the day; renewed → closed
+    async def domain(days_left):
+        from app.models.domain import Domain
+        async with AsyncSessionLocal() as db:
+            d = (await db.execute(select(Domain).where(Domain.url == "svt-tasks.example"))).scalar_one_or_none()
+            if d is None:
+                d = Domain(url="svt-tasks.example", company_id=U(env.cid))
+                db.add(d)
+            d.ssl_expiry_date = (now + timedelta(days=days_left)).replace(tzinfo=None)
+            await db.commit()
+
+    async def sweep_co():
+        async with AsyncSessionLocal() as db:
+            return await tasks.sweep(db, now=now, since=now - timedelta(days=1), companies=[U(env.cid)])
+    c.portal.call(domain, 5)
+    assert c.portal.call(sweep_co)["made"] == 0                                # off by default
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"auto": {"ssl_expiry": True}, "sources": {"domains": {"days": 10, "assignee": u["worker"]}}}}})
+    assert c.portal.call(sweep_co)["made"] == 1 and c.portal.call(sweep_co)["made"] == 0
+    st = c.get(T, headers=h["worker"], params={"scope": "mine", "kind": "ssl_expiry"}).json()["items"]
+    assert len(st) == 1 and "svt-tasks.example" in st[0]["title"] and st[0]["link"]["to"].endswith("/domains") and st[0]["company_id"] == env.cid
+    c.portal.call(domain, 200)
+    assert c.portal.call(sweep_co)["closed"] == 1
+    arch = c.get(T, headers=h["worker"], params={"scope": "archive", "kind": "ssl_expiry"}).json()["items"]
+    assert arch and arch[0]["outcome"] == "auto" and arch[0]["resolution"].startswith("התעודה חודשה")
+    # ---- a part switched off is refused, not only hidden
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"comments": False, "reports": False}}}})
+    assert c.post(f"{T}/{k['id']}/comments", headers=h["none"], json={"text": "x"}).status_code == 403
+    assert c.get(f"{T}/report", headers=h["lead"]).status_code == 403
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"nope": True}}}}).status_code == 422
+
+
+def test_task_reminders(env, monkeypatch):
+    """«תזכורת» (owner 2026-11-28, 3rd round): a pop-up at an exact date and time — of whose the task / ticket is, or everyone who works
+    on tickets when nobody is; it stays until that person's «אישור»; «ממתינה» until then and back to the column when the time comes;
+    a ticket's «המתנה» with «חלון תזכורת»; a main task carries its sub-tasks in the list."""
+    from app.models.service_calls import SvcReminder
+    from app.routers import service_calls as router
+    from app.services.service_calls import task_reminders
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    T = "/api/service-calls/tasks"
+    M = f"{T}/reminders/mine"
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"reminders": True}}}}).status_code == 200
+
+    async def past(rid):
+        async with AsyncSessionLocal() as db:
+            r = await db.get(SvcReminder, rid)
+            r.remind_at = now - timedelta(minutes=1)
+            await db.commit()
+
+    async def fire(rid):
+        async with AsyncSessionLocal() as db:
+            return await task_reminders.fire(db, only={rid})
+
+    def ids(who, part="due"):
+        return [x["id"] for x in c.get(M, headers=h[who]).json()[part]]
+    # ---- a task of «other»: «ממתינה» until the time; the time is in «next» (the browser's timer), then «due» — only for him
+    k = c.post(T, headers=h["worker"], json={"title": "SVT להתקשר בשעה מדויקת", "assignee_id": u["other"]}).json()
+    assert c.put(f"{T}/{k['id']}/reminder", headers=h["worker"], json={"at": (now - timedelta(hours=1)).isoformat()}).status_code == 422   # past
+    assert c.put(f"{T}/{k['id']}/reminder", headers=h["tech"], json={"at": (now + timedelta(hours=2)).isoformat()}).status_code == 403
+    r = c.put(f"{T}/{k['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(hours=2)).isoformat(), "note": "לפני הפגישה"}).json()
+    assert r["status"] == "waiting" and r["reminder"]["note"] == "לפני הפגישה"
+    rid = r["reminder"]["id"]
+    assert rid in ids("other", "next") and rid not in ids("other") and rid not in ids("worker", "next")
+    c.portal.call(past, rid)
+    assert rid in ids("other") and rid not in ids("worker") and rid not in ids("lead")
+    due = [x for x in c.get(M, headers=h["other"]).json()["due"] if x["id"] == rid][0]
+    assert due["kind"] == "task" and due["task"]["title"] == "SVT להתקשר בשעה מדויקת" and not due["nobody"] and due["open"].endswith(f"open={k['id']}")
+    assert c.portal.call(fire, rid) == 1 and c.portal.call(fire, rid) == 0
+    d = c.get(f"{T}/{k['id']}", headers=h["other"]).json()
+    assert d["status"] == "new" and d["reminder"] is None and any("הגיע מועד התזכורת" in (n["text"] or "") for n in d["notes"])
+    assert rid in ids("other")                                         # fired, still not confirmed — it keeps popping up
+    assert c.post(f"{T}/reminders/{rid}/ack", headers=h["other"], json={}).json()["ok"]
+    assert rid not in ids("other")
+    # ---- a new reminder replaces the old one; removing it brings the column back
+    r1 = c.put(f"{T}/{k['id']}/reminder", headers=h["other"], json={"at": (now + timedelta(hours=1)).isoformat(), "wait": False}).json()
+    assert r1["status"] == "new"
+    r2 = c.put(f"{T}/{k['id']}/reminder", headers=h["other"], json={"at": (now + timedelta(hours=3)).isoformat()}).json()
+    assert r2["reminder"]["id"] != r1["reminder"]["id"] and r2["status"] == "waiting"
+    assert r1["reminder"]["id"] not in ids("other", "next")
+    r3 = c.delete(f"{T}/{k['id']}/reminder", headers=h["other"]).json()
+    assert r3["reminder"] is None and r3["status"] == "new"
+    assert c.delete(f"{T}/{k['id']}/reminder", headers=h["other"]).status_code == 404
+    # ---- nobody responsible: everyone who works on tickets gets it; «לקחת אליי» makes it his and the others' pop-up goes
+    n = c.post(T, headers=h["worker"], json={"title": "SVT בלי אחראי"}).json()
+    rn = c.put(f"{T}/{n['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(minutes=30)).isoformat()}).json()["reminder"]["id"]
+    c.portal.call(past, rn)
+    assert rn in ids("worker") and rn in ids("lead") and rn not in ids("none")      # «none» has no «קריאות שירות»
+    item = [x for x in c.get(M, headers=h["lead"]).json()["due"] if x["id"] == rn][0]
+    assert item["nobody"] and item["can_take"]
+    assert c.post(f"{T}/reminders/{rn}/ack", headers=h["lead"], json={"take": True}).json()["taken"]
+    assert c.get(f"{T}/{n['id']}", headers=h["lead"]).json()["assignee_id"] == u["lead"]
+    assert rn not in ids("worker") and rn not in ids("lead")
+    # ---- a closed task: no pop-up
+    x = c.post(T, headers=h["worker"], json={"title": "SVT תיסגר", "assignee_id": u["worker"]}).json()
+    rx = c.put(f"{T}/{x['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(minutes=5)).isoformat()}).json()["reminder"]["id"]
+    c.post(f"{T}/{x['id']}/resolve", headers=h["worker"], json={})
+    c.portal.call(past, rx)
+    assert rx not in ids("worker")
+    # ---- a ticket: «המתנה» with «חלון תזכורת» → its owner; out of «ממתינה» before the time — nothing pops up
+    fake = FakeClient()
+    fake.put("SVT26000601", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="שרת", NAME="דנה", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    card = c.get("/api/service-calls/tickets/SVT26000601", headers=h["worker"]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000601/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000601/state", headers=h["worker"],
+                  json={"version": card["version"], "state": "waiting", "wait_reason": "customer", "remind": True, "wait_note": "הלקוח יחזור",
+                        "follow_up_at": (now + timedelta(hours=1)).isoformat()}).json()
+    assert card["reminder"] and card["reminder"]["note"] == "הלקוח יחזור"
+    rt = card["reminder"]["id"]
+    c.portal.call(past, rt)
+    tk = [x for x in c.get(M, headers=h["worker"]).json()["due"] if x["id"] == rt]
+    assert tk and tk[0]["kind"] == "ticket" and tk[0]["ticket"]["docno"] == "SVT26000601" and rt not in ids("other")
+    c.post("/api/service-calls/tickets/SVT26000601/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"})
+    assert rt not in ids("worker") and c.portal.call(fire, rt) == 0
+    # ---- the list: a main task carries its sub-tasks (whatever the tab)
+    p = c.post(T, headers=h["worker"], json={"title": "SVT ראשית", "assignee_id": u["worker"]}).json()
+    s1 = c.post(T, headers=h["worker"], json={"title": "SVT תת של אחר", "parent_id": p["id"], "assignee_id": u["other"]}).json()
+    row = [x for x in c.get(T, headers=h["worker"], params={"scope": "mine"}).json()["items"] if x["id"] == p["id"]][0]
+    assert [x["id"] for x in row["children"]] == [s1["id"]] and row["children"][0]["parent"]["title"] == "SVT ראשית"
+    sub = [x for x in c.get(T, headers=h["other"], params={"scope": "mine"}).json()["items"] if x["id"] == s1["id"]][0]
+    assert sub["parent"] == {"id": p["id"], "title": "SVT ראשית"}
+    # ---- switched off: refused, and nothing pops up
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"features": {"reminders": False}}}})
+    assert c.put(f"{T}/{p['id']}/reminder", headers=h["worker"], json={"at": (now + timedelta(hours=1)).isoformat()}).status_code == 403
+    assert c.get(M, headers=h["worker"]).json() == {"due": [], "next": [], "enabled": False}
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"reminders": {"nobody": "x"}}}}).status_code == 422
+

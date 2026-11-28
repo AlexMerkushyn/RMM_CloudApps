@@ -324,17 +324,155 @@ def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
 AI_MODELS = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5"}
 # notify: «עדכון ללקוח» — an e-mail by hand (owner 2026-11-21: by hand only, e-mail, the technician edits and sends) — notices.py.
 # survey: a satisfaction survey link added to that e-mail for a closed ticket; `public_url` is the https address customers can open.
+# tasks: «משימות» (owner 2026-11-28, tasks.py) — which reasons the portal turns into a task by itself; all on.
+TASK_AUTO_DEFAULTS = {k: True for k in ("wait", "visit_late", "quote_late", "quote_noanswer", "lab_part", "lab_stuck", "replied", "due",
+                                        "sla", "outbox", "survey", "mention", "transfer", "vip")}
+# 2nd round (owner 2026-11-28: «выполни все предложения, всё должно быть полностью настраиваемо»):
+# - the other modules' problems as tasks (task_sources.py, our local copies only) — OFF until an admin turns them on (the first run
+#   would make a task of every current problem); each source: who gets it ('' = the manager of the day), its priority, its limits;
+TASK_EXT_KINDS = ("acronis_fail", "acronis_stale", "fw_offline", "fw_firmware", "fw_vuln", "domain_expiry", "ssl_expiry", "m365_alert", "missed")
+TASK_AUTO_DEFAULTS.update({k: False for k in TASK_EXT_KINDS})
+TASK_SOURCES = {"acronis": ("acronis_fail", "acronis_stale"), "firewall": ("fw_offline", "fw_firmware", "fw_vuln"),
+                "domains": ("domain_expiry", "ssl_expiry"), "m365": ("m365_alert",), "calls": ("missed",)}
+TASK_SOURCE_DEFAULTS = {"acronis": {"assignee": "", "priority": "high", "stale_days": 0},       # 0 = Acronis's own «ימים בלי גיבוי»
+                        "firewall": {"assignee": "", "priority": "normal"},
+                        "domains": {"assignee": "", "priority": "normal", "days": 14},
+                        "m365": {"assignee": "", "priority": "high", "min_severity": "high"},
+                        "calls": {"assignee": "", "priority": "normal"}}
+M365_SEVERITIES = ("high", "medium", "low")
+# - the parts of the module, each a switch;
+TASK_FEATURES = {"kanban": True, "bulk": True, "comments": True, "files": True, "checklists": True, "subtasks": True, "templates": True,
+                 "recurring": True, "reports": True, "company_tab": True, "card_assign": True, "reminders": True}
+# - the board's columns (an open task's `status`) — their names;
+TASK_STATUSES = {"new": "חדשה", "doing": "בעבודה", "waiting": "ממתינה"}
+# - the morning e-mail «המשימות שלך להיום» (task_digest.py) — off by default (keep it off on dev); days 0 = Sunday … 6;
+TASK_DIGEST_DEFAULTS = {"enabled": False, "hour": 7, "days": [0, 1, 2, 3, 4], "late": True, "today": True, "new": True, "skip_empty": True}
+# - escalation of an overdue task (task_digest.escalate): `hours` after the due, once, to the manager of the day or a chosen user;
+#   `reassign` gives it to him, otherwise he is told (the bell, and an e-mail when `email`).
+TASK_ESCALATION_DEFAULTS = {"enabled": False, "hours": 4, "to": "manager", "reassign": False, "email": False}
+# - «תזכורת» (owner 2026-11-28, 3rd round): a pop-up at an exact date and time in every open tab — of whose the task / ticket is; with
+#   nobody: `nobody` = «all» (everyone who works on tickets) or «manager» (the manager of the day); `days` — how long an unconfirmed one
+#   keeps popping up.
+TASK_REMINDER_DEFAULTS = {"nobody": "all", "days": 3}
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _task_int(v, lo: int, hi: int, label: str, strict: bool, default: int) -> int:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or not lo <= n <= hi:
+        if strict:
+            raise SettingsError(f"{label}: בין {lo} ל-{hi}")
+        return default
+    return n
+
+
+def _task_user(v, label: str, strict: bool, allow_manager: bool = False) -> str:
+    v = str(v or "").strip()
+    if not v or (allow_manager and v == "manager") or _UUID_RE.fullmatch(v):
+        return v
+    if strict:
+        raise SettingsError(f"{label}: משתמש לא תקין")
+    return "manager" if allow_manager else ""
+
+
+def normalize_tasks(tk: Any, strict: bool = False) -> dict:
+    """`options.tasks` — every part of «משימות» that can be set (owner 2026-11-28)."""
+    tk = tk if isinstance(tk, dict) else {}
+    out = {"auto": dict(TASK_AUTO_DEFAULTS), "sources": {k: dict(v) for k, v in TASK_SOURCE_DEFAULTS.items()},
+           "features": dict(TASK_FEATURES), "statuses": dict(TASK_STATUSES), "digest": {**TASK_DIGEST_DEFAULTS, "days": list(TASK_DIGEST_DEFAULTS["days"])},
+           "escalation": dict(TASK_ESCALATION_DEFAULTS), "reminders": dict(TASK_REMINDER_DEFAULTS)}
+    ta = tk.get("auto") if isinstance(tk.get("auto"), dict) else {}
+    for k, v in ta.items():
+        if k in TASK_AUTO_DEFAULTS:
+            out["auto"][k] = bool(v)
+        elif strict:
+            raise SettingsError(f"משימה אוטומטית לא מוכרת: {k}")
+    src = tk.get("sources") if isinstance(tk.get("sources"), dict) else {}
+    for name, raw in src.items():
+        if name not in TASK_SOURCE_DEFAULTS:
+            if strict:
+                raise SettingsError(f"מקור משימות לא מוכר: {name}")
+            continue
+        raw = raw if isinstance(raw, dict) else {}
+        cur = out["sources"][name]
+        if "assignee" in raw:
+            cur["assignee"] = _task_user(raw["assignee"], "מי מקבל את המשימות", strict)
+        if "priority" in raw:
+            if raw["priority"] in ("normal", "high"):
+                cur["priority"] = raw["priority"]
+            elif strict:
+                raise SettingsError("עדיפות לא מוכרת")
+        if name == "acronis" and "stale_days" in raw:
+            cur["stale_days"] = _task_int(raw["stale_days"], 0, 60, "Acronis — ימים בלי גיבוי", strict, cur["stale_days"])
+        if name == "domains" and "days" in raw:
+            cur["days"] = _task_int(raw["days"], 1, 120, "דומיינים ותעודות — ימים לפני שפג התוקף", strict, cur["days"])
+        if name == "m365" and "min_severity" in raw:
+            if raw["min_severity"] in M365_SEVERITIES:
+                cur["min_severity"] = raw["min_severity"]
+            elif strict:
+                raise SettingsError("Microsoft 365 — חומרה לא מוכרת")
+    ft = tk.get("features") if isinstance(tk.get("features"), dict) else {}
+    for k, v in ft.items():
+        if k in TASK_FEATURES:
+            out["features"][k] = bool(v)
+        elif strict:
+            raise SettingsError(f"אפשרות לא מוכרת: {k}")
+    stt = tk.get("statuses") if isinstance(tk.get("statuses"), dict) else {}
+    for k, v in stt.items():
+        if k not in TASK_STATUSES:
+            if strict:
+                raise SettingsError(f"עמודה לא מוכרת: {k}")
+            continue
+        name = " ".join(str(v or "").split())[:30]
+        if name:
+            out["statuses"][k] = name
+        elif strict:
+            raise SettingsError("שם העמודה ריק")
+    dg = tk.get("digest") if isinstance(tk.get("digest"), dict) else {}
+    for k in ("enabled", "late", "today", "new", "skip_empty"):
+        if k in dg:
+            out["digest"][k] = bool(dg[k])
+    if "hour" in dg:
+        out["digest"]["hour"] = _task_int(dg["hour"], 0, 23, "המייל היומי — שעה", strict, out["digest"]["hour"])
+    if "days" in dg:
+        days = dg["days"] if isinstance(dg["days"], list) else []
+        good = sorted({int(d) for d in days if isinstance(d, (int, float, str)) and str(d).isdigit() and 0 <= int(d) <= 6})
+        if strict and (len(good) != len(set(map(str, days))) or not good):
+            raise SettingsError("המייל היומי — ימים: לבחור לפחות יום אחד")
+        out["digest"]["days"] = good or out["digest"]["days"]
+    es = tk.get("escalation") if isinstance(tk.get("escalation"), dict) else {}
+    for k in ("enabled", "reassign", "email"):
+        if k in es:
+            out["escalation"][k] = bool(es[k])
+    if "hours" in es:
+        out["escalation"]["hours"] = _task_int(es["hours"], 1, 24 * 14, "הסלמה — שעות אחרי המועד", strict, out["escalation"]["hours"])
+    if "to" in es:
+        out["escalation"]["to"] = _task_user(es["to"], "הסלמה — למי", strict, allow_manager=True) or "manager"
+    rm = tk.get("reminders") if isinstance(tk.get("reminders"), dict) else {}
+    if "nobody" in rm:
+        if rm["nobody"] in ("all", "manager"):
+            out["reminders"]["nobody"] = rm["nobody"]
+        elif strict:
+            raise SettingsError("תזכורת — למי כשאין אחראי: לא מוכר")
+    if "days" in rm:
+        out["reminders"]["days"] = _task_int(rm["days"], 1, 30, "תזכורת — כמה ימים היא חוזרת עד «אישור»", strict, out["reminders"]["days"])
+    return out
 # urgency: the queue's «דחיפות» (owner 2026-11-25, urgency.py) — the waiting time's thresholds (hours since opened: from
 # `yellow_hours` yellow, from `red_hours` red, below — green) and whether SLA and VIP raise it. On always (it only shows).
 DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
                    "survey": {"enabled": False, "days": 14, "public_url": ""},
-                   "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True}}
+                   "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True},
+                   "tasks": normalize_tasks({})}
 URGENCY_HOURS_MAX = 24 * 60
 
 
 def normalize_options(raw: Any, strict: bool = False) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     out = {k: dict(v) for k, v in DEFAULT_OPTIONS.items()}
+    out["tasks"] = normalize_tasks(raw.get("tasks"), strict)
     ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
     if "enabled" in ai:
         out["ai"]["enabled"] = bool(ai["enabled"])

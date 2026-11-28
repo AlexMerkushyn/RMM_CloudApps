@@ -21,7 +21,7 @@ day, another message), so the page can tell new ones from those already seen (ke
 """
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # the names of «מודולים ואינטגרציות» (frontend components/Modules/catalog.tsx) — the header does not load the catalog
@@ -100,6 +100,8 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                             "link": f"/portfolio/{cid}/employees?suggestions=1", "at": at.isoformat() if at else None})
     if module_enabled(ms, "service_calls") and user_can(user, "service_calls.work", "read"):
         out += await _service_calls(db, user)
+    elif module_enabled(ms, "service_calls"):          # a task may go to any user of the portal (owner 2026-11-28)
+        out += await task_items(db, user)
     if user_can(user, "portfolio.work_procedures", "read"):
         # «נהלי עבודה» waiting for my approval (routers/work_procedures.py, 2026-10-21) — one item per company
         from app.models.company import Company as _Co
@@ -375,12 +377,8 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:labstuck:{j.id}:{j.step}", "kind": "service_calls", "severity": "warn",
                         "title": f"מכשיר במעבדה בלי התקדמות: {t.docno}", "text": f"«{svc_cfg.LAB_STEPS.get(j.step)}» כבר {(now - j.step_since).days} ימים",
                         "link": f"/service-calls?t={t.docno}", "at": j.step_since.isoformat()})
-    # my tasks whose time came (stage 2c)
-    from app.models.service_calls import SvcTask
-    for k, t in (await db.execute(select(SvcTask, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTask.ticket_id)
-                                  .where(SvcTask.assignee_id == user.id, SvcTask.done_at.is_(None), SvcTask.due_at <= now))).all():
-        out.append({"key": f"svc:task:{k.id}", "kind": "service_calls", "severity": "warn", "title": f"משימה: {k.title[:60]}",
-                    "text": f"קריאה {t.docno} · הזמן עבר", "link": f"/service-calls?t={t.docno}", "at": k.due_at.isoformat()})
+    # my tasks («משימות», owner 2026-11-28 — also those of my tickets / the manager's): the time came, or new from someone else
+    out += await task_items(db, user)
     # the manager of the day (stage 2b): tickets nobody took for `unassigned_alert_min`; with no manager today — those with
     # «שיבוץ וניהול», plus a reminder to set one during working hours
     from app.dependencies import user_can as _can
@@ -477,4 +475,36 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
         out.append({"key": f"svc:vip:{t.docno}", "kind": "service_calls", "severity": "error",
                     "title": f"קריאת VIP בלי מטפל: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                     "link": f"/service-calls?t={t.docno}", "at": t.started_at.isoformat() if t.started_at else None})
+    return out
+
+
+async def task_items(db: AsyncSession, user) -> list[dict]:
+    """«משימות» (owner 2026-11-28): my open tasks whose time came, and the ones someone else gave me in the last 3 days."""
+    from app.models.service_calls import SvcTask, SvcTicket
+    from app.services.service_calls import tasks as task_center
+    now = datetime.now(timezone.utc)
+    duty = await task_center.duty_id(db)
+    out = []
+    rows = (await db.execute(select(SvcTask, SvcTicket).outerjoin(SvcTicket, SvcTicket.id == SvcTask.ticket_id)
+                             .where(SvcTask.done_at.is_(None), task_center.mine_cond(user.id, duty),
+                                    or_(SvcTask.due_at <= now, and_(SvcTask.assignee_id == user.id, SvcTask.created_by.isnot(None),
+                                                                    SvcTask.created_by != user.id, SvcTask.created_at >= now - timedelta(days=3))))
+                             .order_by(SvcTask.due_at.asc().nullslast()).limit(30))).all()
+    for k, t in rows:
+        late = bool(k.due_at and k.due_at <= now)
+        out.append({"key": f"svc:task:{k.id}" + ("" if late else ":new"), "kind": "service_calls", "severity": "warn",
+                    "title": f"משימה: {k.title[:60]}", "text": (f"קריאה {t.docno} · " if t else "") + ("הזמן עבר" if late else "משימה חדשה בשבילך"),
+                    "link": f"/service-calls/tasks?open={k.id}", "at": (k.due_at if late else k.created_at).isoformat()})
+    # escalated to me (owner 2026-11-28, task_digest.escalate) — while the task is open, for 3 days
+    from app.models.service_calls import SvcTaskNote
+    seen = {k.id for k, _ in rows}
+    esc = (await db.execute(select(SvcTask, SvcTaskNote.at).join(SvcTaskNote, SvcTaskNote.task_id == SvcTask.id)
+                            .where(SvcTask.done_at.is_(None), SvcTaskNote.kind == "change", SvcTaskNote.at >= now - timedelta(days=3),
+                                   SvcTaskNote.data["escalated_to"].astext == str(user.id)).limit(20))).all()
+    for k, at in esc:
+        if k.id in seen:
+            continue
+        seen.add(k.id)
+        out.append({"key": f"svc:task:{k.id}:esc", "kind": "service_calls", "severity": "error", "title": f"משימה הוסלמה אליך: {k.title[:60]}",
+                    "text": "עבר המועד שלה", "link": f"/service-calls/tasks?open={k.id}", "at": at.isoformat()})
     return out
