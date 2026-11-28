@@ -111,6 +111,7 @@ export const SvcReminderWatcher: React.FC = () => {
                         <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', mb: 0.5 }}>
                             <Typography sx={{ fontSize: 12.5, fontWeight: 600, color: '#5E35B1' }}>{when(x.at)}</Typography>
                             <Pill tone={x.kind === 'task' ? 'blue' : 'navy'}>{x.kind === 'task' ? 'משימה' : 'קריאה ממתינה'}</Pill>
+                            {x.fixed && <Pill tone="navy">מועד קבוע מראש — לבצע עכשיו</Pill>}
                             {x.task?.priority === 'high' && <Pill tone="red">עדיפות גבוהה</Pill>}
                             {x.nobody && <Pill tone="amber">אין אחראי — התזכורת לכולם</Pill>}
                         </Box>

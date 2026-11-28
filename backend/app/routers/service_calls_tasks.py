@@ -92,6 +92,7 @@ class BulkIn(BaseModel):
     action: str = Field(..., max_length=12)
     value: Optional[str] = Field(None, max_length=64)
     note: str = Field("", max_length=tasks.TEXT_MAX)
+    mode: str = Field("by", max_length=4)            # action «due»: «עד תאריך» / «מועד קבוע מראש»
 
 
 @router.post("/bulk")
@@ -100,7 +101,7 @@ async def bulk(body: BulkIn, db: AsyncSession = Depends(get_db), me: User = Depe
     if not user_can(me, "service_calls.work", "write"):
         raise HTTPException(status_code=403, detail="Write permission required")
     try:
-        return await task_more.bulk(db, me, body.ids, body.action, body.value, body.note)
+        return await task_more.bulk(db, me, body.ids, body.action, body.value, body.note, body.mode)
     except ActionError as e:
         raise _err(e)
 
@@ -293,6 +294,7 @@ class TaskCreate(BaseModel):
     parent_id: Optional[int] = None
     checklist: list = Field(default_factory=list, max_length=tasks.CHECK_MAX)
     status: str = Field("new", max_length=8)
+    due_mode: str = Field("by", max_length=4)        # «עד תאריך» / «מועד קבוע מראש» (owner 2026-11-28)
 
 
 @router.post("")
@@ -314,7 +316,7 @@ async def create(body: TaskCreate, db: AsyncSession = Depends(get_db), me: User 
         if body.checklist:
             await task_more.feature(db, "checklists")
         k = await tasks.create(db, me, body.title, body.description, body.assignee_id, _aware(body.due_at), body.priority, t, body.company_id,
-                               parent=parent, checklist=body.checklist, status=body.status)
+                               parent=parent, checklist=body.checklist, status=body.status, due_mode=body.due_mode)
     except ActionError as e:
         raise _err(e)
     return await _one(db, k.id, me)
@@ -364,6 +366,7 @@ class TaskEdit(BaseModel):
     priority: Optional[str] = Field(None, max_length=8)
     status: Optional[str] = Field(None, max_length=8)
     checklist: Optional[list] = Field(None, max_length=tasks.CHECK_MAX)
+    due_mode: Optional[str] = Field(None, max_length=4)
 
 
 @router.put("/{kid}")

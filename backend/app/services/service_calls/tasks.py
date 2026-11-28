@@ -195,7 +195,7 @@ def clean_checklist(items, user: Optional[User] = None, before: Optional[list] =
 async def create(db: AsyncSession, user: User, title: str, description: Optional[str] = None, assignee_id=None,
                  due_at: Optional[datetime] = None, priority: str = "normal", ticket: Optional[SvcTicket] = None, company_id=None,
                  parent: Optional[SvcTask] = None, checklist: Optional[list] = None, kind: str = "manual", status: str = "new",
-                 commit: bool = True) -> SvcTask:
+                 commit: bool = True, due_mode: str = "by") -> SvcTask:
     """A task made on the tasks page / the ticket card / a template / a recurring task: any active user of the portal may get it
     (owner 2026-11-28); a ticket and / or a company optional; `parent` makes it a sub-task (it takes the parent's ticket / company)."""
     title, text = _clean(title, description)
@@ -203,6 +203,7 @@ async def create(db: AsyncSession, user: User, title: str, description: Optional
         raise ActionError(422, "עדיפות לא מוכרת")
     if status not in STATUSES:
         raise ActionError(422, "עמודה לא מוכרת")
+    due_mode = check_mode(due_mode, due_at)
     who = await _assignee(db, assignee_id)
     if company_id and await db.get(Company, company_id) is None:
         raise ActionError(422, "החברה לא נמצאה")
@@ -214,9 +215,10 @@ async def create(db: AsyncSession, user: User, title: str, description: Optional
     k = SvcTask(kind=kind, title=title, description=text, assignee_id=who.id if who else None, due_at=due_at, priority=priority,
                 ticket_id=ticket.id if ticket else None, company_id=(ticket.company_id if ticket else None) or company_id,
                 created_by=user.id if user else None, parent_id=parent.id if parent is not None else None, status=status,
-                checklist=clean_checklist(checklist or [], user), last_activity_at=_now())
+                checklist=clean_checklist(checklist or [], user), last_activity_at=_now(), due_mode=due_mode)
     db.add(k)
     await db.flush()
+    await fixed_popup(db, k, user)
     _event(db, k, user, "task_add", {**({"to": who.username} if who else {})})
     history(db, k, user, "נוצרה" + (f" ונמסרה ל{who.full_name or who.username}" if who else ""))
     if commit:
@@ -244,11 +246,14 @@ async def edit(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User,
             k.follow = "" if who else k.follow
             _event(db, k, user, "task_assign", {"to": who.username if who else ""})
             history(db, k, user, f"נמסרה ל{who.full_name or who.username}" if who else "הוסר האחראי")
-    if "due_at" in data:
-        if data["due_at"] != k.due_at:
-            history(db, k, user, "המועד: " + (data["due_at"].astimezone(cfg.TZ).strftime("%d/%m/%Y %H:%M") if data["due_at"] else "בלי מועד"))
+    if "due_at" in data or "due_mode" in data:
+        due = data["due_at"] if "due_at" in data else k.due_at
+        mode = check_mode(data.get("due_mode", k.due_mode), due)
+        if due != k.due_at or mode != k.due_mode:
+            history(db, k, user, (MODES[mode] + ": " if due else "המועד: ") + (due.astimezone(cfg.TZ).strftime("%d/%m/%Y %H:%M") if due else "בלי מועד"))
             k.escalated_at = None              # a new due — a new escalation if it is missed again
-        k.due_at = data["due_at"]
+        k.due_at, k.due_mode = due, mode
+        await fixed_popup(db, k, user)
     if "priority" in data:
         if data["priority"] not in PRIORITIES:
             raise ActionError(422, "עדיפות לא מוכרת")
@@ -268,6 +273,23 @@ async def edit(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User,
         k.last_activity_at = _now()
     await db.commit()
     return k
+
+
+MODES = {"by": "עד תאריך", "at": "מועד קבוע מראש"}
+
+
+def check_mode(mode: Optional[str], due: Optional[datetime]) -> str:
+    """'by' (until) / 'at' (at that moment — needs the date and time); no due → 'by'."""
+    mode = mode or "by"
+    if mode not in MODES:
+        raise ActionError(422, "סוג המועד לא מוכר")
+    return mode if due else "by"
+
+
+async def fixed_popup(db: AsyncSession, k: SvcTask, user: Optional[User]) -> None:
+    """An «מועד קבוע מראש» task pops up at its moment for whose it is (task_reminders, `auto`) — kept in step with the due."""
+    from app.services.service_calls import task_reminders
+    await task_reminders.sync_fixed(db, k, user)
 
 
 async def resolve(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User, note: str = "", close_ticket: bool = False,
@@ -323,6 +345,7 @@ async def reopen(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Use
     k.escalated_at = None
     _event(db, k, user, "task_reopen", {})
     history(db, k, user, "נפתחה מחדש")
+    await fixed_popup(db, k, user)
     await db.commit()
     return k
 
@@ -346,7 +369,7 @@ async def ensure(db: AsyncSession, key: str, kind: str, ticket: SvcTicket, title
     return k
 
 
-async def on_wait(db: AsyncSession, t: SvcTicket, user: Optional[User], note: Optional[str]) -> None:
+async def on_wait(db: AsyncSession, t: SvcTicket, user: Optional[User], note: Optional[str], due_mode: str = "by") -> None:
     """«המתנה» with «ממתינים ל» + the description (owner 2026-11-28): kept on the ticket and a task «ממתינה: …» with it right away
     (the sweep makes it too — for a wait from Priority, a mass action or a «פעולה מוכנה» — without a description)."""
     note = (note or "").strip()[:TEXT_MAX] or None
@@ -354,7 +377,9 @@ async def on_wait(db: AsyncSession, t: SvcTicket, user: Optional[User], note: Op
     if t.state != "waiting" or not (await options(db))["auto"]["wait"]:
         await db.commit()
         return
-    await ensure(db, _wait_key(t), "wait", t, _wait_title(t), note, t.follow_up_at)
+    k = await ensure(db, _wait_key(t), "wait", t, _wait_title(t), note, t.follow_up_at)
+    if k is not None and t.follow_up_at:
+        k.due_mode = check_mode(due_mode, t.follow_up_at)
     await db.commit()
 
 
@@ -617,7 +642,7 @@ def row(k: SvcTask, t: Optional[SvcTicket], cname: Optional[str], names: dict, w
         subs: Optional[dict] = None) -> dict:
     cl = k.checklist or []
     sub = (subs or {}).get(k.id) or {}
-    return {"status": k.status or "new", "parent_id": k.parent_id, "parent": None, "reminder": None, "checklist": cl,
+    return {"status": k.status or "new", "parent_id": k.parent_id, "parent": None, "reminder": None, "checklist": cl, "due_mode": k.due_mode or "by",
             "checklist_done": sum(1 for i in cl if i.get("done")), "subtasks": sub.get("all", 0), "subtasks_open": sub.get("open", 0),
             "escalated_at": _iso(k.escalated_at), "recurrence_id": k.recurrence_id, "link": _link(k), "call_id": None,
             "id": k.id, "kind": k.kind, "kind_label": KINDS.get(k.kind, k.kind), "auto": k.kind in AUTO_KINDS, "title": k.title,

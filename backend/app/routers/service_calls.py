@@ -450,6 +450,7 @@ class MoveIn(BaseModel):
     override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
     wait_note: Optional[str] = Field(None, max_length=4000)   # «המתנה»: the description / reason (owner 2026-11-28) → the task
     remind: bool = False          # «המתנה» → «חלון תזכורת» at `follow_up_at` exactly (owner 2026-11-28, 3rd round; task_reminders)
+    due_mode: str = Field("by", max_length=4)      # «עד תאריך» / «מועד קבוע מראש» — the wait task's due; «at» pops up at that moment
 
 
 async def _act(db: AsyncSession, fn, *args, **kw):
@@ -480,9 +481,12 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
     if body.state == "waiting":                  # «משימות» (owner 2026-11-28): the wait and its description become a task at once
         from app.services.service_calls import tasks as task_center
         await db.refresh(t)
-        await task_center.on_wait(db, t, me, body.wait_note)
+        try:
+            await task_center.on_wait(db, t, me, body.wait_note, body.due_mode)
+        except actions.ActionError as e:
+            raise HTTPException(status_code=e.status, detail=e.message)
         from app.services.service_calls import task_reminders
-        if body.remind and until:
+        if (body.remind or body.due_mode == "at") and until:
             try:
                 await task_reminders.set_ticket(db, t, me, until, body.wait_note or "")
             except actions.ActionError as e:          # the wait itself is kept; the reminder's problem is said
@@ -1532,7 +1536,7 @@ async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
                     "outcome": k.outcome, "outcome_label": task_center.OUTCOMES.get(k.outcome or ""), "resolution": k.resolution,
                     # owner 2026-11-28, 2nd round: assign on the card, the column, the checklist
                     "assignee_id": str(who) if who else None, "assigned_id": str(k.assignee_id) if k.assignee_id else None,
-                    "priority": k.priority, "status": k.status or "new", "parent_id": k.parent_id,
+                    "priority": k.priority, "status": k.status or "new", "parent_id": k.parent_id, "due_mode": k.due_mode or "by",
                     "checklist_total": len(k.checklist or []), "checklist_done": sum(1 for i in (k.checklist or []) if i.get("done"))})
     # 3rd round (owner 2026-11-28): the reminder still to come, the main task of a sub-task, can this user act on it
     from app.services.service_calls import task_reminders
@@ -1596,6 +1600,7 @@ class TaskIn(BaseModel):
     required: bool = False
     description: Optional[str] = Field(None, max_length=4000)      # owner 2026-11-28: a task given to someone right on the card
     priority: str = Field("normal", max_length=8)
+    due_mode: str = Field("by", max_length=4)        # «עד תאריך» / «מועד קבוע מראש» (owner 2026-11-28)
 
 
 @router.post("/tickets/{docno}/tasks")
@@ -1605,7 +1610,7 @@ async def task_add(docno: str, body: TaskIn, db: AsyncSession = Depends(get_db),
     if body.assignee_id and not who:
         raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
     try:
-        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required, body.description, body.priority)
+        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required, body.description, body.priority, body.due_mode)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)

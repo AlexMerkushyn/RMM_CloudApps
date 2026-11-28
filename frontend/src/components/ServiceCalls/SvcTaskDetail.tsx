@@ -20,10 +20,10 @@ import {
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { SvcTask, SvcTaskCheck, SvcTaskDetail, SvcTaskStatus } from '../../types/serviceCalls';
+import type { SvcDueMode, SvcTask, SvcTaskCheck, SvcTaskDetail, SvcTaskStatus } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { CancelDialog, ChecklistEditor, ResolveDialog, TaskFormDialog, TaskRow } from './SvcTaskParts';
-import { AssigneeButton, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
+import { AssigneeButton, DueLabel, DuePicker, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
 import { DocLink, TextLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
 import { BOARD } from './svcBoards';
@@ -53,16 +53,16 @@ const Prop: React.FC<{ label: string; children: React.ReactNode; testid?: string
     </Box>
 );
 
-/** «עד מתי» changed in place — saved when the field is left */
-const DueField: React.FC<{ d: SvcTaskDetail; disabled: boolean; onSave: (v: string | null) => void }> = ({ d, disabled, onSave }) => {
+/** the date changed in place: «עד תאריך» / «מועד קבוע מראש» (saved at once) and the date (saved when the field is left) */
+const DueField: React.FC<{ d: SvcTaskDetail; disabled: boolean; onSave: (v: string | null, mode: SvcDueMode) => void }> = ({ d, disabled, onSave }) => {
     const base = d.due_at ? localInput(new Date(d.due_at)) : '';
+    const mode: SvcDueMode = d.due_mode || 'by';
     const [draft, setDraft] = useState<string | null>(null);
     const v = draft ?? base;
     return (
-        <TextField size="small" type="datetime-local" fullWidth value={v} disabled={disabled} onChange={e => setDraft(e.target.value)}
-            onBlur={() => { if (draft !== null && draft !== base) onSave(draft ? new Date(draft).toISOString() : null); setDraft(null); }}
-            inputProps={{ 'data-testid': 'svc-task-detail-due', 'aria-label': 'עד מתי' }}
-            sx={{ '& .MuiInputBase-root': { height: 34, fontSize: 13, color: d.late ? 'error.main' : undefined } }} />
+        <DuePicker value={v} mode={mode} compact disabled={disabled} testid="svc-task-detail-due"
+            onChange={(nv, m) => { if (m !== mode) { if (nv) onSave(new Date(nv).toISOString(), m); } else setDraft(nv); }}
+            onBlur={() => { if (draft !== null && draft !== base) onSave(draft ? new Date(draft).toISOString() : null, mode); setDraft(null); }} />
     );
 };
 
@@ -133,7 +133,8 @@ export const TaskDetailDialog: React.FC<{ id: number; onClose: () => void; onCha
                             {d.outcome ? <Pill tone={d.outcome === 'done' ? 'green' : 'grey'}>{d.outcome_label}</Pill>
                                 : <Pill tone="blue">{statuses?.[d.status] || 'פתוחה'}</Pill>}
                             {d.priority === 'high' && open && <Pill tone="red">עדיפות גבוהה</Pill>}
-                            {d.late && <Pill tone="red">באיחור</Pill>}
+                            {d.due_at && d.due_mode === 'at' && open && <DueLabel due={d.due_at} mode="at" late={d.late} />}
+                            {d.late && d.due_mode !== 'at' && <Pill tone="red">באיחור</Pill>}
                             {d.escalated_at && open && <Pill tone="red">הוסלמה {dt(d.escalated_at)}</Pill>}
                             {d.required && open && <Pill tone="amber">חובה לפני סגירת הקריאה</Pill>}
                             {d.reminder && open && <ReminderPill r={d.reminder} onClick={can && f?.reminders !== false ? () => setDlg('remind') : undefined} />}
@@ -227,8 +228,9 @@ export const TaskDetailDialog: React.FC<{ id: number; onClose: () => void; onCha
                                     <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: STATUS_DOT[k], display: 'inline-block', marginInlineEnd: '8px' }} />{l}</MenuItem>)}
                             </TextField>
                         </Prop>}
-                        <Prop label="עד מתי">
-                            {open ? <DueField key={d.due_at || ''} d={d} disabled={!can || busy} onSave={v => run(() => api.svcTaskEdit(d.id, { due_at: v }), v ? 'המועד נשמר' : 'המועד הוסר')} />
+                        <Prop label={d.due_mode === 'at' ? 'מועד קבוע מראש' : 'עד מתי'}>
+                            {open ? <DueField key={`${d.due_at || ''}${d.due_mode}`} d={d} disabled={!can || busy}
+                                onSave={(v, m) => run(() => api.svcTaskEdit(d.id, { due_at: v, due_mode: m }), v ? 'המועד נשמר' : 'המועד הוסר')} />
                                 : <span>{d.due_at ? dt(d.due_at) : '—'}</span>}
                         </Prop>
                         {f?.reminders !== false && open && <Prop label="תזכורת (חלון קופץ)" testid="svc-task-detail-reminder">

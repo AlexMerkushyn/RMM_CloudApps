@@ -9,13 +9,15 @@
  */
 import React, { useMemo, useRef, useState } from 'react';
 import {
-    Box, Button, ButtonBase, Checkbox, Divider, FormControlLabel, InputAdornment, ListItemButton, Popover, TextField, Tooltip, Typography,
+    Box, Button, ButtonBase, Checkbox, Divider, FormControlLabel, InputAdornment, ListItemButton, Popover, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
-import { AlarmOutlined as AlarmIcon, PersonAddAlt1 as AddPersonIcon, PersonOff as NobodyIcon, Search as SearchIcon } from '@mui/icons-material';
+import {
+    AlarmOutlined as AlarmIcon, PersonAddAlt1 as AddPersonIcon, PersonOff as NobodyIcon, Search as SearchIcon, ScheduleOutlined as ScheduleIcon, PushPinOutlined as PinIcon,
+} from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
-import type { SvcReminderRef, SvcTask } from '../../types/serviceCalls';
+import type { SvcDueMode, SvcReminderRef, SvcTask } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { SvcActionDialog } from './SvcActionDialog';
 import { Avatar } from './SvcBoardUi';
@@ -224,3 +226,36 @@ export const SubTree: React.FC<{ children: React.ReactNode; testid?: string; ind
     </Box>
     );
 };
+
+/** «עד תאריך» / «מועד קבוע מראש» (owner 2026-11-28): the two ways of a task's date — done by it, or done AT it exactly (e.g. restart the
+ *  terminal server on 10.12 at 18:30; it pops up for whose it is at that moment). `value` — a datetime-local string. */
+export const DuePicker: React.FC<{ value: string; mode: SvcDueMode; onChange: (value: string, mode: SvcDueMode) => void; onBlur?: () => void; disabled?: boolean;
+    compact?: boolean; testid?: string; popup?: boolean }> = ({ value, mode, onChange, onBlur, disabled, compact, testid = 'svc-task-due', popup = true }) => (
+    <Box data-testid={testid} sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, minWidth: 0 }}>
+        <ToggleButtonGroup size="small" exclusive fullWidth value={mode} disabled={disabled} onChange={(_, v: SvcDueMode | null) => { if (v) onChange(value, v); }}
+            sx={{ bgcolor: '#fff', '& .MuiToggleButton-root': { py: 0.25, fontSize: 12.5, gap: 0.5, textTransform: 'none' }, '& .Mui-selected[value=at]': { color: '#5E35B1', bgcolor: '#EDE7F6' } }}>
+            <ToggleButton value="by" data-testid={`${testid}-by`}><ScheduleIcon sx={{ fontSize: 15 }} />עד תאריך</ToggleButton>
+            <ToggleButton value="at" data-testid={`${testid}-at`}><PinIcon sx={{ fontSize: 15 }} />מועד קבוע מראש</ToggleButton>
+        </ToggleButtonGroup>
+        <TextField size="small" type="datetime-local" fullWidth value={value} disabled={disabled} label={compact ? undefined : mode === 'at' ? 'בתאריך ובשעה' : 'עד מתי (לא חובה)'}
+            onChange={e => onChange(e.target.value, mode)} onBlur={onBlur} InputLabelProps={{ shrink: true }}
+            inputProps={{ 'data-testid': `${testid}-input`, 'aria-label': mode === 'at' ? 'בתאריך ובשעה' : 'עד מתי' }}
+            sx={compact ? { '& .MuiInputBase-root': { height: 34, fontSize: 13, bgcolor: '#fff' } } : undefined} />
+        {mode === 'at' && !compact && <Typography sx={{ fontSize: 12, color: '#5E35B1' }}>
+            {value ? 'מבצעים בדיוק בזמן הזה, לא לפניו ולא «עד».' : 'בוחרים תאריך ושעה.'}{popup && value ? ' בזמן הזה יקפוץ חלון אצל מי שהמשימה אצלו.' : ''}</Typography>}
+    </Box>
+);
+
+/** a task's date on a row / card: «עד היום 18:00» or, for «מועד קבוע מראש», a purple «📌 ב-10.12 18:30» */
+export const DueLabel: React.FC<{ due: string; mode?: SvcDueMode; late?: boolean; short?: boolean }> = ({ due, mode, late, short }) => (mode === 'at' ? (
+    <Tooltip title={`מועד קבוע מראש — לבצע ב-${new Date(due).toLocaleString('he-IL', { dateStyle: 'full', timeStyle: 'short' })}`}>
+        <Box component="span" data-testid="svc-task-due" data-mode="at" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, height: 20, px: 0.75, borderRadius: '10px',
+            bgcolor: late ? '#FFEBEE' : '#EDE7F6', color: late ? 'error.main' : '#5E35B1', fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>
+            <PinIcon sx={{ fontSize: 13 }} />{late ? 'עבר המועד · ' : short ? '' : 'ב-'}{when(due)}
+        </Box>
+    </Tooltip>
+) : (
+    <Box component="span" data-testid="svc-task-due" data-mode="by" sx={{ color: late ? 'error.main' : undefined, fontWeight: late ? 600 : 400, display: 'inline-flex', alignItems: 'center', gap: 0.25, whiteSpace: 'nowrap' }}>
+        <ScheduleIcon sx={{ fontSize: 14 }} />{late ? 'באיחור · ' : short ? '' : 'עד '}{when(due)}
+    </Box>
+));

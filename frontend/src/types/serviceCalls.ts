@@ -168,12 +168,14 @@ export interface SvcTv {
 export interface SvcTaskRow { id: number; title: string; assignee: string | null; mine: boolean; due_at: string | null; required: boolean; done_at: string | null; done_by: string | null; late: boolean;
     kind?: string; kind_label?: string; description?: string | null; outcome?: string | null; outcome_label?: string; resolution?: string | null; assignee_how?: string;
     assignee_id?: string | null; assigned_id?: string | null; priority?: 'normal' | 'high'; status?: SvcTaskStatus; parent_id?: number | null;
-    checklist_total?: number; checklist_done?: number; reminder?: SvcReminderRef | null; can?: boolean }
+    checklist_total?: number; checklist_done?: number; reminder?: SvcReminderRef | null; can?: boolean; due_mode?: SvcDueMode }
+/** «עד תאריך» (done by the due) / «מועד קבוע מראש» (done AT the due exactly — owner 2026-11-28) */
+export type SvcDueMode = 'by' | 'at';
 /** «תזכורת» still to come (owner 2026-11-28, 3rd round; backend task_reminders.py) */
 export interface SvcReminderRef { id: number; at: string; note: string | null }
 /** a pop-up due now (GET /service-calls/tasks/reminders/mine) */
 export interface SvcReminderDue {
-    id: number; at: string; note: string | null; by: string | null; kind: 'task' | 'ticket'; nobody: boolean; can_take: boolean; open: string;
+    id: number; at: string; note: string | null; by: string | null; kind: 'task' | 'ticket'; nobody: boolean; can_take: boolean; open: string; fixed?: boolean;
     task: { id: number; title: string; description: string | null; priority: 'normal' | 'high' } | null;
     ticket: { docno: string; company: string | null; details: string | null; state_label: string } | null;
 }
@@ -195,7 +197,7 @@ export interface SvcTask {
     status: SvcTaskStatus; parent_id: number | null; checklist: SvcTaskCheck[]; checklist_done: number; subtasks: number; subtasks_open: number;
     escalated_at: string | null; recurrence_id: number | null; link: { to: string; label: string } | null;
     /** 3rd round: the reminder still to come, a sub-task's main task, a main task's sub-tasks (the list only) */
-    reminder?: SvcReminderRef | null; parent?: { id: number; title: string } | null; children?: SvcTask[];
+    reminder?: SvcReminderRef | null; parent?: { id: number; title: string } | null; children?: SvcTask[]; due_mode?: SvcDueMode;
 }
 export type SvcTaskScope = 'mine' | 'open' | 'nobody' | 'created' | 'late' | 'archive';
 export interface SvcTaskList {

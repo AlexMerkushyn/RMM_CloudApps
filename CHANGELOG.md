@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Tasks, «עד תאריך» / «מועד קבוע מראש» (owner 2026-11-28: «не до определённого числа, а в конкретное число и время — например перезагрузить терминальный сервер 10.12.26 в 18:30»): every date of a task (the new / edit form, the task's window, the ticket card's «עוד פרטים», the bulk «מועד…», a ticket's «המתנה») is either «until» or a fixed moment. A fixed moment shows in purple «📌 ב-…» («עבר המועד» after it) and pops up at that moment for whose the task is, like «תזכורת» (an `auto` reminder kept equal to the due; a person's own «תזכורת» stays beside it; «עד תאריך» / closing the task cancels it, reopening brings it back). A ticket's «המתנה» with «מועד קבוע מראש» always sets the pop-up; with «עד תאריך» the «חלון תזכורת» switch is off by default. Migration `y3c5e7g9i1k4` (`svc_tasks.due_mode`, `svc_reminders.auto`).
+
 ## [2.54.0] - 2026-11-28
 
 - **Deploy:** backend first (migrations `u8x0z2b4d6f8` — `user_mail_signatures`, `v9y1a3c5e7g9` — tasks never deleted / `svc_tasks` columns, `w1a3c5e7g9i2` — task notes / recurrences / templates / prefs, `x2b4d6f8h0j3` — `svc_reminders` / `svc_reminder_acks`; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. Off by default: tasks from other modules, the morning e-mail, escalation.

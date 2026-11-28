@@ -17,7 +17,7 @@ import {
 import { Add as AddIcon, DoneAll as DoneAllIcon, Search as SearchIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
-import type { SvcTask, SvcTaskList, SvcTaskPrefs, SvcTaskScope, SvcTaskStatus } from '../types/serviceCalls';
+import type { SvcDueMode, SvcTask, SvcTaskList, SvcTaskPrefs, SvcTaskScope, SvcTaskStatus } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 import { PeekLayout } from '../components/ServiceCalls/SvcTicketPeek';
@@ -25,6 +25,7 @@ import { TaskFormDialog, TaskTree } from '../components/ServiceCalls/SvcTaskPart
 import { BoardSeg } from '../components/ServiceCalls/SvcBoardUi';
 import { BOARD } from '../components/ServiceCalls/svcBoards';
 import { taskPeople } from '../components/ServiceCalls/svcTasks';
+import { DuePicker } from '../components/ServiceCalls/SvcTaskUi';
 import { TaskDetailDialog } from '../components/ServiceCalls/SvcTaskDetail';
 import { TaskBoard } from '../components/ServiceCalls/SvcTaskBoard';
 import { TaskRecurringView } from '../components/ServiceCalls/SvcTaskRecurring';
@@ -50,13 +51,14 @@ const BulkDialog: React.FC<{ action: string; ids: number[]; statuses: Record<Svc
     const { enqueueSnackbar } = useSnackbar();
     const [value, setValue] = useState(action === 'priority' ? 'high' : action === 'status' ? 'doing' : action === 'due' ? localInput(new Date(Date.now() + 86400_000)) : '');
     const [note, setNote] = useState('');
+    const [mode, setMode] = useState<SvcDueMode>('by');
     const [busy, setBusy] = useState(false);
     const [refused, setRefused] = useState<{ id: number; title: string; why: string }[] | null>(null);
     const label = BULK.find(b => b.key === action)?.label.replace('…', '') || action;
     const go = async () => {
         setBusy(true);
         try {
-            const r = await api.svcTaskBulk({ ids, action, value: action === 'due' ? (value ? new Date(value).toISOString() : null) : value || null, note });
+            const r = await api.svcTaskBulk({ ids, action, value: action === 'due' ? (value ? new Date(value).toISOString() : null) : value || null, note, mode: action === 'due' && value ? mode : 'by' });
             enqueueSnackbar(`בוצע ל-${r.done.length} משימות${r.refused.length ? `, ${r.refused.length} לא` : ''}`, { variant: r.refused.length ? 'warning' : 'success' });
             if (r.refused.length) setRefused(r.refused); else onDone();
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
@@ -71,7 +73,7 @@ const BulkDialog: React.FC<{ action: string; ids: number[]; statuses: Record<Svc
             tone={action === 'resolve' ? 'success' : 'primary'} description="כל משימה עוברת את הבדיקות שלה — מי שאין לו הרשאה למשימה מסוימת, היא תופיע ברשימת «לא בוצע».">
             {action === 'assign' && <Autocomplete size="small" options={people} getOptionLabel={p => p.name} value={people.find(p => p.id === value) || null}
                 onChange={(_, v) => setValue(v?.id || '')} renderInput={p => <TextField {...p} label="למי (ריק — בלי אחראי)" />} />}
-            {action === 'due' && <TextField size="small" type="datetime-local" label="עד מתי (ריק — בלי מועד)" value={value} onChange={e => setValue(e.target.value)} InputLabelProps={{ shrink: true }} />}
+            {action === 'due' && <DuePicker value={value} mode={mode} onChange={(v, m) => { setValue(v); setMode(m); }} testid="svc-task-bulk-due" />}
             {action === 'priority' && <TextField select size="small" label="עדיפות" value={value} onChange={e => setValue(e.target.value)}>
                 <MenuItem value="normal">רגילה</MenuItem><MenuItem value="high">גבוהה</MenuItem></TextField>}
             {action === 'status' && <TextField select size="small" label="עמודה" value={value} onChange={e => setValue(e.target.value)}>

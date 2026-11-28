@@ -14,18 +14,18 @@ import {
 } from '@mui/material';
 import {
     Block as CancelIcon, Close as CloseIcon, EditOutlined as EditIcon, MoreVert as MoreIcon, PriorityHigh as HighIcon, Replay as ReopenIcon, TaskAlt as DoneIcon,
-    ChecklistRtl as CheckIcon, SubdirectoryArrowLeft as SubIcon, Launch as LinkIcon, Add as AddIcon, AlarmOutlined as AlarmIcon, ScheduleOutlined as ScheduleIcon,
+    ChecklistRtl as CheckIcon, SubdirectoryArrowLeft as SubIcon, Launch as LinkIcon, Add as AddIcon, AlarmOutlined as AlarmIcon,
     ChevronLeft as ChevronIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type SvcTaskIn } from '../../api/client';
-import type { SvcTask, SvcTaskCheck, SvcTaskFeatures, SvcTaskTemplate } from '../../types/serviceCalls';
+import type { SvcDueMode, SvcTask, SvcTaskCheck, SvcTaskFeatures, SvcTaskTemplate } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { useAuth } from '../../contexts/AuthContext';
 import { SvcActionDialog } from './SvcActionDialog';
 import { DocLink, TextLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
-import { AssigneeButton, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
+import { AssigneeButton, DueLabel, DuePicker, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
 import { BOARD } from './svcBoards';
 import { STATUS_DOT, dt, kindTone, showKind, when } from './svcTasks';
 import { localInput } from './svcTicketUtil';
@@ -84,8 +84,7 @@ export const TaskRow: React.FC<{ k: SvcTask; onOpenTicket?: (docno: string) => v
                     {!!k.checklist?.length && <MiniProgress done={k.checklist_done} total={k.checklist.length} label="רשימת תיוג — בוצעו / הכול" icon={<CheckIcon sx={{ fontSize: 14 }} />} />}
                     {toggle}
                     {k.reminder && open && <ReminderPill r={k.reminder} onClick={k.can && reminders ? () => setDlg('remind') : undefined} />}
-                    {k.due_at && open && <Box component="span" sx={{ color: k.late ? 'error.main' : undefined, fontWeight: k.late ? 600 : 400, display: 'inline-flex', alignItems: 'center', gap: 0.25 }}
-                        data-testid="svc-task-due"><ScheduleIcon sx={{ fontSize: 14 }} />{k.late ? 'באיחור · ' : 'עד '}{when(k.due_at)}</Box>}
+                    {k.due_at && open && <DueLabel due={k.due_at} mode={k.due_mode} late={k.late} />}
                     {k.done_at && <span>{k.done_by ? `${k.done_by} · ` : ''}{dt(k.done_at)}{k.resolution ? ` — ${k.resolution}` : ''}</span>}
                     {k.link && <Box component={RouterLink} to={k.link.to} sx={{ color: 'primary.main', display: 'inline-flex', alignItems: 'center', gap: 0.25 }} data-testid="svc-task-link">
                         {k.link.label}<LinkIcon sx={{ fontSize: 13 }} /></Box>}
@@ -264,7 +263,7 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
     const [people, setPeople] = useState<Person[]>([]);
     const [tpls, setTpls] = useState<SvcTaskTemplate[]>([]);
     const [f, setF] = useState({ title: task?.title || '', description: task?.description || '', assignee_id: task?.assigned_id || '',
-        due_at: task?.due_at ? localInput(new Date(task.due_at)) : '', priority: task?.priority || 'normal', docno: docno || '' });
+        due_at: task?.due_at ? localInput(new Date(task.due_at)) : '', priority: task?.priority || 'normal', docno: docno || '', due_mode: (task?.due_mode || 'by') as SvcDueMode });
     const [checks, setChecks] = useState<SvcTaskCheck[]>([]);
     const [busy, setBusy] = useState(false);
     useEffect(() => { api.svcTaskPeople().then(setPeople).catch(() => setPeople([])); }, []);
@@ -283,7 +282,7 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
     const save = async () => {
         setBusy(true);
         const body: SvcTaskIn = { title: f.title, description: f.description || null, assignee_id: f.assignee_id || null,
-            due_at: f.due_at ? new Date(f.due_at).toISOString() : null, priority: f.priority };
+            due_at: f.due_at ? new Date(f.due_at).toISOString() : null, priority: f.priority, due_mode: f.due_at ? f.due_mode : 'by' };
         try {
             const k = task ? await api.svcTaskEdit(task.id, body)
                 : await api.svcTaskCreate({ ...body, docno: f.docno.trim() || undefined, company_id: companyId, parent_id: parentId ?? null,
@@ -309,13 +308,10 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
                 data-testid="svc-task-form-me" sx={{ whiteSpace: 'nowrap' }}>אליי</Button>}
             </Box>
             {who && !who.access && <Alert severity="info" sx={{ py: 0 }}>ל{who.name} אין גישה ל«קריאות שירות» — הוא יראה את המשימה בפעמון ובדף «משימות» (רק את שלו).</Alert>}
-            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: '1fr 1fr' }}>
-                <TextField size="small" type="datetime-local" label="עד מתי (לא חובה)" value={f.due_at} onChange={e => setF({ ...f, due_at: e.target.value })} InputLabelProps={{ shrink: true }}
-                    inputProps={{ 'data-testid': 'svc-task-form-due' }} />
-                <TextField select size="small" label="עדיפות" value={f.priority} onChange={e => setF({ ...f, priority: e.target.value as 'normal' | 'high' })}>
-                    <MenuItem value="normal">רגילה</MenuItem><MenuItem value="high">גבוהה</MenuItem>
-                </TextField>
-            </Box>
+            <DuePicker value={f.due_at} mode={f.due_mode} onChange={(v, m) => setF({ ...f, due_at: v, due_mode: m })} testid="svc-task-form-due" />
+            <TextField select size="small" label="עדיפות" value={f.priority} onChange={e => setF({ ...f, priority: e.target.value as 'normal' | 'high' })} sx={{ maxWidth: 200 }}>
+                <MenuItem value="normal">רגילה</MenuItem><MenuItem value="high">גבוהה</MenuItem>
+            </TextField>
             {!task && !companyId && !parentId && <TextField size="small" label="מספר קריאה (לא חובה)" value={f.docno} onChange={e => setF({ ...f, docno: e.target.value })}
                 inputProps={{ dir: 'ltr', maxLength: 16, 'data-testid': 'svc-task-form-docno' }} helperText="המשימה תופיע גם בכרטיס הקריאה, ו«טופל» יוכל לסגור אותה" />}
             {!task && checklists && <Box>

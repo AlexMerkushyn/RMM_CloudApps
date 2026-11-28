@@ -342,6 +342,8 @@ class SvcTask(Base):
     escalated_at = Column(DateTime(timezone=True), nullable=True)                           # an overdue task escalated (once)
     recurrence_id = Column(Integer, ForeignKey("svc_task_recurrences.id", ondelete="SET NULL"), nullable=True)
     last_activity_at = Column(DateTime(timezone=True), nullable=True)
+    # «מועד קבוע מראש» (owner 2026-11-28, migration y3c5e7g9i1k4): 'by' — done by `due_at`; 'at' — done AT `due_at` exactly
+    due_mode = Column(String(4), nullable=False, default="by", server_default="by")
 
 
 class SvcTaskNote(Base):
@@ -424,6 +426,7 @@ class SvcReminder(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     fired_at = Column(DateTime(timezone=True), nullable=True)
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
+    auto = Column(Boolean, nullable=False, default=False, server_default="false")   # the pop-up of an «מועד קבוע מראש» task
 
 
 class SvcReminderAck(Base):

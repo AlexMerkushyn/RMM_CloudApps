@@ -12,18 +12,18 @@ import { Box, Button, Checkbox, FormControlLabel, IconButton, MenuItem, TextFiel
 import { AlarmAddOutlined as AlarmIcon, Block as CancelIcon, Tune as MoreIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { SvcTaskRow, SvcTicketCard } from '../../types/serviceCalls';
+import type { SvcDueMode, SvcTaskRow, SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { ChecklistButton } from './SvcKits';
 import { TaskDetailDialog } from './SvcTaskDetail';
 import { TextLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
-import { AssigneeButton, PersonChip, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
+import { AssigneeButton, DueLabel, DuePicker, PersonChip, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
 import { BOARD } from './svcBoards';
-import { type TaskPerson, kindTone, showKind, when } from './svcTasks';
+import { type TaskPerson, kindTone, showKind } from './svcTasks';
 import { SVC } from './svcStyle';
 
-const EMPTY = { title: '', due_at: '', required: false, description: '', priority: 'normal' };
+const EMPTY = { title: '', due_at: '', required: false, description: '', priority: 'normal', due_mode: 'by' as SvcDueMode };
 
 export const TaskList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -44,7 +44,7 @@ export const TaskList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) =
         setBusy(true);
         const ok = await run(() => api.svcTaskAdd(t.docno, {
             title: f.title.trim(), assignee_id: who?.id || undefined, due_at: f.due_at ? new Date(f.due_at).toISOString() : undefined, required: f.required,
-            description: f.description.trim() || undefined, priority: f.priority,
+            description: f.description.trim() || undefined, priority: f.priority, due_mode: f.due_at ? f.due_mode : 'by',
         }));
         setBusy(false);
         if (ok) { setF(EMPTY); setWho(null); setMore(false); enqueueSnackbar(who ? `המשימה נוספה ונמסרה ל${who.name}` : 'המשימה נוספה', { variant: 'success' }); }
@@ -71,10 +71,9 @@ export const TaskList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) =
                         {k.reminder && !k.done_at && <ReminderPill r={k.reminder} onClick={can && reminders ? () => setRemind(k) : undefined} />}
                     </Box>
                     {k.description && !k.done_at && !sub && <Typography variant="caption" component="div" color="text.secondary" sx={{ whiteSpace: 'pre-wrap' }}>{k.description}</Typography>}
-                    {(k.due_at || k.done_at) && <Typography variant="caption" component="div" color={k.late ? 'error' : 'text.secondary'} sx={{ fontWeight: k.late ? 600 : 400 }}>
-                        {k.done_at ? `${k.outcome_label || 'טופל'}${k.done_by ? ` ע״י ${k.done_by}` : ''}${k.resolution ? ` — ${k.resolution}` : ''}`
-                            : `${k.late ? 'באיחור · ' : 'עד '}${when(k.due_at)}`}
-                    </Typography>}
+                    {k.done_at && <Typography variant="caption" component="div" color="text.secondary">
+                        {`${k.outcome_label || 'טופל'}${k.done_by ? ` ע״י ${k.done_by}` : ''}${k.resolution ? ` — ${k.resolution}` : ''}`}</Typography>}
+                    {!k.done_at && k.due_at && <Box sx={{ fontSize: 12, color: 'text.secondary', mt: 0.25 }}><DueLabel due={k.due_at} mode={k.due_mode} late={k.late} /></Box>}
                 </Box>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0, pt: 0.25 }}>
                     <AssigneeButton k={k} can={can && anyone} compact={sub} onChanged={reload} testid="svc-task-assign" />
@@ -105,7 +104,7 @@ export const TaskList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) =
                     <Button size="small" variant="contained" disabled={!f.title.trim() || busy} onClick={add} data-testid="svc-task-add" sx={{ minWidth: 0 }}>הוספה</Button>
                 </Box>
                 {more && <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: '1fr 1fr', mt: 1, px: 0.5, pb: 0.5 }}>
-                    <TextField size="small" type="datetime-local" label="עד מתי" value={f.due_at} onChange={e => setF({ ...f, due_at: e.target.value })} InputLabelProps={{ shrink: true }} />
+ <Box sx={{ gridColumn: '1 / -1' }}><DuePicker value={f.due_at} mode={f.due_mode} onChange={(v, m) => setF({ ...f, due_at: v, due_mode: m })} testid="svc-task-quick-due" /></Box>
                     <TextField select size="small" label="עדיפות" value={f.priority} onChange={e => setF({ ...f, priority: e.target.value })}>
                         <MenuItem value="normal">רגילה</MenuItem><MenuItem value="high">גבוהה</MenuItem></TextField>
                     <TextField size="small" label="תיאור (לא חובה)" multiline maxRows={5} value={f.description} onChange={e => setF({ ...f, description: e.target.value })}

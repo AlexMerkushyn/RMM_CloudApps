@@ -113,7 +113,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcAssigned, SvcAssistResult, SvcPrioFile, SvcNoticePreview, SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcDevice, SvcCallTicket, SvcHealth, SvcReport, SvcReportQuery, SvcReportRow, SvcCompanyView, SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcReplyResult, SvcTask, SvcTaskList, SvcTaskDetail, SvcTaskTemplate, SvcTaskTemplateIn, SvcTaskRecurrences, SvcTaskRecurrenceIn, SvcTaskReport, SvcTaskPrefs, SvcCompanyTasks, SvcRemindersMine, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcAssigned, SvcAssistResult, SvcPrioFile, SvcNoticePreview, SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcDevice, SvcCallTicket, SvcHealth, SvcReport, SvcReportQuery, SvcReportRow, SvcCompanyView, SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcReplyResult, SvcTask, SvcTaskList, SvcTaskDetail, SvcTaskTemplate, SvcTaskTemplateIn, SvcTaskRecurrences, SvcTaskRecurrenceIn, SvcTaskReport, SvcTaskPrefs, SvcCompanyTasks, SvcDueMode, SvcRemindersMine, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -180,7 +180,7 @@ export interface User {
 }
 /** «משימות»: what a person sets on a task */
 export interface SvcTaskIn { title: string; description?: string | null; assignee_id?: string | null; due_at?: string | null; priority?: string;
-    status?: string; checklist?: (string | { id?: string; text: string; done?: boolean })[]; parent_id?: number | null }
+    status?: string; checklist?: (string | { id?: string; text: string; done?: boolean })[]; parent_id?: number | null; due_mode?: SvcDueMode }
 export interface ProfileIn { full_name?: string; email?: string; phone?: string; city?: string; address?: string; gender?: string; avatar?: string }
 /** «חתימה למיילים» in «הפרופיל שלי» (owner 2026-11-28): `image` a data URI, `preview` the ready HTML (an e-mail gets the picture inline) */
 export interface MailSignature { text: string; image: string | null; image_place: string; places: Record<string, string>; set: boolean; preview: string }
@@ -1719,7 +1719,7 @@ export const api = {
     svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
     svcRefresh: (docno: string) => client.post<{ queued: boolean; at: string }>(`/service-calls/tickets/${encodeURIComponent(docno)}/refresh`).then(r => r.data),
     svcTake: (docno: string, version: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/take`, { version }).then(r => r.data),
-    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; wait_note?: string; follow_up_at?: string; remind?: boolean; close_code?: string; override_reason?: string }) =>
+    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; wait_note?: string; follow_up_at?: string; remind?: boolean; due_mode?: SvcDueMode; close_code?: string; override_reason?: string }) =>
         client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
     svcOutboxRetry: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/retry`).then(r => r.data),
     svcReply: (docno: string, text: string, email = false) => client.post<SvcReplyResult>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply`, { text, email }).then(r => r.data),
@@ -1871,7 +1871,7 @@ export const api = {
     svcTemplateSave: (data: { title: string; body: string; active: boolean }, id?: number) =>
         (id ? client.put<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>(`/service-calls/templates/${id}`, data) : client.post<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>('/service-calls/templates', data)).then(r => r.data),
     svcTemplateDelete: (id: number) => client.delete<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>(`/service-calls/templates/${id}`).then(r => r.data),
-    svcTaskAdd: (docno: string, data: { title: string; assignee_id?: string; due_at?: string; required?: boolean; description?: string; priority?: string }) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tasks`, data).then(r => r.data),
+    svcTaskAdd: (docno: string, data: { title: string; assignee_id?: string; due_at?: string; required?: boolean; description?: string; priority?: string; due_mode?: SvcDueMode }) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tasks`, data).then(r => r.data),
     svcTaskDone: (id: number, done: boolean) => client.post<SvcTicketCard>(`/service-calls/tasks/${id}/done`, { done }).then(r => r.data),
     svcTaskDelete: (id: number) => client.delete<SvcTicketCard>(`/service-calls/tasks/${id}`).then(r => r.data),
     /** «משימות» (owner 2026-11-28) */
@@ -1890,7 +1890,7 @@ export const api = {
         form.append('file', file);
         return client.post<SvcTaskDetail>(`/service-calls/tasks/${id}/files`, form).then(r => r.data);
     },
-    svcTaskBulk: (data: { ids: number[]; action: string; value?: string | null; note?: string }) =>
+    svcTaskBulk: (data: { ids: number[]; action: string; value?: string | null; note?: string; mode?: SvcDueMode }) =>
         client.post<{ done: number[]; refused: { id: number; title: string; why: string }[] }>('/service-calls/tasks/bulk', data).then(r => r.data),
     svcTaskTemplates: () => client.get<{ items: SvcTaskTemplate[]; can_edit: boolean; enabled: boolean }>('/service-calls/tasks/templates').then(r => r.data),
     svcTaskTemplateSave: (data: SvcTaskTemplateIn, id?: number) =>
