@@ -72,11 +72,13 @@ export interface SvcTicketList {
     close_codes: Record<string, string>; wait_reasons: Record<string, string>;
 }
 export interface SvcTicketCard extends SvcTicketRow {
-    contact_phone: string | null; contact_mobile?: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
+    contact_phone: string | null; contact_mobile?: string | null;
+    /** every phone of the contact (owner 2026-11-28): the employee's mobile, the ticket's, work, own «טלפון» fields — each once */
+    contact_phones?: { which: string; label: string; number: string }[]; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
-    checklists: SvcChecklistRow[]; procedures: { id: string; title: string; items: string[] }[]; actions: SvcPreparedAction[];
+    checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
@@ -117,7 +119,11 @@ export interface SvcNotify {
     notices: { id: number; to: string; subject: string; state: 'sent' | 'failed'; error: string | null; survey: boolean; at: string | null }[];
     survey: { rating: number | null; comment: string | null; answered_at: string | null; expires_at: string; expired: boolean } | null;
 }
-export interface SvcNoticePreview { enabled: boolean; to: string | null; subject: string; body: string; company: string | null; can_send: boolean; survey_possible: boolean; survey_days: number }
+export interface SvcNoticePreview { enabled: boolean; to: string | null; subject: string; body: string; company: string | null; can_send: boolean; survey_possible: boolean; survey_days: number;
+    /** the sender's «חתימה למיילים» (HTML, owner 2026-11-28) — added to the e-mail; '' = none */
+    signature?: string }
+/** a «נהלי עבודה» procedure of the ticket's company or its main company (`inherited` = that company's name) */
+export interface SvcProcedureRef { id: string; title: string; items: string[]; level?: 'critical' | 'important' | 'other'; inherited?: string | null }
 export interface SvcAssistResult {
     kind: 'summary' | 'draft' | 'similar'; model: string; usage: { in?: number; out?: number };
     summary?: { problem: string; checked: string; blocking: string; now: string }; reply?: string;
@@ -297,7 +303,7 @@ export interface SvcDevices {
               os?: string | null; history: { total: number; recent: number }; repeat: boolean }[];
     suggested: SvcDevice[]; sources: string[]; repeat_days: number;
     /** the contact's own ScreenConnect computers («עובדים» → «מחשבים», owner 2026-11-28) — shown at once, untied (`linked`: tied too) */
-    employee?: (SvcDevice & { removed?: boolean })[];
+    employee?: (SvcDevice & { removed?: boolean; details?: Record<string, string> })[];
 }
 
 /** «תקלה כללית» (stage 4d) */

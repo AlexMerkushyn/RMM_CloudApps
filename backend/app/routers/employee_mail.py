@@ -32,6 +32,7 @@ from app.models.employee_mail import EmployeeMailFile, EmployeeMailTemplate
 from app.models.user import User
 from app.services import employee_history as history
 from app.services import employee_mail as em
+from app.services import mail_signature
 from app.services import system_mail
 from app.services.domain_email_service import SmtpNotConfigured, send_html
 from app.utils.audit_logger import log_audit_event
@@ -150,10 +151,18 @@ class MailIn(BaseModel):
     body: str = Field(..., min_length=1)
     attachments: List[dict] = []
     template_id: Optional[UUID] = None
+    signature: bool = True              # «חתימה למיילים» of the sender (owner 2026-11-28), on by default
 
 
-async def _plan(db: AsyncSession, company_id: UUID, body: MailIn, user: User, *, masked: bool) -> tuple[Company, list[dict], bool]:
-    """Per employee: the address, whether it can go, why not, and the rendered subject / text."""
+def _with_signature(wrapped: str, signature: str) -> str:
+    """The signature after the cleaned text (`em.wrap` cleans HTML and would drop its `cid:` picture) — it is our own markup."""
+    if not signature:
+        return wrapped
+    return wrapped[:-len("</div>")] + signature + "</div>" if wrapped.endswith("</div>") else wrapped + signature
+
+
+async def _plan(db: AsyncSession, company_id: UUID, body: MailIn, user: User, *, masked: bool, signature: str = "") -> tuple[Company, list[dict], bool]:
+    """Per employee: the address, whether it can go, why not, and the rendered subject / text (+ the sender's signature)."""
     company = await db.get(Company, company_id)
     if company is None:
         raise HTTPException(status_code=404, detail="החברה לא נמצאה")
@@ -175,7 +184,7 @@ async def _plan(db: AsyncSession, company_id: UUID, body: MailIn, user: User, *,
         missing: set = set()
         subject = em.render(body.subject, vals, as_html=False, missing=missing, masked=masked)
         html_body = em.render(body.body, vals, as_html=True, missing=missing, masked=masked)
-        row = {"id": str(e.id), "name": e.full_name, "email": email, "ok": True, "reason": None, "subject": subject, "html": em.wrap(html_body),
+        row = {"id": str(e.id), "name": e.full_name, "email": email, "ok": True, "reason": None, "subject": subject, "html": _with_signature(em.wrap(html_body), signature),
                "missing": sorted(missing)}
         if not email or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             row.update(ok=False, reason="אין כתובת מייל תקינה")
@@ -196,7 +205,8 @@ async def preview(company_id: UUID, body: MailIn, db: AsyncSession = Depends(get
         await em.clean_refs(db, body.attachments)
     except em.MailError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    _c, plan, uses_pw = await _plan(db, company_id, body, user, masked=True)
+    sig = mail_signature.out(await mail_signature.get(db, user.id))["preview"] if body.signature else ""
+    _c, plan, uses_pw = await _plan(db, company_id, body, user, masked=True, signature=sig)
     return {"recipients": plan, "uses_password": uses_pw, "can_send": sum(1 for r in plan if r["ok"])}
 
 
@@ -209,7 +219,10 @@ async def send(company_id: UUID, body: MailIn, request: Request, db: AsyncSessio
         raise HTTPException(status_code=409, detail=str(e))
     except em.MailError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    company, plan, uses_pw = await _plan(db, company_id, body, user, masked=False)
+    sig = await mail_signature.for_mail(db, user) if body.signature else None
+    if sig:
+        attachments = [*attachments, *sig.attachments]
+    company, plan, uses_pw = await _plan(db, company_id, body, user, masked=False, signature=sig.html if sig else "")
     todo = [r for r in plan if r["ok"]]
     if not todo:
         raise HTTPException(status_code=422, detail="אין למי לשלוח — לאף אחד מהנבחרים אין כתובת מייל תקינה" + (" וסיסמה לאתר" if uses_pw else ""))
@@ -221,7 +234,7 @@ async def send(company_id: UUID, body: MailIn, request: Request, db: AsyncSessio
         r["sent"], r["error"] = ok, err
 
     await asyncio.gather(*(one(r) for r in todo))
-    names = [a.filename for a in attachments]
+    names = [a.filename for a in attachments if not a.content_id]
     emps = {e.id: e for e in (await db.execute(select(Employee).where(Employee.id.in_([UUID(r["id"]) for r in plan if r.get("sent") is not None])))).scalars().all()}
     for r in todo:
         e = emps.get(UUID(r["id"]))

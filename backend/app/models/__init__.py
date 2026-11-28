@@ -45,3 +45,4 @@ from .cdata import CdSettings, CdCustomer, CdLink, CdSubscription, CdInvoice, Cd
 from .documents import DocFolder, DocFile  # noqa: E402,F401
 from .employee_mail import EmployeeMailTemplate, EmployeeMailFile  # noqa: E402,F401
 from .voice_ai import VoiceAiSettings, VoiceAiCall, VoiceAiAudio, VoiceAiPrompt  # noqa: E402,F401
+from .mail_signature import UserMailSignature  # noqa: E402,F401

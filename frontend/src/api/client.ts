@@ -179,6 +179,8 @@ export interface User {
     photo?: string | null;
 }
 export interface ProfileIn { full_name?: string; email?: string; phone?: string; city?: string; address?: string; gender?: string; avatar?: string }
+/** «חתימה למיילים» in «הפרופיל שלי» (owner 2026-11-28): `image` a data URI, `preview` the ready HTML (an e-mail gets the picture inline) */
+export interface MailSignature { text: string; image: string | null; image_place: string; places: Record<string, string>; set: boolean; preview: string }
 
 export interface ModuleSettings {
     domain_tracking: boolean;
@@ -1097,6 +1099,11 @@ export const api = {
     updateProfile: (data: ProfileIn) => client.put<User>('/users/me', data).then(r => r.data),
     uploadMyPhoto: (file: File) => { const f = new FormData(); f.append('file', file); return client.post<User>('/users/me/photo', f).then(r => r.data); },
     deleteMyPhoto: () => client.delete<User>('/users/me/photo').then(r => r.data),
+    /** «חתימה למיילים» (owner 2026-11-28) — only the own one */
+    mySignature: () => client.get<MailSignature>('/users/me/signature').then(r => r.data),
+    saveMySignature: (data: { text?: string; image_place?: string }) => client.put<MailSignature>('/users/me/signature', data).then(r => r.data),
+    uploadSignatureImage: (file: File) => { const f = new FormData(); f.append('file', file); return client.post<MailSignature>('/users/me/signature/image', f).then(r => r.data); },
+    deleteSignatureImage: () => client.delete<MailSignature>('/users/me/signature/image').then(r => r.data),
     uploadUserPhoto: (id: string, file: File) => { const f = new FormData(); f.append('file', file); return client.post<User>(`/users/${id}/photo`, f).then(r => r.data); },
     deleteUserPhoto: (id: string) => client.delete<User>(`/users/${id}/photo`).then(r => r.data),
     /** «שכחתי סיסמה» (public): the same answer for anything */

@@ -40,6 +40,52 @@ export const ContactMachines: React.FC<{ t: SvcTicketCard }> = ({ t }) => {
     );
 };
 
+/** the details the ticket page shows of a contact's computer (owner 2026-11-28; backend assets.sc_details — our copy only) */
+const SC_DETAILS: [string, string, 'ltr' | 'date' | ''][] = [
+    ['machine_name', 'שם המחשב', 'ltr'], ['session_name', 'שם ב-ScreenConnect', ''], ['user', 'משתמש מחובר', 'ltr'], ['domain', 'דומיין', 'ltr'],
+    ['os', 'מערכת הפעלה', 'ltr'], ['server', 'שרת', ''], ['maker', 'יצרן ודגם', 'ltr'], ['serial', 'מספר סידורי', 'ltr'], ['cpu', 'מעבד', 'ltr'],
+    ['ram', 'זיכרון', 'ltr'], ['private_ip', 'כתובת IP פנימית', 'ltr'], ['public_ip', 'כתובת IP חיצונית', 'ltr'], ['mac', 'כתובת MAC', 'ltr'],
+    ['online_since', 'מחובר מאז', 'date'], ['last_connected', 'התחבר לאחרונה', 'date'], ['last_disconnected', 'התנתק לאחרונה', 'date'],
+    ['last_boot', 'הפעלה אחרונה', 'date'], ['last_activity', 'פעילות אחרונה', 'date'], ['client_version', 'גרסת הסוכן', 'ltr'], ['group', 'קבוצה', ''],
+];
+const STATUS_HE: Record<string, string> = { online: 'מחובר', offline: 'לא מחובר', never: 'לא התחבר מעולם' };
+
+/** The ticket page's block «המחשב של …» (owner 2026-11-28): the contact's ScreenConnect computers with what our copy knows of them
+ *  (system, user, IPs, hardware, times); the name opens «התחברות» / «פתיחה בדף «מחשבים»». Shown only with the ScreenConnect right
+ *  (the card's `devices.employee` is empty otherwise). */
+export const ContactComputers: React.FC<{ t: SvcTicketCard; sx?: object }> = ({ t, sx }) => {
+    const [open, setOpen] = useState<ScMachineRef | null>(null);
+    const list = t.devices?.employee || [];
+    if (!list.length) return null;
+    const dt = (v: string) => new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
+    return (
+        <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 1.5, md: 2 }, mb: 2, ...sx }} data-testid="svc-contact-computers">
+            <Typography sx={{ fontSize: 16, fontWeight: 600, mb: 1 }}>{list.length > 1 ? 'המחשבים' : 'המחשב'} של {t.employee?.name || 'איש הקשר'}</Typography>
+            {list.map((d, i) => (
+                <Box key={d.key} sx={{ pt: i ? 1.5 : 0, mt: i ? 1.5 : 0, borderTop: i ? 1 : 0, borderColor: 'divider' }} data-testid="svc-contact-computer">
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                        <ScIcon sx={{ color: d.removed ? '#cbd5e1' : SC_COLOR[d.status || ''] || '#94a3b8' }} />
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                            <Typography sx={{ fontWeight: 600 }} noWrap><bdi>{d.name}</bdi></Typography>
+                            <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>{d.removed ? 'הוסר מ-ScreenConnect' : STATUS_HE[d.status || ''] || ''} · ScreenConnect</Typography>
+                        </Box>
+                        <Button size="small" variant="outlined" startIcon={<ScIcon />} onClick={() => setOpen(scRef(d))} data-testid="svc-contact-computer-actions">התחברות…</Button>
+                    </Box>
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(110px, auto) 1fr', columnGap: 1.5, rowGap: 0.5, fontSize: 13 }}>
+                        {SC_DETAILS.filter(([k]) => d.details?.[k]).map(([k, label, kind]) => (
+                            <React.Fragment key={k}>
+                                <Box sx={{ color: 'text.secondary' }}>{label}</Box>
+                                <Box sx={{ wordBreak: 'break-word', minWidth: 0 }}>{kind === 'date' ? dt(d.details![k]) : kind === 'ltr' ? <bdi dir="ltr">{d.details![k]}</bdi> : d.details![k]}</Box>
+                            </React.Fragment>
+                        ))}
+                    </Box>
+                </Box>
+            ))}
+            <ScMachineActions machine={open} companyId={t.company_id} onClose={() => setOpen(null)} />
+        </Paper>
+    );
+};
+
 const when = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL') : '');
 const sub = (d: { model?: string | null; serial?: string | null; user?: string | null; os?: string | null }) =>
     [d.model, d.serial && `S/N ${d.serial}`, d.user, d.os].filter(Boolean).join(' · ');

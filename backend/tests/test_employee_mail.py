@@ -170,6 +170,22 @@ def test_send_rules(ctx, smtp, monkeypatch):
     assert client.post(f"{base}/send", headers=h["nopw"], json={**plain, "attachments": [{"type": "doc", "id": "11111111-1111-1111-1111-111111111111"}]}).status_code == 422
     import uuid
     assert client.post(f"{base}/send", headers=h["nopw"], json={**plain, "employee_ids": [str(uuid.uuid4()) for _ in range(101)]}).status_code == 422
+    # «חתימה למיילים» of the sender (owner 2026-11-28): added by default (its picture inline), «signature: false» leaves it out
+    import io
+    from PIL import Image
+    pic = io.BytesIO(); Image.new("RGB", (200, 80), "navy").save(pic, "JPEG")
+    client.put("/api/users/me/signature", headers=h["nopw"], json={"text": "רוני — תמיכה"})
+    client.post("/api/users/me/signature/image", headers=h["nopw"], files={"file": ("s.jpg", pic.getvalue(), "image/jpeg")})
+    try:
+        pv = client.post(f"{base}/preview", headers=h["nopw"], json=plain).json()
+        assert "רוני — תמיכה" in pv["recipients"][0]["html"] and "data:image/jpeg" in pv["recipients"][0]["html"]
+        client.post(f"{base}/send", headers=h["nopw"], json=plain)
+        assert "רוני — תמיכה" in smtp[-1]["html"] and "cid:sig-" in smtp[-1]["html"] and smtp[-1]["attachments"][-1][0] == "signature.jpg"
+        client.post(f"{base}/send", headers=h["nopw"], json={**plain, "signature": False})
+        assert "רוני — תמיכה" not in smtp[-1]["html"] and not smtp[-1]["attachments"]
+    finally:
+        client.put("/api/users/me/signature", headers=h["nopw"], json={"text": ""})
+        client.delete("/api/users/me/signature/image", headers=h["nopw"])
 
     from app.services.domain_email_service import SmtpNotConfigured
     import app.routers.employee_mail as r

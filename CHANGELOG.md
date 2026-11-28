@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- «הפרופיל שלי» → «חתימה למיילים» (owner 2026-11-28): text lines and an optional picture (logo / photo, resized to ≤ 320×160, «לצד הטקסט» / «מעל הטקסט» / «מתחת לטקסט»), added automatically to the e-mails a user sends through the portal — «שליחה כמייל ללקוח» and «עדכון ללקוח» in a ticket (instead of «בברכה, <name>» / «צוות התמיכה»), «מייל לעובדים» («לצרף את החתימה שלי», on by default). The picture goes inline (`cid:`). Migration `u8x0z2b4d6f8` (`user_mail_signatures`); API `GET/PUT /users/me/signature`, `POST/DELETE /users/me/signature/image` (own only).
+- Service calls (owner 2026-11-28): «תבנית» (the module's reply templates) is always in «תשובה ללקוח» — also when it goes by e-mail — and in «עדכון ללקוח»; the e-mail confirm and «עדכון ללקוח» show the signature that will close the e-mail.
+- Ticket page: every phone of the contact (the employee's mobile, the ticket's, work, the company's own «טלפון» fields — each number once, labelled); «התקשרות» offers them all.
+- Ticket page: «המחשב של …» — the contact's ScreenConnect computers with the details of our copy (user, system, maker / model, serial, CPU / RAM, IPs / MAC, times).
+- «נהלי החברה» in a ticket: on the page a link «נהלי החברה (n)» — hover opens the company's «נהלי עבודה» one under the other (critical red, important orange, others green), hovering one shows its text, «פתיחת נהלי החברה»; in the side panel the tab «נהלי חברה» after «זמנים».
+
 ## [2.53.0] - 2026-11-28
 
 - **Deploy:** backend first (migration `t7w9y1a3c5e7` — `m2p_settings.ignored_senders`, then restart), then the frontend; no new permissions; `scripts/tls/` unchanged.

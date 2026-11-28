@@ -1650,7 +1650,7 @@ def test_checklists_procedures_actions(env, monkeypatch):
     assert get("worker")["procedures"] == []
     assert c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["worker"], json={"procedure_id": pid}).status_code == 404
     procs = get("lead")["procedures"]
-    assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"]}]
+    assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"], "level": "other", "inherited": None}]
     card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": pid}).json()
     assert {"לכבות", "להחליף"} <= {k["title"] for k in card["tasks"]}
     # owner 2026-11-26: the main company's procedures too (the ticket's company is its child); an unrelated one's never
@@ -1674,6 +1674,10 @@ def test_checklists_procedures_actions(env, monkeypatch):
     try:
         mpid = c.portal.call(main_company, True)
         assert [x["title"] for x in get("lead")["procedures"]] == ["SVT החלפת טונר", "SVT נוהל של הראשית"]
+        # «נהלי החברה» on the ticket (owner 2026-11-28): the main company's name; the text on hover through the ticket company's route
+        assert get("lead")["procedures"][1]["inherited"] == PREFIX + "_main"
+        one = c.get(f"/api/companies/{env.cid}/work-procedures/{mpid}", headers=h["lead"]).json()
+        assert "<li>לדווח</li>" in one["content"] and one["inherited"]["company"] == PREFIX + "_main"
         card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": mpid}).json()
         assert "לדווח" in {k["title"] for k in card["tasks"]}
     finally:
@@ -2324,8 +2328,39 @@ def test_devices_in_tickets(env, monkeypatch):
     mine = card["devices"]["employee"]
     assert [(m["key"], m["name"], m["status"], m["linked"], m["removed"]) for m in mine] == [("svt-sess-1", "SVT-LAPTOP", "online", False, False)], mine
     assert c.get("/api/service-calls/tickets/SVT26000182", headers=h["worker"]).json()["devices"]["employee"] == []   # no ScreenConnect right
+    # the ticket page's «מחשב» block (owner 2026-11-28): the details of our copy only
+    det = mine[0]["details"]
+    assert det["machine_name"] == "SVT-LAPTOP" and det["user"] == "ALPHA\\dana" and det["serial"] == "SVT-SER-2" and "notes" not in det
     card = c.post("/api/service-calls/tickets/SVT26000182/devices", headers=h["devs"], json={"source": "sc", "key": "svt-sess-1"}).json()
     assert card["devices"]["employee"][0]["linked"]
+    # every phone of the contact (owner 2026-11-28): mobile, the ticket's, work, the company's own «טלפון» fields — each number once
+    async def phones(on: bool):
+        from sqlalchemy import select as sel
+        from app.models.company import Company
+        from app.models.employee import Employee
+        from app.models.service_calls import SvcTicket
+        async with AsyncSessionLocal() as db:
+            co = await db.get(Company, uuid_of(env.cid))
+            t = (await db.execute(sel(SvcTicket).where(SvcTicket.docno == "SVT26000182"))).scalar_one()
+            if not on:
+                co.employee_settings = phones.saved
+                await db.commit()
+                return
+            phones.saved = co.employee_settings
+            co.employee_settings = {"custom_fields": ["טלפון בבית", "טלפון נוסף"]}
+            e = await db.get(Employee, t.employee_id)
+            e.mobile_phone, e.work_phone = "050-1112233", "03-7654321"
+            e.extra_data = {"טלפון בבית": "08-9998877", "טלפון נוסף": "+972-50-111-2233"}
+            t.contact_phone = "03-7654321"
+            await db.commit()
+    c.portal.call(phones, True)
+    try:
+        got = c.get("/api/service-calls/tickets/SVT26000182", headers=h["devs"]).json()["contact_phones"]
+        assert [(p["which"], p["number"]) for p in got] == [("employee_mobile", "050-1112233"), ("contact", "03-7654321"),
+                                                           ("field:טלפון בבית", "08-9998877")], got
+        assert got[2]["label"] == "טלפון בבית (עובדים)"
+    finally:
+        c.portal.call(phones, False)
 
 
 def test_scrub_customer_data_and_secrets():
@@ -2992,10 +3027,10 @@ def test_notice_and_survey_options(env, monkeypatch):
     now = datetime.now(timezone.utc)
     mails: list = []
 
-    async def fake_deliver(db, to, subject, html_body):
+    async def fake_deliver(db, to, subject, html_body, attachments=None):
         if "SMTP-FAIL" in subject:
             raise OSError("connection refused")
-        mails.append((to, subject, html_body))
+        mails.append((to, subject, html_body, attachments))
     monkeypatch.setattr(notices, "_deliver", fake_deliver)
     fake = FakeClient()
     fake.put("SVT26000271", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="אין אינטרנט", NAME="רונית")
@@ -3025,7 +3060,22 @@ def test_notice_and_survey_options(env, monkeypatch):
     assert c.post(url, headers=h["other"], json=msg).status_code == 403                                   # not his ticket
     assert c.post(url, headers=h["worker"], json={**msg, "survey": True}).status_code == 422             # the ticket is open
     card = c.post(url, headers=h["worker"], json={**msg, "to": "evil@x.example"}).json()                  # a typed address is ignored
-    to, subj, body_html = mails[-1]
+    to, subj, body_html, _a = mails[-1]
+    assert "צוות התמיכה" in pv["body"] and pv["signature"] == ""                                       # no own signature: as before
+    # «חתימה למיילים» (owner 2026-11-28): the sender's own signature closes the e-mail, its picture inline (cid)
+    from PIL import Image as _Image
+    import io as _io
+    pic = _io.BytesIO(); _Image.new("RGB", (500, 200), "navy").save(pic, "JPEG")
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": "דני — תמיכה טכנית\n03-5551234"})
+    c.post("/api/users/me/signature/image", headers=h["worker"], files={"file": ("logo.jpg", pic.getvalue(), "image/jpeg")})
+    pv2 = c.get(url, headers=h["worker"]).json()
+    assert "צוות התמיכה" not in pv2["body"] and "דני — תמיכה טכנית" in pv2["signature"] and "data:image/jpeg" in pv2["signature"]
+    c.post(url, headers=h["worker"], json={"subject": "עדכון", "body": pv2["body"]})
+    _to, _s, sig_html, sig_atts = mails[-1]
+    assert "דני — תמיכה טכנית" in sig_html and sig_atts and f"cid:{sig_atts[0].content_id}" in sig_html and "data:" not in sig_html
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": ""})
+    c.delete("/api/users/me/signature/image", headers=h["worker"])
+    assert c.get(url, headers=h["worker"]).json()["signature"] == ""
     assert to == "ronit@customer.example" and "&lt;script&gt;" in body_html and "<script>" not in body_html and "survey" not in body_html
     assert card["notify"]["notices"][0]["state"] == "sent" and any(e["kind"] == "notice" for e in card["events"])
     card = c.post(url, headers=h["lead"], json={"subject": "SMTP-FAIL", "body": "x"}).json()               # the manager may; a failure is recorded
@@ -3636,10 +3686,10 @@ def test_reply_also_by_mail(env, monkeypatch):
     now = datetime.now(timezone.utc)
     mails: list = []
 
-    async def fake_deliver(db, to, subject, html_body, reply_to, files):
+    async def fake_deliver(db, to, subject, html_body, reply_to, files, inline=None):
         if "FAIL" in html_body:
             raise OSError("connection refused")
-        mails.append((to, subject, html_body, reply_to, [n for n, _ in files]))
+        mails.append((to, subject, html_body, reply_to, [n for n, _ in files], inline))
     monkeypatch.setattr(notices, "_deliver_reply", fake_deliver)
     monkeypatch.setattr(system_mail, "is_server", lambda cfg: True)
     box: list = [None]
@@ -3674,7 +3724,8 @@ def test_reply_also_by_mail(env, monkeypatch):
     assert c.post(url, headers=h["other"], json={"text": "שלום", "email": True}).status_code in (403, 409)   # not his ticket
     r = c.post(url, headers=h["worker"], json={"text": "שלום <b>יעל</b>\nהמדפסת תוקנה", "email": True}).json()
     assert r["mail"] == {"state": "sent", "to": "yael@customer.example", "error": None}
-    to, subject, body_html, reply_to, files = mails[-1]
+    to, subject, body_html, reply_to, files, _inline = mails[-1]
+    assert "בברכה" in body_html                                                                         # no own signature: «בברכה, <name>»
     assert to == "yael@customer.example" and subject.startswith("[SVT26000291] המדפסת") and reply_to == "support@cloudapps.example"
     assert "&lt;b&gt;" in body_html and "<b>יעל" not in body_html and "SVT26000291" in body_html and not files
     assert any(e["kind"] == "reply_mail" for e in r["events"]) and r["messages"][-1]["kind"] == "reply"
@@ -3685,3 +3736,15 @@ def test_reply_also_by_mail(env, monkeypatch):
     r = c.post("/api/service-calls/tickets/SVT26000291/reply-files", headers=h["worker"], data={"text": "מצורף", "email": "true"},
                files=[("files", ("report.pdf", b"%PDF-1.4 x", "application/pdf"))]).json()
     assert r["mail"]["state"] == "sent" and mails[-1][4] == ["report.pdf"]
+    # the own signature replaces «בברכה, <name>» and its picture goes inline (owner 2026-11-28)
+    from PIL import Image as _Image
+    import io as _io
+    pic = _io.BytesIO(); _Image.new("RGB", (300, 120), "teal").save(pic, "PNG")
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": "דני\nwww.cloudapps.example", "image_place": "above"})
+    c.post("/api/users/me/signature/image", headers=h["worker"], files={"file": ("logo.png", pic.getvalue(), "image/png")})
+    c.post(url, headers=h["worker"], json={"text": "עם חתימה", "email": True})
+    body_html, inline = mails[-1][2], mails[-1][5]
+    assert "בברכה" not in body_html and 'href="https://www.cloudapps.example"' in body_html and inline and inline[0].content_id
+    assert body_html.index("data-signature") < body_html.index("להמשך הטיפול")                          # the signature, then the footer
+    c.put("/api/users/me/signature", headers=h["worker"], json={"text": ""})
+    c.delete("/api/users/me/signature/image", headers=h["worker"])

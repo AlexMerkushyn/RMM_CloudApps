@@ -1,11 +1,13 @@
 /**
  * «הפרופיל שלי» (header menu, owner 2026-10-22): the user's own name, e-mail, picture (a photo or one of the icons), phone,
  * city, address, gender — PUT /users/me, POST/DELETE /users/me/photo. The groups are shown, never changed here.
+ * «חתימה למיילים» (owner 2026-11-28, `SignatureSection`): saved with «שמירה» (PUT /users/me/signature), the picture at once.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, TextField, Typography } from '@mui/material';
 import { useSnackbar } from 'notistack';
-import { api } from '../../api/client';
+import { api, type MailSignature } from '../../api/client';
+import { SignatureSection } from './SignatureSection';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiErrorText } from '../../utils/passwords';
 import { AvatarPicker } from './avatars';
@@ -23,6 +25,15 @@ export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = (
     const [seen, setSeen] = useState(false);
     const [popup, setPopup] = useState('auto');
     const [busy, setBusy] = useState(false);
+    const [sig, setSig] = useState<MailSignature | null>(null);
+    const [sigText, setSigText] = useState('');
+    const [sigPlace, setSigPlace] = useState('side');
+    useEffect(() => {
+        if (!open) return undefined;
+        let alive = true;
+        api.mySignature().then(s => { if (alive) { setSig(s); setSigText(s.text); setSigPlace(s.image_place || 'side'); } }).catch(() => undefined);
+        return () => { alive = false; };
+    }, [open]);
     if (open !== seen) {                    // each opening starts from the current user
         setSeen(open);
         if (open && user) setPopup(user.pbx_popup_mode || 'auto');
@@ -35,6 +46,7 @@ export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = (
         setBusy(true);
         try {
             await api.updateProfile(form);
+            if (sig && (sigText !== sig.text || sigPlace !== sig.image_place)) await api.saveMySignature({ text: sigText, image_place: sigPlace });
             await refreshUser();
             enqueueSnackbar('הפרופיל נשמר', { variant: 'success' });
             onClose();
@@ -63,6 +75,10 @@ export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = (
                         <TextField label="עיר" value={form.city} onChange={set('city')} inputProps={{ maxLength: 120, 'data-testid': 'profile-city' }} />
                         <TextField label="כתובת" value={form.address} onChange={set('address')} inputProps={{ maxLength: 255 }} />
                     </Box>
+                    <Divider />
+                    <SignatureSection sig={sig} text={sigText} place={sigPlace} onText={setSigText} onPlace={setSigPlace}
+                        onImage={s => setSig(x => ({ ...s, text: x?.text ?? s.text, image_place: x?.image_place ?? s.image_place }))} />
+                    <Divider />
                     {user.pbx_extension && isModuleEnabled('telephony') && <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }} data-testid="profile-pbx">
                         <Typography variant="body2">מספר פנימי במרכזייה: <b dir="ltr">{user.pbx_extension}</b></Typography>
                         {checkPermission(user, 'telephony.provision_own', 'write') && <TpQrButton ext={user.pbx_extension} testId="profile-qr" />}

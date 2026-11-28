@@ -129,8 +129,22 @@ async def employee_machines(db: AsyncSession, employee_id) -> list[dict]:
     q = (select(ScMachine).join(EmployeeDevice, EmployeeDevice.sc_session_id == ScMachine.session_id)
          .where(EmployeeDevice.employee_id == employee_id).order_by(ScMachine.machine_name))
     return [{**_entry("sc", m.session_id, m.machine_name or m.name, " ".join(x for x in (m.manufacturer, m.model) if x) or None, m.serial,
-                      m.user_name, m.os_name, m.status, m.last_connected_at), "removed": m.removed_at is not None}
+                      m.user_name, m.os_name, m.status, m.last_connected_at), "removed": m.removed_at is not None, "details": sc_details(m)}
             for m in (await db.execute(q)).scalars()]
+
+
+def sc_details(m) -> dict:
+    """What the ticket page shows of a contact's computer (owner 2026-11-28) — only fields of our copy `sc_machines` (never the
+    notes, the screenshot or anything `parse.DROP_*` removed); empty ones are left out."""
+    ram = f"{round(m.ram_mb / 1024)} GB" if m.ram_mb else None
+    cpu = " · ".join(x for x in (m.cpu, f"{m.cpu_cores} ליבות" if m.cpu_cores else None) if x) or None
+    rows = {"session_name": m.name, "machine_name": m.machine_name, "domain": m.domain, "user": m.user_name,
+            "os": " ".join(x for x in (m.os_name, m.os_version) if x) or None, "server": "כן" if m.is_server else None,
+            "maker": " ".join(x for x in (m.manufacturer, m.model) if x) or None, "serial": m.serial, "cpu": cpu, "ram": ram,
+            "private_ip": m.private_ip, "public_ip": m.public_ip, "mac": m.mac, "client_version": m.client_version,
+            "online_since": _iso(m.online_since), "last_connected": _iso(m.last_connected_at), "last_disconnected": _iso(m.last_disconnected_at),
+            "last_boot": _iso(m.last_boot_at), "last_activity": _iso(m.last_activity_at), "group": m.group_raw}
+    return {k: v for k, v in rows.items() if v}
 
 
 async def link(db: AsyncSession, t: SvcTicket, user: User, source: str, key: str) -> SvcTicketAsset:

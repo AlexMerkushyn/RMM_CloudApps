@@ -46,6 +46,7 @@ POST /service-calls/tickets/{docno}/checklist             service_calls.work:wri
 POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
 GET  /service-calls/rules/journal                         service_calls.work:read — «יומן כללים» (automatic rules: record + notify only)
 """
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
@@ -367,7 +368,8 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
     return {
         **_row(t, company.name if company else None, actions.display_name(owner) if owner else None, tech, rules, urg),
         "can_urgency": user_can(me, "service_calls.urgency", "write"),
-        "contact_phone": t.contact_phone, "contact_mobile": (await _mobiles(db, [t.employee_id])).get(t.employee_id), "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
+        "contact_phone": t.contact_phone, "contact_mobile": (await _mobiles(db, [t.employee_id])).get(t.employee_id),
+        "contact_phones": await _contact_phones(db, t), "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
         "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
         "vip_source": t.vip_source,
         "wait_reason": t.wait_reason, "wait_reason_label": cfg.WAIT_REASONS.get(t.wait_reason or ""), "follow_up_at": _iso(t.follow_up_at),
@@ -1809,7 +1811,12 @@ async def _procedures(db: AsyncSession, t: SvcTicket, me: User) -> list[dict]:
     ids = await company_tree.with_ancestors(db, t.company_id)
     rank = {cid: i for i, cid in enumerate(ids)}
     rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id.in_(ids)).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
-    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in sorted(rows, key=lambda p: rank[p.company_id])]
+    names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_(ids)))).scalars()} if ids else {}
+    # level / the main company it comes from (owner 2026-11-28: «נהלי החברה» on the ticket — the text is read only on hover,
+    # through GET /companies/{the ticket's company}/work-procedures/{id})
+    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content), "level": p.level,
+             "inherited": names.get(p.company_id) if p.company_id != t.company_id else None}
+            for p in sorted(rows, key=lambda p: rank[p.company_id])]
 
 
 class ChecklistIn(BaseModel):
@@ -2611,18 +2618,52 @@ class TicketDialIn(BaseModel):
     device: Optional[str] = Field(None, max_length=64)
 
 
+_PHONE_LABEL = re.compile(r"טלפון|נייד|פלאפון|סלולרי|phone|mobile|cell", re.I)
+_PHONE_VALUE = re.compile(r"\+?[\d\-\s().]{7,20}")
+
+
+def _phone_digits(n: str) -> str:
+    d = re.sub(r"\D", "", n or "")
+    return "0" + d[3:] if d.startswith("972") else d
+
+
+async def _contact_phones(db: AsyncSession, t) -> list[dict]:
+    """Every phone of the ticket's contact (owner 2026-11-28 — the ticket page shows them all): the employee's mobile first
+    (owner 2026-11-25), the ticket's PHONENUM, the work phone, then the company's own visible «טלפון» fields of «עובדים»;
+    the same number once. Only the ticket's own records — these are also the only numbers «התקשרות» may dial."""
+    from app.services.employee_fields import normalize_settings, phone_text
+    out, seen = [], set()
+
+    def add(which: str, label: str, number) -> None:
+        n = phone_text(number).strip() if number not in (None, "") else ""
+        d = _phone_digits(n)
+        if n and len(d) >= 3 and d not in seen:
+            seen.add(d)
+            out.append({"which": which, "label": label, "number": n})
+
+    emp = await db.get(Employee, t.employee_id) if t.employee_id else None
+    fields = []
+    if emp is not None:
+        co = await db.get(Company, emp.company_id)
+        # a «טלפון» field, or (old v1 fields are «text») one named like a phone whose value looks like a number
+        fields = [f for f in normalize_settings(co.employee_settings if co else None)["fields"]
+                  if not f["builtin"] and f.get("visible", True) and (f["type"] == "phone" or _PHONE_LABEL.search(f["label"] or ""))]
+        add("employee_mobile", "נייד (עובדים)", emp.mobile_phone)
+    add("contact", "איש הקשר בקריאה", t.contact_phone)
+    if emp is not None:
+        add("employee_work", "טלפון בעבודה (עובדים)", emp.work_phone)
+        extra = emp.extra_data or {}
+        for f in fields:
+            v = extra.get(f["key"])
+            if f["type"] == "phone" or (isinstance(v, (str, int)) and _PHONE_VALUE.fullmatch(str(v).strip())):
+                add(f"field:{f['key']}", f"{f['label']} (עובדים)", v)
+    return out
+
+
 async def _ticket_numbers(db: AsyncSession, t) -> dict:
     """The numbers the portal may dial for a ticket — only its own records, never one typed by hand."""
     from app.routers.telephony_dial import dial_number
-    out = {}
-    emp = await db.get(Employee, t.employee_id) if t.employee_id else None
-    if emp is not None and emp.mobile_phone and dial_number(emp.mobile_phone):     # the mobile first (owner 2026-11-25)
-        out["employee_mobile"] = emp.mobile_phone
-    if t.contact_phone and dial_number(t.contact_phone):
-        out["contact"] = t.contact_phone
-    if emp is not None and emp.work_phone and dial_number(emp.work_phone):
-        out["employee_work"] = emp.work_phone
-    return out
+    return {p["which"]: p["number"] for p in await _contact_phones(db, t) if dial_number(p["number"])}
 
 
 @router.get("/tickets/{docno}/dial")
@@ -2631,9 +2672,9 @@ async def ticket_dial_options(docno: str, db: AsyncSession = Depends(get_db), me
     from app.dependencies import user_can
     t = await _get(db, docno)
     ok = await svc_calls.telephony_on(db) and bool(me.pbx_extension) and (user_can(me, "telephony.calls_own", "read") or user_can(me, "telephony.calls_all", "read"))
-    labels = {"contact": "איש הקשר בקריאה", "employee_work": "טלפון בעבודה (עובדים)", "employee_mobile": "נייד (עובדים)"}
+    labels = {p["which"]: p["label"] for p in await _contact_phones(db, t)} if ok else {}
     nums = await _ticket_numbers(db, t) if ok else {}
-    return {"can": ok and bool(nums), "numbers": [{"which": k, "label": labels[k], "number": v} for k, v in nums.items()]}
+    return {"can": ok and bool(nums), "numbers": [{"which": k, "label": labels.get(k, k), "number": v} for k, v in nums.items()]}
 
 
 @router.post("/tickets/{docno}/dial")

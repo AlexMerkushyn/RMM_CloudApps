@@ -61,7 +61,7 @@ export function useSvcTicket(docno: string, onChanged?: () => void) {
 }
 
 /** the tab and the writing box follow each other: «התכתבות» ↔ «תשובה ללקוח», «פנימי» ↔ «הערה פנימית» */
-export type TicketTab = 'chat' | 'internal' | 'related' | 'time' | 'timeline';
+export type TicketTab = 'chat' | 'internal' | 'related' | 'time' | 'procedures' | 'timeline';
 export type ComposeMode = 'reply' | 'note';
 
 export const useTabAndMode = (onSent?: () => void) => {
