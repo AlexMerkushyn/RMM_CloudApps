@@ -105,7 +105,7 @@ export const TicketMeta: React.FC<{ t: SvcTicketCard; onReload: () => void; full
         {!(t.contact_mobile || t.contact_phone) && !(full && t.contact_phones?.length) && !!t.devices?.employee?.length && <span>· <ContactMachines t={t} /></span>}
         {full && t.procedures_access !== 'no_right' && <span>· <ProceduresLink t={t} /></span>}
         {full && <span>· נפתחה {dt(t.started_at)}</span>}
-        {full && t.owner && <span>· מטפל: {t.owner}</span>}
+        {full && t.owner && <span>· מטפל: {t.owner}{t.helpers?.length ? ` + ${t.helpers.map(x => x.name).join(', ')}` : ''}</span>}
         {!t.company && <Tooltip describeChild title="הלקוח ב-Priority לא מקושר לחברה בפורטל («מספר לקוח ב-Priority» ב«דף הבית» שלה)">
             <Chip size="small" label="לקוח לא מקושר" sx={{ height: 20 }} /></Tooltip>}
         {!t.prio_active && <Tooltip describeChild title="הקריאה נסגרה או בוטלה ב-Priority — אין עליה פעולות עבודה בפורטל">

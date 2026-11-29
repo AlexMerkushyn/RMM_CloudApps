@@ -1865,7 +1865,9 @@ export const api = {
     svcAssignedMine: () => client.get<{ items: SvcAssigned[] }>('/service-calls/assigned/mine').then(r => r.data),
     svcSetDuty: (user_id: string, day?: string) => client.put<SvcDuty>('/service-calls/duty', { user_id, day }).then(r => r.data),
     svcClearDuty: (day?: string) => client.delete<SvcDuty>('/service-calls/duty', { params: { day } }).then(r => r.data),
-    svcAssign: (docno: string, version: number, user_id: string, note?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/assign`, { version, user_id, note }).then(r => r.data),
+    svcAssign: (docno: string, version: number, user_id: string, note?: string, helper_ids?: string[]) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/assign`, { version, user_id, note, ...(helper_ids ? { helper_ids } : {}) }).then(r => r.data),
+    svcHelpers: (docno: string, user_ids: string[]) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/helpers`, { user_ids }).then(r => r.data),
     svcDashboard: () => client.get<SvcDashboard>('/service-calls/dashboard').then(r => r.data),
     svcTemplates: () => client.get<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>('/service-calls/templates').then(r => r.data),
     svcTemplateSave: (data: { title: string; body: string; active: boolean }, id?: number) =>

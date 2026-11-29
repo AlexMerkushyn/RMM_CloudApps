@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcEvent, SvcTask, SvcTicket, SvcTimeEntry, SvcVisit
@@ -106,7 +106,8 @@ async def my_day(db: AsyncSession, user: User) -> dict:
         time_rows.append({"id": e.id, "docno": t.docno, "details": t.details, "started_at": e.started_at.isoformat(),
                           "ended_at": e.ended_at.isoformat() if e.ended_at else None, "minutes": minutes(e), "kind_label": cfg.WORK_KINDS.get(e.kind, e.kind),
                           "description": e.description, "running": e.ended_at is None})
-    tickets = (await db.execute(select(SvcTicket).where(SvcTicket.owner_id == user.id, SvcTicket.prio_active.is_(True),
+    tickets = (await db.execute(select(SvcTicket).where(or_(SvcTicket.owner_id == user.id, SvcTicket.helpers.contains([str(user.id)])),   # + «טכנאים נוספים»
+                                                        SvcTicket.prio_active.is_(True),
                                                         SvcTicket.state.notin_(("closed", "final", "cancelled"))).order_by(SvcTicket.vip.desc(), SvcTicket.started_at))).scalars().all()
     from app.services.service_calls import tasks as task_center
     my_tasks = await task_center.my_open(db, user)       # «המשימות שלי» (owner 2026-11-28): assigned, of my tickets, the manager's

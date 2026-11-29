@@ -28,6 +28,9 @@ EVENT_TEXT = {
     "state": "המצב השתנה",
     "priority_written": "עודכן ב-Priority",
     "priority_failed": "העדכון ב-Priority נכשל",
+    "priority_unassigned": "השיבוץ ב-Priority בוטל לפני ביטול הקריאה (Priority לא מבטל קריאה עם טכנאים)",
+    "helpers": "טכנאים נוספים השתנו",
+    "helper_added": "נוסף טכנאי לקריאה",
     "priority_conflict": "לא עודכן ב-Priority: הסטטוס שם השתנה בינתיים",
     "reply": "נשלחה תשובה ללקוח",
     "note": "נוספה הערה פנימית",
@@ -102,7 +105,9 @@ async def _bump(db: AsyncSession, t: SvcTicket, version: int, **values) -> None:
                           + (f", אצל {display_name(who)}" if who else "") + ". הכרטיס רוענן — נסו שוב")
 
 
-SEND_FIELDS = ("CALLTYPECODE", "TECHNICIANLOGIN")      # what a write of a ticket may carry (never CALLSTATUSCODE — owner 2026-11-23)
+SEND_FIELDS = ("CALLTYPECODE", "TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3")   # never CALLSTATUSCODE (owner 2026-11-23)
+HELPER_FIELDS = ("TECHNICIANLOGIN2", "TECHNICIANLOGIN3")     # «טכנאים נוספים» (owner 2026-11-29) — "" clears one
+HELPERS_MAX = len(HELPER_FIELDS)
 
 
 async def _expected(db: AsyncSession, t: SvcTicket) -> tuple[str, Optional[str]]:
@@ -144,6 +149,66 @@ async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, call_type: Option
 
 def _event(db: AsyncSession, t: SvcTicket, user: User, kind: str, data: dict) -> None:
     db.add(SvcEvent(ticket_id=t.id, kind=kind, source="portal", user_id=user.id, data=data, at=datetime.now(timezone.utc)))
+
+
+async def set_helpers(db: AsyncSession, t: SvcTicket, actor: User, user_ids: list, commit: bool = True) -> Optional[SvcOutbox]:
+    """«טכנאים נוספים» (owner 2026-11-29): up to HELPERS_MAX more technicians besides the owner — set by the owner or a manager
+    (`manager.is_manager`). In Priority they are TECHNICIANLOGIN2 / TECHNICIANLOGIN3 («שם ב-Priority» of each; one without it stays
+    only in the portal) — one queued write of the fields that differ. Each one added gets the «שובצת לקריאה» pop-up (`helper_added`)."""
+    from app.services.service_calls.manager import is_manager
+    if t.state in CLOSED or not t.prio_active:
+        raise ActionError(409, "הקריאה סגורה")
+    if actor.id != t.owner_id and not await is_manager(db, actor):
+        raise ActionError(403, "טכנאים נוספים — מי שהקריאה אצלו או המנהל התורן")
+    ids, seen = [], set()
+    for x in user_ids or []:
+        s = str(x)
+        if s in seen or (t.owner_id and s == str(t.owner_id)):
+            continue
+        seen.add(s)
+        ids.append(s)
+    if len(ids) > HELPERS_MAX:
+        raise ActionError(422, f"אפשר עד {HELPERS_MAX} טכנאים נוספים (כמו ב-Priority)")
+    users = []
+    for s in ids:
+        try:
+            u = await db.get(User, uuid.UUID(s))
+        except ValueError:
+            u = None
+        if u is None or not u.is_active:
+            raise ActionError(422, "משתמש לא פעיל או לא קיים")
+        users.append(u)
+    before = [str(x) for x in (t.helpers or [])]
+    if before == ids:
+        return None
+    t.helpers = ids
+    added = [u for u in users if str(u.id) not in before]
+    removed = [s for s in before if s not in ids]
+    names = {str(u.id): display_name(u) for u in (await db.execute(select(User).where(User.id.in_([uuid.UUID(s) for s in before + ids])))).scalars()} if before + ids else {}
+    now = datetime.now(timezone.utc)
+    _event(db, t, actor, "helpers", {"after": [names.get(s) for s in ids], "added": [display_name(u) for u in added], "removed": [names.get(s) for s in removed]})
+    for u in added:
+        if u.id != actor.id:
+            db.add(SvcEvent(ticket_id=t.id, kind="helper_added", source="portal", user_id=actor.id, at=now, data={"to_id": str(u.id), "after": u.username}))
+    # Priority: the logins in the order chosen ("" clears a slot); only the fields that differ from what it has now
+    logins = [await login_of(db, u.id) or "" for u in users]
+    want = {f: (logins[i] if i < len(logins) else "") for i, f in enumerate(HELPER_FIELDS)}
+    have = list(t.prio_technicians or []) + ["", ""]
+    for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id, SvcOutbox.state == "pending", SvcOutbox.action == "status")
+                               .order_by(SvcOutbox.id))).scalars().all():
+        for i, f in enumerate(HELPER_FIELDS):
+            if f in (o.payload or {}):
+                have[i] = o.payload[f]
+    payload = {f: v for i, (f, v) in enumerate(want.items()) if (have[i] or "") != v}
+    out = None
+    if payload:
+        exp_type, _ = await _expected(db, t)
+        out = SvcOutbox(ticket_id=t.id, action="status", payload=payload, expect_status=None, expect_call_type=exp_type,
+                        idem_key=uuid.uuid4().hex, state="pending", created_by=actor.id, next_at=now)
+        db.add(out)
+    if commit:
+        await db.commit()
+    return out
 
 
 async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict) -> Optional[SvcOutbox]:

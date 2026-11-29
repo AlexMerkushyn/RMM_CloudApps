@@ -31,7 +31,7 @@ export const SvcAssignWatcher: React.FC = () => {
         const open = () => navigate(`/service-calls?t=${encodeURIComponent(a.docno)}`);
         enqueueSnackbar(
             <Box data-testid="svc-assigned-popup" sx={{ minWidth: 0 }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{a.vip ? '★ ' : ''}שובצה אליך קריאה <bdi dir="ltr">{a.docno}</bdi></Typography>
+                <Typography sx={{ fontWeight: 700, fontSize: 14.5 }}>{a.vip ? '★ ' : ''}{a.helper ? 'צורפת כטכנאי נוסף לקריאה' : 'שובצה אליך קריאה'} <bdi dir="ltr">{a.docno}</bdi></Typography>
                 <Typography sx={{ fontSize: 13.5 }}>{[a.company, a.details].filter(Boolean).join(' · ')}</Typography>
                 {a.note && <Typography sx={{ fontSize: 13.5, mt: 0.25 }}>הערה: {a.note}</Typography>}
                 {a.by && <Typography sx={{ fontSize: 12.5, opacity: 0.85 }}>שיבץ: {a.by}</Typography>}

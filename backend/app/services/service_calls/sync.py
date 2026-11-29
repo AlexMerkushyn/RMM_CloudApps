@@ -53,6 +53,7 @@ EVENT_TEXT = {
     "call_type": "«סוג קריאה» ב-Priority השתנה",
     "state_from_priority": "המצב בפורטל השתנה לפי Priority",
     "owner_from_priority": "המטפל בפורטל השתנה לפי הטכנאי ב-Priority",
+    "helpers_from_priority": "הטכנאים הנוספים בפורטל השתנו לפי Priority",
 }
 
 
@@ -275,6 +276,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             await db.flush()
             _event(db, t, "new", {"status": f["prio_status"], "technician": f["prio_technician"]}, now)
             await _follow_owner(db, t, f["prio_technician"], False, rules, owners, now)
+            _follow_helpers(db, t, f["prio_technicians"], True, rules, owners, now)
             counts["new"] += 1
             have[docno] = t
             touched.append(t)
@@ -318,6 +320,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             counts["closed"] += 1
         elif not t.prio_active and f["prio_active"]:
             _event(db, t, "reopened", {"status": f["prio_status"]}, now)
+        helpers_changed = list(f["prio_technicians"] or []) != list(t.prio_technicians or [])
         for k, v in f.items():
             setattr(t, k, v)
         if t.company_id is None and f["custname"]:
@@ -325,6 +328,8 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
         t.prio_hash = h
         # the portal's owner follows Priority's technician (owner 2026-11-23)
         moved = await _follow_owner(db, t, f["prio_technician"], tech_changed, rules, owners, now) or moved
+        if helpers_changed:
+            _follow_helpers(db, t, f["prio_technicians"], False, rules, owners, now)
         if moved:
             # only a change of the portal's state (or Priority's «active») makes an open card stale — a new status / technician /
             # call type alone does not (owner 2026-11-23: after every write the next read gave «הקריאה עודכנה בינתיים»)
@@ -379,6 +384,26 @@ async def _follow_owner(db: AsyncSession, t: SvcTicket, login: Optional[str], ch
         await timer.stop(db, before, commit=False, only_ticket=t.id, note="הטכנאי הוחלף ב-Priority")
     name = lambda u: (u.full_name or u.username) if u else None   # noqa: E731
     _event(db, t, "owner_from_priority", {"before": name(before), "after": name(after), "technician": login}, now)
+    return True
+
+
+def _follow_helpers(db: AsyncSession, t: SvcTicket, logins: list, new: bool, rules: dict, maps: dict, now: datetime) -> bool:
+    """«טכנאים נוספים» follow Priority's TECHNICIANLOGIN2 / 3 when they changed there (owner 2026-11-29): each login → its portal user
+    («שם ב-Priority»); «nobody» logins and logins of no portal user are left out; the owner is never his own helper. Not on a closed
+    ticket or while the portal's own write waits (it will change Priority)."""
+    if t.state in ("closed", "final", "cancelled") or not t.prio_active or t.id in maps["unsent"]:
+        return False
+    ids = []
+    for lg in logins or []:
+        uid = None if not lg or lg in rules["unassigned_logins"] else maps["user"].get(lg)
+        if uid and uid != t.owner_id and str(uid) not in ids:
+            ids.append(str(uid))
+    if ids == [str(x) for x in (t.helpers or [])]:
+        return False
+    if not ids and new:
+        return False
+    t.helpers = ids
+    _event(db, t, "helpers_from_priority", {"technicians": [x for x in logins or [] if x]}, now)
     return True
 
 
