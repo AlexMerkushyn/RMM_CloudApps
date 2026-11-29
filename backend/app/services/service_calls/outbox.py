@@ -101,6 +101,22 @@ LEGACY = "בוטל: הפורטל כותב עכשיו את «סוג קריאה» 
 WAITS_FOR_EARLIER = "ממתין: עדכון קודם של הקריאה לא עבר ב-Priority — «שוב» או «ביטול» עליו, ואז זה יישלח"
 
 
+UNASSIGN_FIELDS = ("TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3")
+UNASSIGN_REFUSAL = "שובצו טכנאים"          # Priority's «לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה»
+
+
+def _unassign(db: AsyncSession, client: Any, counter: Callable[[str], None], row: SvcOutbox, t: SvcTicket, body: dict, now: datetime) -> None:
+    """Clear the call's technicians in Priority (one PATCH, op `svc_unassign`) before the cancel; the cancel then carries no
+    technician. The portal's own owner / «טכנאים נוספים» stay as they were (who worked on it)."""
+    from app.services.service_calls.actions import HELPER_FIELDS
+    counter("svc_unassign")
+    client._request("PATCH", _key(t.docno), body={f: "" for f in UNASSIGN_FIELDS}, retries=1)
+    for f in UNASSIGN_FIELDS:
+        body.pop(f, None)
+    t.prio_technician, t.prio_technicians = None, []
+    _event(db, row, "priority_unassigned", {"fields": list(UNASSIGN_FIELDS), "helpers": list(HELPER_FIELDS)}, now)
+
+
 async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], now: Optional[datetime] = None,
                ticket_ids: Optional[set] = None) -> dict:
     """Send what is due; returns counts. The caller checked the module and the switch. `ticket_ids` limits it (tests)."""
@@ -115,7 +131,7 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
     srow = await get_or_create(db)
     status_map = cfg.normalize_status_map(srow.status_map)
     rules = cfg.normalize_rules(srow.rules)
-    from app.services.service_calls.actions import SEND_FIELDS
+    from app.services.service_calls.actions import HELPER_FIELDS, SEND_FIELDS
     stuck: set[int] = set()            # a ticket whose earlier write did not go: its later ones wait (order inside a ticket)
     for row in rows:
         if row.ticket_id in stuck:
@@ -151,7 +167,8 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
                     stuck.add(row.ticket_id)
                     continue
             counter("svc_status_get")
-            cur = client._request("GET", _key(t.docno), params={"$select": "DOCNO,TYPE,CALLTYPECODE,CALLSTATUSCODE,ACTIVEFLAG,TECHNICIANLOGIN,STATUSDATE"}) or {}
+            cur = client._request("GET", _key(t.docno), params={"$select": "DOCNO,TYPE,CALLTYPECODE,CALLSTATUSCODE,ACTIVEFLAG,TECHNICIANLOGIN,"
+                                                                           "TECHNICIANLOGIN2,TECHNICIANLOGIN3,STATUSDATE"}) or {}
             why = None
             if cur.get("ACTIVEFLAG") != "Y" or cfg.state_for(cur.get("CALLSTATUSCODE"), status_map, True) in ("closed", "final", "cancelled"):
                 why = f"הקריאה כבר סגורה ב-Priority (סטטוס «{cur.get('CALLSTATUSCODE') or '—'}»)"
@@ -166,12 +183,28 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
                 counts["conflict"] += 1
                 stuck.add(row.ticket_id)
                 continue
-            body = {k: payload[k] for k in SEND_FIELDS if payload.get(k)}
+            # a «טכנאים נוספים» slot may be cleared ("") — the call type / main technician only ever set
+            body = {k: payload[k] for k in SEND_FIELDS if payload.get(k) or (k in HELPER_FIELDS and k in payload)}
+            # Priority refuses to cancel a call with technicians on it (owner 2026-11-29, SC26001313: «לקריאה זו שובצו טכנאים ולכן יש
+            # לבטל את השיבוץ לפני ביטול הקריאה») — for such a call type the technicians are cleared first, in a PATCH of their own
+            cleared = False
+            if body.get("CALLTYPECODE") in rules["unassign_call_types"] and any(cur.get(f) for f in UNASSIGN_FIELDS):
+                _unassign(db, client, counter, row, t, body, now)
+                cleared = True
             counter("svc_status")
-            res = client._request("PATCH", _key(t.docno), body=body, retries=1) or {}   # one attempt; the outbox retries after a fresh GET
+            try:
+                res = client._request("PATCH", _key(t.docno), body=body, retries=1) or {}   # one attempt; the outbox retries after a fresh GET
+            except PriorityError as e:
+                if cleared or not body.get("CALLTYPECODE") or UNASSIGN_REFUSAL not in str(e):
+                    raise
+                _unassign(db, client, counter, row, t, body, now)          # the same refusal for a call type not in the list: once more
+                counter("svc_status")
+                res = client._request("PATCH", _key(t.docno), body=body, retries=1) or {}
             row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
             t.call_type = res.get("CALLTYPECODE", body.get("CALLTYPECODE", t.call_type))
-            t.prio_technician = res.get("TECHNICIANLOGIN", body.get("TECHNICIANLOGIN", t.prio_technician))
+            t.prio_technician = res.get("TECHNICIANLOGIN", body.get("TECHNICIANLOGIN", t.prio_technician)) or None
+            if any(f in body or f in res for f in HELPER_FIELDS):
+                t.prio_technicians = [x for x in (res.get(f, body.get(f, (list(t.prio_technicians or []) + ["", ""])[i])) for i, f in enumerate(HELPER_FIELDS)) if x]
             # the status Priority's rules set, from its answer (without one the next read brings it and the state follows it)
             t.prio_status = res.get("CALLSTATUSCODE") or t.prio_status
             t.prio_status_at = _when(res.get("STATUSDATE")) or t.prio_status_at

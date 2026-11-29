@@ -23,6 +23,7 @@ import { PeoplePicker, SvcActionDialog } from './SvcActionDialog';
 import { ROUTE_ITEM, dt, routeKinds, type RouteKind } from './svcTicketUtil';
 import { V3 } from './svcStyle';
 import { DuePicker, ReminderPill } from './SvcTaskUi';
+import { HelpersButton, HelpersPick } from './SvcHelpers';
 
 type Form = '' | 'waiting' | 'closed' | 'transfer' | 'assign' | 'release' | 'decline';
 const ROUTE_ICON: Record<RouteKind, React.ReactNode> = { onsite: <CarIcon fontSize="small" />, lab: <LabIcon fontSize="small" />, quote: <QuoteIcon fontSize="small" /> };
@@ -45,6 +46,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [reason, setReason] = useState('customer');
     const [until, setUntil] = useState('');        // optional (owner 2026-11-23)
     const [remind, setRemind] = useState(false);   // «עד תאריך» + «חלון תזכורת» at `until` (owner 2026-11-28, 3rd round)
+    const [helpersPick, setHelpersPick] = useState<string[]>([]);   // «טכנאים נוספים» with «שיבוץ ל…» (owner 2026-11-29)
     const [waitMode, setWaitMode] = useState<SvcDueMode>('by');   // «מועד קבוע מראש» — back to it AT that moment, with the pop-up
     const [waitNote, setWaitNote] = useState('');  // «תיאור / סיבה» (owner 2026-11-28) — goes with the task «ממתינה»
     const [code, setCode] = useState('solved');
@@ -62,7 +64,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const closedState = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
     const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     const open = (f: Form) => {
-        setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote(''); setRemind(false); setWaitMode('by');
+        setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote(''); setRemind(false); setWaitMode('by'); setHelpersPick((t.helpers || []).map(x => x.id));
         if (f === 'waiting') setReason('customer' in t.wait_reasons ? 'customer' : Object.keys(t.wait_reasons)[0] || 'customer');
         if (f === 'closed') setCode('solved' in t.close_codes ? 'solved' : Object.keys(t.close_codes)[0] || 'solved');
         setForm(f);
@@ -136,6 +138,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
                     );
                 })}
                 {t.mine && t.moves.length === 0 && !closedState && <Typography sx={{ fontSize: 13.5, color: 'text.secondary' }}>הקריאה אצלך</Typography>}
+                {!closedState && <HelpersButton t={t} onCard={onCard} />}
                 <Box sx={{ flex: 1 }} />
                 {shown.length > 0 && <Button color="inherit" sx={{ ...BTN, color: 'text.secondary' }} startIcon={<MoreIcon />} onClick={e => setMenu(e.currentTarget)}
                     aria-haspopup="menu" aria-expanded={!!menu} data-testid="svc-more-actions">עוד</Button>}
@@ -198,8 +201,9 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
             <SvcActionDialog open={form === 'assign'} title={t.owner ? 'שיבוץ מחדש' : 'שיבוץ ל…'} docno={t.docno} confirm="שיבוץ" busy={busy} testid="svc-assign-dialog"
                 description="הקריאה עוברת מיד למי שנבחר, בלי קבלה; הוא רואה חלון «שובצה אליך קריאה». ההערה נשמרת כהערה פנימית."
                 disabled={!to} onClose={() => setForm('')}
-                onConfirm={() => run(() => api.svcAssign(t.docno, t.version, to, note), 'שובץ')}>
+                onConfirm={() => run(() => api.svcAssign(t.docno, t.version, to, note, helpersPick.filter(x => x !== to)), 'שובץ')}>
                 <PeoplePicker value={to} onChange={setTo} />
+                <HelpersPick value={helpersPick} onChange={setHelpersPick} exclude={to} max={t.helpers_max || 2} />
                 <TextField size="small" label="הערה" value={note} onChange={e => setNote(e.target.value)} inputProps={{ maxLength: 300 }} />
             </SvcActionDialog>
 

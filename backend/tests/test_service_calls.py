@@ -124,6 +124,7 @@ class FakeClient:
     ct_rules = {"לשיבוץ": "החזרה לשיבוץ", "בטיפול": "תחילת טיפול", "ממתין ללקוח": "ממתין ללקוח", "אין מענה": "אין מענה",
                 "סגורה": "נסגרה", "מבוטלת": "מבוטלת", "מבוטלת לקוח": "ביטול מהלקוח"}
     tech_rule = "תחילת טיפול"
+    cancel_types: tuple = ()     # call types Priority refuses while the call has technicians (set in a test)
     lose_answer = 0              # the next N APPENDs go through, but the answer is lost (a timeout)
     transient = 0                # the next N PATCHes fail with a 5xx
 
@@ -164,18 +165,23 @@ class FakeClient:
                 return {"TEXT": r["_body"]}
             if method == "GET":
                 return {k: v for k, v in r.items() if not k.startswith("_")}
-            assert method == "PATCH" and body and set(body) <= {"CALLTYPECODE", "TECHNICIANLOGIN"}, "the portal never writes the status"
+            assert method == "PATCH" and body and set(body) <= {"CALLTYPECODE", "TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3"}, \
+                "the portal never writes the status"
             assert kw.get("retries") == 1, "a ticket PATCH is one attempt — the outbox retries after a fresh GET"
             if self.transient:
                 self.transient -= 1
                 raise PriorityError("HTTP 503: busy", status=503, transient=True)
             if body.get("CALLTYPECODE") in self.refuse:
                 raise PriorityError(f"HTTP 400: {self.refuse[body['CALLTYPECODE']]}", status=400)
+            # Priority's workflow (owner 2026-11-29, SC26001313): a call with technicians is not cancelled
+            if body.get("CALLTYPECODE") in self.cancel_types and any(r.get(f) for f in ("TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3")) \
+                    and not any(body.get(f) == "" for f in ("TECHNICIANLOGIN",)):
+                raise PriorityError("HTTP 400: שורה 1- לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה.", status=400)
             self.patches.append((docno, dict(body)))
             r.update(body, STATUSDATE=datetime.now(TZ).isoformat())
             if body.get("CALLTYPECODE") in self.ct_rules:
                 r["CALLSTATUSCODE"] = self.ct_rules[body["CALLTYPECODE"]]
-            elif self.tech_rule and "TECHNICIANLOGIN" in body and body["TECHNICIANLOGIN"] not in ("מעבדה", "ODATA"):
+            elif self.tech_rule and body.get("TECHNICIANLOGIN") and body["TECHNICIANLOGIN"] not in ("מעבדה", "ODATA"):
                 r["CALLSTATUSCODE"] = self.tech_rule          # «מעבדה» does not fire the rule (live test SC26000068, 2026-11-22)
             return dict(r)
         assert method == "GET" and path == "DOCUMENTS_Q"
@@ -4211,3 +4217,79 @@ def test_task_fixed_time(env, monkeypatch):
     assert card["reminder"] and card["reminder"]["at"].startswith(at.isoformat()[:16])
     wt = [x for x in c.get(T, headers=h["worker"], params={"scope": "open", "docno": "SVT26000701", "kind": "wait"}).json()["items"]]
     assert wt and wt[0]["due_mode"] == "at"
+
+
+def test_cancel_unassigns_and_helpers(env, monkeypatch):
+    """Owner 2026-11-29: (1) a ticket cancelled in the portal while Priority has technicians on it — Priority refuses («לקריאה זו שובצו
+    טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה»): the outbox clears TECHNICIANLOGIN / 2 / 3 first, then cancels (also after the
+    refusal, for a call type not in `unassign_call_types`, and on «שוב» of a write that failed before); (2) «טכנאים נוספים» — up to two
+    more technicians: TECHNICIANLOGIN2 / 3 both ways, «הקריאות שלי», the pop-up, only the owner / a manager."""
+    from app.models.service_calls import SvcEvent, SvcOutbox
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    for who, lg in (("worker", "svtw"), ("other", "svto"), ("lead", "svtl")):
+        assert c.put(f"/api/service-calls/technicians/{u[who]}", headers=h["admin"], json={"priority_login": lg}).status_code == 200
+    fake = FakeClient()
+    fake.cancel_types = ("מבוטלת", "מבוטלת לקוח")
+    fake.put("SVT26000801", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="ביטול", TECHNICIANLOGIN="svtw",
+             TECHNICIANLOGIN2="svto")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()   # noqa: E731
+    card = get("SVT26000801")
+    # the portal follows Priority: worker owns it, «other» is a helper
+    assert card["owner_id"] == u["worker"] and [x["id"] for x in card["helpers"]] == [u["other"]]
+    assert any(r["docno"] == "SVT26000801" for r in c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True, "state": ""}).json()["rows"])
+    # ---- helpers from the portal: only the owner / a manager; at most two; never the owner himself
+    assert c.post("/api/service-calls/tickets/SVT26000801/helpers", headers=h["other"], json={"user_ids": [u["lead"]]}).status_code == 403
+    assert c.post("/api/service-calls/tickets/SVT26000801/helpers", headers=h["worker"],
+                  json={"user_ids": [u["other"], u["lead"], u["admin"]]}).status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000801/helpers", headers=h["worker"], json={"user_ids": [u["lead"], u["worker"], u["other"]]}).json()
+    assert [x["id"] for x in card["helpers"]] == [u["lead"], u["other"]]                       # the owner was dropped
+    assert c.portal.call(_push, fake, ["SVT26000801"])["sent"] == 1
+    assert fake.rows["SVT26000801"]["TECHNICIANLOGIN2"] == "svtl" and fake.rows["SVT26000801"]["TECHNICIANLOGIN3"] == "svto"
+    pop = c.get("/api/service-calls/assigned/mine", headers=h["lead"]).json()["items"]
+    assert any(x["docno"] == "SVT26000801" and x["helper"] for x in pop)                         # «שובצת לקריאה» for the new helper
+    card = c.post("/api/service-calls/tickets/SVT26000801/helpers", headers=h["worker"], json={"user_ids": [u["lead"]]}).json()
+    c.portal.call(_push, fake, ["SVT26000801"])
+    assert fake.rows["SVT26000801"]["TECHNICIANLOGIN3"] == ""                                    # a removed helper clears his slot
+    # ---- Priority changes the helpers → the portal follows
+    fake.put("SVT26000801", TECHNICIANLOGIN2="svto", TECHNICIANLOGIN3="", STATUSDATE=_t(now))
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=2))
+    assert [x["id"] for x in get("SVT26000801")["helpers"]] == [u["other"]]
+    # ---- the cancel: technicians cleared first, then «מבוטלת»
+    card = get("SVT26000801")
+    c.post("/api/service-calls/tickets/SVT26000801/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
+    fake.patches.clear()
+    assert c.portal.call(_push, fake, ["SVT26000801"])["sent"] == 1
+    assert fake.patches[0][1] == {"TECHNICIANLOGIN": "", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}
+    assert fake.patches[1][1] == {"CALLTYPECODE": "מבוטלת"} and fake.rows["SVT26000801"]["CALLSTATUSCODE"] == "מבוטלת"
+    card = get("SVT26000801")
+    assert any(e["kind"] == "priority_unassigned" for e in card["events"]) and card["owner_id"] == u["worker"]   # the portal keeps who worked on it
+    # ---- a call type not in the list: the refusal → cleared and sent once more
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"rules": {"unassign_call_types": []}})
+    fake.put("SVT26000802", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="ביטול 2", TECHNICIANLOGIN="svtw")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=4))
+    card = get("SVT26000802")
+    c.post("/api/service-calls/tickets/SVT26000802/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "cancelled_by_customer"})
+    fake.patches.clear()
+    assert c.portal.call(_push, fake, ["SVT26000802"])["sent"] == 1
+    assert [p[1] for p in fake.patches] == [{"TECHNICIANLOGIN": "", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}, {"CALLTYPECODE": "מבוטלת לקוח"}]
+    # ---- a write that failed before (the refusal) goes on «שוב»
+    async def failed_row():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000803"))).scalar_one()
+            return (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id).order_by(SvcOutbox.id.desc()))).scalars().first()
+    fake.put("SVT26000803", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="ביטול 3", TECHNICIANLOGIN="svtw")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=6))
+    card = get("SVT26000803")
+    fake.refuse = {"מבוטלת": "HTTP 503 something else"}
+    c.post("/api/service-calls/tickets/SVT26000803/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
+    c.portal.call(_push, fake, ["SVT26000803"])
+    row = c.portal.call(failed_row)
+    assert row.state == "failed"
+    fake.refuse = {}
+    assert c.post(f"/api/service-calls/tickets/SVT26000803/outbox/{row.id}/retry", headers=h["worker"]).status_code == 200
+    assert c.portal.call(_push, fake, ["SVT26000803"])["sent"] == 1 and fake.rows["SVT26000803"]["CALLSTATUSCODE"] == "מבוטלת"
+    _ = SvcEvent

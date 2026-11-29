@@ -204,6 +204,28 @@ async def _urgency_names(db: AsyncSession, ctx: dict, tickets) -> None:
         ctx["names"].update({u.id: actions.display_name(u) for u in (await db.execute(select(User).where(User.id.in_(ids)))).scalars()})
 
 
+def _mine(me: User):
+    """«הקריאות שלי»: the ticket is his — or he is one of its «טכנאים נוספים» (owner 2026-11-29)."""
+    return or_(SvcTicket.owner_id == me.id, SvcTicket.helpers.contains([str(me.id)]))
+
+
+async def _helpers_of(db: AsyncSession, t: SvcTicket) -> list:
+    rows = [{"helper_ids": [str(x) for x in (t.helpers or [])]}]
+    await _helper_names(db, rows)
+    return rows[0]["helpers"]
+
+
+async def _helper_names(db: AsyncSession, rows: list) -> None:
+    """Rows with `helper_ids` → + `helpers` [{id, name}] (one query for all)."""
+    ids = {i for r in rows for i in r.get("helper_ids") or []}
+    names = {}
+    if ids:
+        from uuid import UUID as _U
+        names = {str(u.id): (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_([_U(i) for i in ids])))).scalars()}
+    for r in rows:
+        r["helpers"] = [{"id": i, "name": names.get(i, "—")} for i in r.get("helper_ids") or []]
+
+
 def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: Optional[str], rules: Optional[dict] = None,
          urg: Optional[dict] = None) -> dict:
     rules = rules or cfg.normalize_rules(None)
@@ -216,6 +238,7 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "technician_assigned": cfg.technician_of(t.prio_technician, rules) is not None,
         "prio_priority": t.prio_priority, "state": t.state, "state_label": cfg.label_of(t),
         "state_since": _iso(t.state_since), "owner": owner, "owner_id": str(t.owner_id) if t.owner_id else None, "vip": t.vip,
+        "helper_ids": [str(x) for x in (t.helpers or [])],
         "synced_at": _iso(t.synced_at), "version": t.version,
         "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
         "sla": sla.brief(t.sla_status),
@@ -283,7 +306,7 @@ async def tickets(
 ):
     conds = [_open_cond(active)]
     if mine:
-        conds.append(SvcTicket.owner_id == me.id)
+        conds.append(_mine(me))
     if replied:   # a new customer message after the last thing a technician did in the portal
         conds.append(SvcTicket.last_customer_at.isnot(None))
         conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
@@ -325,9 +348,11 @@ async def tickets(
     await _urgency_names(db, urg, [r[0] for r in rows])
     # the tabs count what «הקריאות שלי» shows when it is on (owner 2026-11-22: the counts of everyone's tickets misled)
     by_state = dict((await db.execute(select(SvcTicket.state, func.count())
-                                      .where(_open_cond(active), *([SvcTicket.owner_id == me.id] if mine else []))
+                                      .where(_open_cond(active), *([_mine(me)] if mine else []))
                                       .group_by(SvcTicket.state))).all())
-    return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules, urg) for r in rows],
+    out_rows = [_row(*r, rules, urg) for r in rows]
+    await _helper_names(db, out_rows)
+    return {"total": total, "page": page, "page_size": page_size, "rows": out_rows,
             "by_state": by_state, "states": cfg.STATES, "close_codes": cfg.CLOSE_CODES, "wait_reasons": cfg.WAIT_REASONS,
             "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
             "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None}
@@ -380,6 +405,9 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "transfer": (transfers.row(tr, await _names(db), me, await manager.is_manager(db, me)) if (tr := await transfers.pending_of(db, t.id)) else None),
         "tasks": await _tasks_of(db, t.id, me),
         "task_features": cfg.normalize_options((await sync.get_or_create(db)).options)["tasks"]["features"],
+        "helper": str(me.id) in [str(x) for x in (t.helpers or [])], "helpers": await _helpers_of(db, t),
+        "can_helpers": t.state not in actions.CLOSED and t.prio_active and (t.owner_id == me.id or await manager.is_manager(db, me)),
+        "helpers_max": actions.HELPERS_MAX,
         "reminder": await _ticket_reminder(db, t.id),
         "checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items)}
                        for c in (await db.execute(select(kits.SvcChecklist).where(kits.SvcChecklist.active.is_(True)).order_by(kits.SvcChecklist.title))).scalars().all()],
@@ -1488,6 +1516,19 @@ class AssignIn(BaseModel):
     version: int
     user_id: UUID
     note: Optional[str] = Field(None, max_length=300)
+    helper_ids: Optional[list[UUID]] = Field(None, max_length=5)     # «טכנאים נוספים» with the assignment (owner 2026-11-29)
+
+
+class HelpersIn(BaseModel):
+    user_ids: list[UUID] = Field(default_factory=list, max_length=5)      # the service allows HELPERS_MAX after dropping the owner
+
+
+@router.post("/tickets/{docno}/helpers")
+async def helpers(docno: str, body: HelpersIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """«טכנאים נוספים» (owner 2026-11-29): up to two more technicians — the owner or a manager; TECHNICIANLOGIN2 / 3 in Priority."""
+    t = await _get(db, docno)
+    await _act(db, actions.set_helpers, db, t, me, [str(x) for x in body.user_ids])
+    return await ticket(docno, db, me)
 
 
 @router.post("/tickets/{docno}/assign")
@@ -1498,6 +1539,9 @@ async def assign(docno: str, body: AssignIn, db: AsyncSession = Depends(get_db),
         raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     await _act(db, manager.assign, db, t, me, body.version, to, rules, body.note or "")
+    if body.helper_ids is not None:
+        await db.refresh(t)
+        await _act(db, actions.set_helpers, db, t, me, [str(x) for x in body.helper_ids])
     return await ticket(docno, db, me)
 
 

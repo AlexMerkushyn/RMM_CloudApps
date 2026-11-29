@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.56.0] - 2026-11-29
+
+- **Deploy:** backend first (migration `z1d3f5h7j9l2` — `svc_tickets.helpers`; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. New rules setting `unassign_call_types` (default «מבוטלת», «מבוטלת לקוח»).
+
+### Added
+- «טכנאים נוספים» (owner 2026-11-29): besides the owner a ticket may have up to two more technicians — «טכנאי נוסף» on the ticket (the owner or a manager), «טכנאים נוספים (לא חובה)» in «שיבוץ ל…»; they see the ticket in «הקריאות שלי» / «היום שלי», get the «צורפת כטכנאי נוסף לקריאה» pop-up, the queue shows «+N». In Priority they are TECHNICIANLOGIN2 / 3 (by «שם ב-Priority»; written through the outbox, a change in Priority is followed). Migration `z1d3f5h7j9l2` (`svc_tickets.helpers`).
+
+### Fixed
+- Cancelling a ticket that has technicians in Priority (owner 2026-11-29, SC26001313: «HTTP 400: לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה»): before writing a cancel call type (setting «סוגי קריאה שלפניהם מבטלים את השיבוץ ב-Priority», default «מבוטלת» / «מבוטלת לקוח») the outbox clears TECHNICIANLOGIN / 2 / 3 in Priority (one PATCH, op `svc_unassign`), then cancels; on that refusal for another call type it clears and sends once more; a write that failed this way goes on «שוב». The portal keeps its owner / helpers.
+
 ## [2.55.0] - 2026-11-28
 
 - **Deploy:** backend first (migration `y3c5e7g9i1k4` — `svc_tasks.due_mode`, `svc_reminders.auto`; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged.

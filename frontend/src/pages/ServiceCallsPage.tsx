@@ -217,6 +217,8 @@ const ServiceCallsPage: React.FC = () => {
                 {p.row.owner ? <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
                     <Box sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: SVC.sky, color: 'primary.dark', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{p.row.owner.trim().charAt(0)}</Box>
                     <Typography noWrap sx={{ fontSize: 13 }}>{p.row.owner}</Typography>
+                    {!!p.row.helpers?.length && <Tooltip title={`טכנאים נוספים: ${p.row.helpers.map((x: { name: string }) => x.name).join(', ')}`}>
+                        <Typography component="span" sx={{ fontSize: 12, color: SVC.hint, flexShrink: 0 }} data-testid="svc-row-helpers">+{p.row.helpers.length}</Typography></Tooltip>}
                 </Box> : canWrite && p.row.prio_active && !['closed', 'final', 'cancelled'].includes(p.row.state)
                     ? <Button size="small" variant="outlined" onClick={e => { e.stopPropagation(); take(p.row); }} data-testid="svc-row-take"
                         sx={{ borderStyle: 'dashed', borderRadius: '12px', height: 26, minWidth: 0, px: 1.25, fontSize: 12.5, '&:hover': { borderStyle: 'dashed', bgcolor: SVC.sky } }}>קח אליי</Button>

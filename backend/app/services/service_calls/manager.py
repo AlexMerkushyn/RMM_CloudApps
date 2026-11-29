@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcDuty, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcSettings, SvcTicket, SvcTimeEntry, SvcVisit
@@ -114,10 +114,12 @@ async def assigned_to(db: AsyncSession, user: User, now: Optional[datetime] = No
     now = now or datetime.now(timezone.utc)
     rows = (await db.execute(
         select(SvcEvent, SvcTicket).join(SvcTicket, SvcTicket.id == SvcEvent.ticket_id)
-        .where(SvcEvent.kind.in_(ASSIGN_EVENTS), SvcEvent.at >= now - timedelta(hours=hours),
+        .where(SvcEvent.kind.in_(ASSIGN_EVENTS + ("helper_added",)), SvcEvent.at >= now - timedelta(hours=hours),
                or_(SvcEvent.user_id.is_(None), SvcEvent.user_id != user.id),
                or_(SvcEvent.data["to_id"].astext == str(user.id), SvcEvent.data["after"].astext == user.username),
-               SvcTicket.owner_id == user.id)
+               # «טכנאים נוספים» (owner 2026-11-29): one added as a helper gets the pop-up too, while he still is one
+               or_(and_(SvcEvent.kind.in_(ASSIGN_EVENTS), SvcTicket.owner_id == user.id),
+                   and_(SvcEvent.kind == "helper_added", SvcTicket.helpers.contains([str(user.id)]))))
         .order_by(SvcEvent.at.desc()).limit(10))).all()
     if not rows:
         return []
@@ -125,7 +127,7 @@ async def assigned_to(db: AsyncSession, user: User, now: Optional[datetime] = No
     names = {u.id: display_name(u) for u in (await db.execute(select(User).where(User.id.in_({e.user_id for e, _ in rows if e.user_id})))).scalars()}
     companies = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_({t.company_id for _, t in rows if t.company_id})))).scalars()}
     return [{"id": e.id, "docno": t.docno, "details": t.details, "company": companies.get(t.company_id) or t.cust_des, "vip": t.vip,
-             "by": names.get(e.user_id), "note": (e.data or {}).get("note"), "at": e.at.isoformat()} for e, t in rows]
+             "by": names.get(e.user_id), "note": (e.data or {}).get("note"), "at": e.at.isoformat(), "helper": e.kind == "helper_added"} for e, t in rows]
 
 
 async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:

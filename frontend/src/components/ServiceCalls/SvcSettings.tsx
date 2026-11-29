@@ -265,6 +265,7 @@ const RULES: [Exclude<keyof SvcRules, 'write_call_type' | 'wait_call_type' | 'cl
     ['vip_call_types', 'סוגי קריאה שמסמנים VIP', 'ב-Priority של הארגון VIP מסומן בשדה «סוג קריאה» (CALLTYPECODE)'],
     ['vip_statuses', 'סטטוסים שמסמנים VIP', 'למשל «שירות VIP», אם הוא קיים ב-Priority'],
     ['unassigned_logins', 'שמות טכנאי שמשמעותם «עוד לא שובץ»', 'הבוטים פותחים כל קריאה עם הטכנאי «מעבדה» — קריאה כזו עוד לא שובצה לאף אחד'],
+    ['unassign_call_types', 'סוגי קריאה שלפניהם מבטלים את השיבוץ ב-Priority', 'Priority לא מבטל קריאה שיש בה טכנאים — לפני כתיבת אחד מהסוגים האלה הפורטל מנקה ב-Priority את הטכנאים (גם אם Priority מסרב בגלל זה בסוג אחר — מנקה ושולח שוב)'],
 ];
 
 /** VIP markers and the «nobody assigned yet» logins (production survey 2026-11-20) */

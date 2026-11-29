@@ -44,7 +44,7 @@ export interface SvcSettings {
 }
 /** owner 2026-11-23: a move writes «סוג קריאה» (CALLTYPECODE), never the status — per state, per waiting reason, per close code */
 export interface SvcRules {
-    vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[];
+    vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[]; unassign_call_types: string[];
     write_call_type: Record<string, string>; wait_call_type: Record<string, string>; close_call_type: Record<string, string>;
 }
 export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'transfer_accept_min' | 'auto_rules' | 'options' | 'sla' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
@@ -63,6 +63,8 @@ export interface SvcTicketRow {
     sla: SvcSlaBrief | null; tags: string[]; due_at: string | null;
     prio_open?: boolean;      // closed in the portal, still open in Priority
     urgency?: SvcUrgency | null;
+    /** «טכנאים נוספים» (owner 2026-11-29) — besides the owner, up to two (Priority's TECHNICIANLOGIN2 / 3) */
+    helpers?: { id: string; name: string }[];
 }
 export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null; files?: { id: number; name: string; size: number; send_state: string | null; send_error: string | null }[] }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
@@ -76,7 +78,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     /** every phone of the contact (owner 2026-11-28): the employee's mobile, the ticket's, work, own «טלפון» fields — each once */
     contact_phones?: { which: string; label: string; number: string }[]; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
-    wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; reminder?: SvcReminderRef | null; close_code: string | null; close_label: string | null; closed_at: string | null;
+    wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; reminder?: SvcReminderRef | null; helper?: boolean; can_helpers?: boolean; helpers_max?: number; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
     task_features?: SvcTaskFeatures; checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; procedures_access?: 'ok' | 'no_right' | 'no_company'; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
@@ -397,4 +399,4 @@ export interface SvcIncident {
 }
 export interface SvcIncidentPlan { dry_run: boolean; send: number; skipped: { docno: string; why: string }[]; preview?: { docno: string; text: string }[] }
 /** the pop-up «שובצה אליך קריאה» (owner 2026-11-22) — the manager's assignments to me of the last hours */
-export interface SvcAssigned { id: number; docno: string; details: string | null; company: string | null; vip: boolean; by: string | null; note: string | null; at: string }
+export interface SvcAssigned { id: number; docno: string; details: string | null; company: string | null; vip: boolean; by: string | null; note: string | null; at: string; helper?: boolean }

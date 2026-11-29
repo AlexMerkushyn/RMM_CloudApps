@@ -67,6 +67,8 @@ class SvcTicket(Base):
     prio_active = Column(Boolean, nullable=False, default=True, server_default="true", index=True)
     prio_technician = Column(String(32), nullable=True, index=True)
     prio_technicians = Column(JSONB, nullable=False, default=list, server_default="[]")   # TECHNICIANLOGIN2 / 3
+    # «טכנאים נוספים» (owner 2026-11-29, migration z1d3f5h7j9l2): up to 2 more technicians (user ids as text) = TECHNICIANLOGIN2 / 3
+    helpers = Column(JSONB, nullable=False, default=list, server_default="[]")
     prio_opened_by = Column(String(32), nullable=True)       # SUSERLOGIN (ODATA = the portal's own bots)
     prio_priority = Column(Integer, nullable=True)
     call_type = Column(String(32), nullable=True)

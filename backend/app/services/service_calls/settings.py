@@ -50,7 +50,10 @@ DEFAULT_STATUS_MAP = {
 }
 # production marks VIP by the call type (CALLTYPECODE «VIP»), and the bots open every ticket with the technician «מעבדה» —
 # on production that login means «nobody assigned yet», not the workshop (PRIORITY_FIELDS.md §5)
-DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], "unassigned_logins": ["מעבדה", "ODATA"]}
+# unassign_call_types (owner 2026-11-29): Priority refuses to cancel a call with technicians on it («לקריאה זו שובצו טכנאים ולכן יש לבטל
+# את השיבוץ לפני ביטול הקריאה») — before writing one of these call types the outbox clears TECHNICIANLOGIN / 2 / 3 first
+DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], "unassigned_logins": ["מעבדה", "ODATA"],
+                 "unassign_call_types": ["מבוטלת", "מבוטלת לקוח"]}
 # What the portal writes to Priority when a person moves a ticket (owner 2026-11-23): the field «סוג קריאה» (CALLTYPECODE), never
 # the status — Priority's own rules move CALLSTATUSCODE by the call type (and keep its workflow). The portal reads the status as
 # before (the status map). "" = do not change the call type. Values: CALLTYPES of both companies — test: לשיבוץ, בטיפול, סגורה,
