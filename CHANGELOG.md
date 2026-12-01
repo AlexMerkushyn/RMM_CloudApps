@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.56.1] - 2026-12-01
+
+- **Deploy:** backend (no migrations; restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. After the deploy press «שוב» on the failed cancel rows (SC26000822 #274, SC26000828 #283, SC26001362 #479, SC26001313 #167).
+
+### Fixed
+- Cancel in Priority still failed on production (owner 2026-12-01, AI report `svc-cancel-2026-12-01`: SC26000822 / 828 / 1362 — «HTTP 400: שורה 1- - חסר לטיפול»): «לטיפול» (TECHNICIANLOGIN) is required in Priority, so taking the technician off puts the first «nobody yet» login (`rules.unassigned_logins`, «מעבדה» — what the calls cancelled by hand carry) instead of "", TECHNICIANLOGIN2 / 3 are cleared; the cancel write never carries a technician; a call that already has «מעבדה» and no helpers gets only the cancel; without a «nobody yet» login nothing is sent and the row fails with the reason. The stuck rows go on «שוב».
+
 ## [2.56.0] - 2026-11-29
 
 - **Deploy:** backend first (migration `z1d3f5h7j9l2` — `svc_tickets.helpers`; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. New rules setting `unassign_call_types` (default «מבוטלת», «מבוטלת לקוח»).
@@ -12,7 +19,6 @@ All notable changes to this project will be documented in this file.
 - «טכנאים נוספים» (owner 2026-11-29): besides the owner a ticket may have up to two more technicians — «טכנאי נוסף» on the ticket (the owner or a manager), «טכנאים נוספים (לא חובה)» in «שיבוץ ל…»; they see the ticket in «הקריאות שלי» / «היום שלי», get the «צורפת כטכנאי נוסף לקריאה» pop-up, the queue shows «+N». In Priority they are TECHNICIANLOGIN2 / 3 (by «שם ב-Priority»; written through the outbox, a change in Priority is followed). Migration `z1d3f5h7j9l2` (`svc_tickets.helpers`).
 
 ### Fixed
-- Cancel in Priority still failed on production (owner 2026-12-01, AI report `svc-cancel-2026-12-01`: SC26000822 / 828 / 1362 — «HTTP 400: שורה 1- - חסר לטיפול»): «לטיפול» (TECHNICIANLOGIN) is required in Priority, so taking the technician off puts the first «nobody yet» login (`rules.unassigned_logins`, «מעבדה» — what the calls cancelled by hand carry) instead of "", TECHNICIANLOGIN2 / 3 are cleared; the cancel write never carries a technician; a call that already has «מעבדה» and no helpers gets only the cancel; without a «nobody yet» login nothing is sent and the row fails with the reason. The stuck rows go on «שוב».
 - Cancelling a ticket that has technicians in Priority (owner 2026-11-29, SC26001313: «HTTP 400: לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה»): before writing a cancel call type (setting «סוגי קריאה שלפניהם מבטלים את השיבוץ ב-Priority», default «מבוטלת» / «מבוטלת לקוח») the outbox clears TECHNICIANLOGIN / 2 / 3 in Priority (one PATCH, op `svc_unassign`), then cancels; on that refusal for another call type it clears and sends once more; a write that failed this way goes on «שוב». The portal keeps its owner / helpers.
 
 ## [2.55.0] - 2026-11-28
