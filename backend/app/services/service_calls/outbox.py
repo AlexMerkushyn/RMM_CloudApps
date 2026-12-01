@@ -103,6 +103,10 @@ WAITS_FOR_EARLIER = "ממתין: עדכון קודם של הקריאה לא עב
 
 UNASSIGN_FIELDS = ("TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3")
 UNASSIGN_REFUSAL = "שובצו טכנאים"          # Priority's «לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה»
+# «שיבוץ» → «עד תאריך» (EDATE) set also counts as «שובצו טכנאים» (production 2026-12-01, after 2.56.1: «מעבדה» passed, the cancel was
+# still refused until the owner emptied it by hand). Priority's API empties a date only with its «empty date» 01/01/1988: null is
+# answered 200 and ignored, "" is a 400 (Edm.DateTimeOffset) — checked live on SC26000828 (EDATE → null, then «מבוטלת» ok)
+EMPTY_DATE = "1988-01-01T00:00:00+02:00"
 
 
 NO_PLACEHOLDER = ("אין «שם טכנאי שמשמעותו «עוד לא שובץ»» בהגדרות (לשונית «סטטוסים») — Priority לא מבטל קריאה עם טכנאי, ושדה «לטיפול» "
@@ -114,9 +118,11 @@ class Unassignable(Exception):
 
 
 def _assigned(cur: dict, rules: dict) -> bool:
-    """Priority has a real technician on the call: TECHNICIANLOGIN other than a «nobody yet» login, or TECHNICIANLOGIN2 / 3."""
+    """Priority holds the call as «שובצו טכנאים»: TECHNICIANLOGIN other than a «nobody yet» login, TECHNICIANLOGIN2 / 3, or a
+    «שיבוץ עד תאריך» (EDATE)."""
     main = cur.get("TECHNICIANLOGIN") or ""
-    return bool((main and main not in rules["unassigned_logins"]) or cur.get("TECHNICIANLOGIN2") or cur.get("TECHNICIANLOGIN3"))
+    return bool((main and main not in rules["unassigned_logins"]) or cur.get("TECHNICIANLOGIN2") or cur.get("TECHNICIANLOGIN3")
+                or cur.get("EDATE"))
 
 
 def _unassign(db: AsyncSession, client: Any, counter: Callable[[str], None], row: SvcOutbox, t: SvcTicket, body: dict, now: datetime,
@@ -124,17 +130,19 @@ def _unassign(db: AsyncSession, client: Any, counter: Callable[[str], None], row
     """Take the call's technicians off in Priority (one PATCH, op `svc_unassign`) before the cancel. «לטיפול» (TECHNICIANLOGIN) is
     required there — an empty value is refused («חסר לטיפול», production 2026-11-30 / 12-01, SC26000822 / 828 / 1362) — so it gets
     the first «nobody yet» login (`rules.unassigned_logins`, «מעבדה»: the calls cancelled by hand in Priority carry it); TECHNICIANLOGIN2
-    / 3 are cleared. The cancel then carries no technician. The portal's own owner / «טכנאים נוספים» stay (who worked on it)."""
+    / 3 are cleared and «שיבוץ עד תאריך» (EDATE) gets Priority's empty date (`EMPTY_DATE`; production 2026-12-01: a call with it is
+    refused like one with technicians). The cancel then carries no technician. The portal's own owner / «טכנאים נוספים» stay (who worked on it)."""
     placeholder = (rules.get("unassigned_logins") or [""])[0]
     if not placeholder:
         raise Unassignable(NO_PLACEHOLDER)
     from app.services.service_calls.actions import HELPER_FIELDS
     counter("svc_unassign")
-    client._request("PATCH", _key(t.docno), body={"TECHNICIANLOGIN": placeholder, **{f: "" for f in HELPER_FIELDS}}, retries=1)
+    client._request("PATCH", _key(t.docno), body={"TECHNICIANLOGIN": placeholder, **{f: "" for f in HELPER_FIELDS}, "EDATE": EMPTY_DATE},
+                    retries=1)
     for f in UNASSIGN_FIELDS:
         body.pop(f, None)
     t.prio_technician, t.prio_technicians = placeholder, []
-    _event(db, row, "priority_unassigned", {"TECHNICIANLOGIN": placeholder, "cleared": list(HELPER_FIELDS)}, now)
+    _event(db, row, "priority_unassigned", {"TECHNICIANLOGIN": placeholder, "cleared": [*HELPER_FIELDS, "EDATE"]}, now)
 
 
 async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], now: Optional[datetime] = None,
@@ -188,7 +196,7 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
                     continue
             counter("svc_status_get")
             cur = client._request("GET", _key(t.docno), params={"$select": "DOCNO,TYPE,CALLTYPECODE,CALLSTATUSCODE,ACTIVEFLAG,TECHNICIANLOGIN,"
-                                                                           "TECHNICIANLOGIN2,TECHNICIANLOGIN3,STATUSDATE"}) or {}
+                                                                           "TECHNICIANLOGIN2,TECHNICIANLOGIN3,EDATE,STATUSDATE"}) or {}
             why = None
             if cur.get("ACTIVEFLAG") != "Y" or cfg.state_for(cur.get("CALLSTATUSCODE"), status_map, True) in ("closed", "final", "cancelled"):
                 why = f"הקריאה כבר סגורה ב-Priority (סטטוס «{cur.get('CALLSTATUSCODE') or '—'}»)"
