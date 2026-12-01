@@ -130,6 +130,27 @@ async def assigned_to(db: AsyncSession, user: User, now: Optional[datetime] = No
              "by": names.get(e.user_id), "note": (e.data or {}).get("note"), "at": e.at.isoformat(), "helper": e.kind == "helper_added"} for e, t in rows]
 
 
+async def wait_returned_for(db: AsyncSession, user: User, now: Optional[datetime] = None, hours: int = ASSIGNED_POPUP_HOURS) -> list[dict]:
+    """Owner 2026-12-01: a ticket the portal returned from «ממתינה» to the pool pops up at the manager of the day («אחראי משמרת») —
+    today's «מנהל תורן»; while nobody is on duty, everyone `is_manager`. Only while the ticket is still in the pool without an owner."""
+    duty = await duty_of(db)
+    if not (duty.id == user.id if duty else await is_manager(db, user)):
+        return []
+    now = now or datetime.now(timezone.utc)
+    rows = (await db.execute(
+        select(SvcEvent, SvcTicket).join(SvcTicket, SvcTicket.id == SvcEvent.ticket_id)
+        .where(SvcEvent.kind == "wait_returned", SvcEvent.at >= now - timedelta(hours=hours), SvcTicket.state == "unassigned",
+               SvcTicket.owner_id.is_(None))
+        .order_by(SvcEvent.at.desc()).limit(30))).all()
+    if not rows:
+        return []
+    from app.models.company import Company
+    companies = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_({t.company_id for _, t in rows if t.company_id})))).scalars()}
+    return [{"id": e.id, "docno": t.docno, "details": t.details, "company": companies.get(t.company_id) or t.cust_des, "vip": t.vip,
+             "by": None, "note": None, "at": e.at.isoformat(), "helper": False,
+             "returned": {k: (e.data or {}).get(k) for k in ("reason_label", "owner", "since", "until", "hours")}} for e, t in rows]
+
+
 async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
     """Our copy only — never a Priority call."""
     now = now or datetime.now(timezone.utc)

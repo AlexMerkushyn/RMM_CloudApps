@@ -468,14 +468,21 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
 DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
                    "survey": {"enabled": False, "days": 14, "public_url": ""},
                    "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True},
-                   "tasks": normalize_tasks({})}
+                   "tasks": normalize_tasks({}),
+                   # «ממתינה» (owner 2026-12-01): `return` — a ticket waiting more than `hours` (counted from its own date when it has a
+                   # later one) goes back to «ממתינה להקצאה» by itself with a mark, and the manager of the day gets a pop-up
+                   # (`wait_return.run`); `mail` — «שליחת מייל ללקוח» in the «המתנה» window for `mail_reasons`, ticked from the start when
+                   # `mail_checked`, the text filled from the reply template `template_id`
+                   "wait": {"return": True, "hours": 24, "mail": True, "mail_reasons": ["no_answer"], "mail_checked": False, "template_id": None}}
 URGENCY_HOURS_MAX = 24 * 60
+WAIT_RETURN_HOURS_MAX = 24 * 30
 
 
 def normalize_options(raw: Any, strict: bool = False) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     out = {k: dict(v) for k, v in DEFAULT_OPTIONS.items()}
     out["tasks"] = normalize_tasks(raw.get("tasks"), strict)
+    out["wait"] = normalize_wait(raw.get("wait"), strict)
     ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
     if "enabled" in ai:
         out["ai"]["enabled"] = bool(ai["enabled"])
@@ -530,6 +537,34 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
         raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
     if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:
         raise SettingsError("הסקר נשלח עם «עדכון ללקוח» — מפעילים קודם את «עדכון ללקוח»")
+    return out
+
+
+def normalize_wait(raw: Any, strict: bool = False) -> dict:
+    """`options.wait` (owner 2026-12-01): the automatic return from «ממתינה» and the «אין מענה מהלקוח» e-mail."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULT_OPTIONS["wait"], mail_reasons=list(DEFAULT_OPTIONS["wait"]["mail_reasons"]))
+    for k in ("return", "mail", "mail_checked"):
+        if k in raw:
+            out[k] = bool(raw[k])
+    if "hours" in raw:
+        try:
+            n = int(raw["hours"])
+        except (TypeError, ValueError):
+            n = 0
+        if 1 <= n <= WAIT_RETURN_HOURS_MAX:
+            out["hours"] = n
+        elif strict:
+            raise SettingsError(f"חזרה מ«ממתינה»: בין 1 ל-{WAIT_RETURN_HOURS_MAX} שעות")
+    if "mail_reasons" in raw:
+        got = raw["mail_reasons"] if isinstance(raw["mail_reasons"], list) else []
+        bad = [r for r in got if r not in WAIT_REASONS]
+        if bad and strict:
+            raise SettingsError("סיבת המתנה לא מוכרת: " + ", ".join(map(str, bad)))
+        out["mail_reasons"] = [r for r in WAIT_REASONS if r in got]
+    if "template_id" in raw:
+        v = raw["template_id"]
+        out["template_id"] = v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
     return out
 
 

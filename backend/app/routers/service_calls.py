@@ -29,7 +29,8 @@ GET  /service-calls/lab, POST /service-calls/lab/{id}/step; GET /service-calls/q
 GET  /service-calls/duty, PUT|DELETE /service-calls/duty  «מנהל תורן» (service_calls.assign, or oneself today if allowed)
 POST /service-calls/tickets/{docno}/assign                the manager of the day / service_calls.assign — give to anyone
 GET  /service-calls/dashboard                             service_calls.work:read — the manager's board (our copy only)
-GET  /service-calls/assigned/mine                        service_calls.work:read — the manager's assignments to me (the pop-up)
+GET  /service-calls/assigned/mine                        service_calls.work:read — the manager's assignments to me (the pop-up) + to the
+                                                         manager of the day the tickets returned from «ממתינה» (owner 2026-12-01)
 GET  /service-calls/templates (work:read), POST|PUT|DELETE /service-calls/templates[/{id}] (settings:write) — reply templates
 POST /service-calls/tickets/{docno}/tasks, POST /service-calls/tasks/{id}/done, DELETE /service-calls/tasks/{id}  service_calls.work:write
 GET  /service-calls/my-day                                service_calls.work:read — «היום שלי»
@@ -226,6 +227,19 @@ async def _helper_names(db: AsyncSession, rows: list) -> None:
         r["helpers"] = [{"id": i, "name": names.get(i, "—")} for i in r.get("helper_ids") or []]
 
 
+def _wait_mark(t: SvcTicket) -> Optional[dict]:
+    """«הייתה בהמתנה» (owner 2026-12-01): the portal returned the ticket from «ממתינה» to the pool — shown while it is still in the pool
+    since that moment (any later move of the state ends it; the event stays in the timeline)."""
+    wr = t.wait_returned
+    if not wr or t.state != "unassigned" or not t.state_since:
+        return None
+    try:
+        at = datetime.fromisoformat(wr["at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return wr if t.state_since <= at + timedelta(seconds=1) else None
+
+
 def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: Optional[str], rules: Optional[dict] = None,
          urg: Optional[dict] = None) -> dict:
     rules = rules or cfg.normalize_rules(None)
@@ -244,6 +258,7 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "sla": sla.brief(t.sla_status),
         "tags": t.tags or [], "due_at": _iso(t.due_at),
         "prio_open": bool(t.prio_active and t.state in actions.CLOSED),   # closed here, still open in Priority (2026-11-25)
+        "wait_returned": _wait_mark(t),
     }
 
 
@@ -443,6 +458,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "prio_files": await prio_files.of(db, t.id),
         "ai_on": (await svc_assist.options(db))["enabled"],
         "notify": await svc_notices.card(db, t, me),
+        "wait_mail": await svc_notices.wait_mail_info(db, t),
         "devices": await svc_assets.card(db, t, me),
         "kms_on": await _kms_on(db),
         "incident": await incidents.card(db, t),
@@ -479,6 +495,10 @@ class MoveIn(BaseModel):
     wait_note: Optional[str] = Field(None, max_length=4000)   # «המתנה»: the description / reason (owner 2026-11-28) → the task
     remind: bool = False          # «המתנה» → «חלון תזכורת» at `follow_up_at` exactly (owner 2026-11-28, 3rd round; task_reminders)
     due_mode: str = Field("by", max_length=4)      # «עד תאריך» / «מועד קבוע מראש» — the wait task's due; «at» pops up at that moment
+    # «שליחת מייל ללקוח» (owner 2026-12-01, «אין מענה מהלקוח»): `wait_note` is the text — a reply in the conversation + the e-mail;
+    # `mail_to` replaces / types the address for this one send (notices.reply_mail_info)
+    mail: bool = False
+    mail_to: Optional[str] = Field(None, max_length=254)
 
 
 async def _act(db: AsyncSession, fn, *args, **kw):
@@ -505,6 +525,21 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
     t = await _get(db, docno)
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
+    text = (body.wait_note or "").strip()
+    if body.mail:                 # checked before anything is saved — nothing half-done when the e-mail cannot go
+        wm = await svc_notices.wait_mail_info(db, t)
+        if body.state != "waiting" or not wm["enabled"] or body.wait_reason not in wm["reasons"]:
+            raise HTTPException(status_code=422, detail="מייל ללקוח נשלח מ«המתנה» רק בסיבות שבהגדרות המודול")
+        if not text:
+            raise HTTPException(status_code=422, detail="כותבים ב«תיאור» את הטקסט שיישלח ללקוח")
+        if len(text) > actions.MAX_TEXT:
+            raise HTTPException(status_code=422, detail=f"הטקסט ארוך מדי (עד {actions.MAX_TEXT} תווים)")
+        if not t.prio_active:
+            raise HTTPException(status_code=409, detail="הקריאה לא פעילה ב-Priority")
+        try:
+            await svc_notices.reply_mail_check(db, t, me, body.mail_to)
+        except actions.ActionError as e:
+            raise HTTPException(status_code=e.status, detail=e.message)
     await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason)
     if body.state == "waiting":                  # «משימות» (owner 2026-11-28): the wait and its description become a task at once
         from app.services.service_calls import tasks as task_center
@@ -521,6 +556,15 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
                 raise HTTPException(status_code=e.status, detail=f"הקריאה עברה ל«ממתינה», אבל התזכורת לא נקבעה: {e.message}")
         else:
             await task_reminders.clear_ticket(db, t)
+        if body.mail:             # the text as a reply to the customer (the conversation + the Priority body), then by e-mail
+            await db.refresh(t)
+            await _act(db, actions.append_reply, db, t, me, text)
+            try:
+                n = await svc_notices.reply_mail(db, t, me, text, to=body.mail_to)
+                mail = {"state": n.state, "to": n.to_email, "error": n.error}
+            except actions.ActionError as e:
+                mail = {"state": "failed", "error": e.message}
+            return {**await ticket(docno, db, me), "mail": mail}
     return await ticket(docno, db, me)
 
 
@@ -1547,8 +1591,10 @@ async def assign(docno: str, body: AssignIn, db: AsyncSession = Depends(get_db),
 
 @router.get("/assigned/mine")
 async def assigned_mine(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    """The pop-up «שובצה אליך קריאה» (owner 2026-11-22): the manager's assignments to me of the last hours (our DB only)."""
-    return {"items": await manager.assigned_to(db, me)}
+    """The pop-up «שובצה אליך קריאה» (owner 2026-11-22): the manager's assignments to me of the last hours (our DB only); for the
+    manager of the day also the tickets returned from «ממתינה» to the pool (owner 2026-12-01, `returned` on the item)."""
+    items = await manager.assigned_to(db, me) + await manager.wait_returned_for(db, me)
+    return {"items": sorted(items, key=lambda x: x["at"], reverse=True)}
 
 
 @router.get("/dashboard")

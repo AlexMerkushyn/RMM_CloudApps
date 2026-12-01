@@ -31,7 +31,7 @@ import { INTERNAL_ACCEPT } from './svcFileTypes';
 import { MessageList, OutboxList, PrioOpenNote } from './SvcTicketParts';
 import { UrgencyChip } from './SvcUrgency';
 import { TicketActions } from './SvcTicketActions';
-import { StateChip } from './SvcStateChip';
+import { StateChip, WaitReturnedMark } from './SvcStateChip';
 import { dt } from './svcTicketUtil';
 import type { TicketTab } from './useSvcTicket';
 import { SVC } from './svcStyle';
@@ -60,6 +60,7 @@ export const TicketBadges: React.FC<{ t: SvcTicketCard; sla?: boolean; prefix?: 
             <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, px: 0.75, height: 22, borderRadius: '6px', bgcolor: '#FFF4D6', color: '#8A5A00', fontSize: 12, fontWeight: 600 }}><StarIcon sx={{ fontSize: 14 }} />VIP</Box>
         </Tooltip>}
         <StateChip state={t.state} label={t.state_label} />
+        <WaitReturnedMark mark={t.wait_returned} />
         {sla && <SlaChip sla={t.sla} />}
     </>
 );

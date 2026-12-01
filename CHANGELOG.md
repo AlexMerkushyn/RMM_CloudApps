@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.57.0] - 2026-12-01
+
+- **Deploy:** backend first (migration `a2c4e6g8i0k3` — `svc_tickets.wait_returned`, the template «אין מענה מהלקוח» made the default of the «המתנה» e-mail; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. The auto-return is on by default (24 h): the first ticks return every ticket waiting more than a day, ≤ 20 a minute, each a Priority write while «כתיבה ל-Priority» is on — to hold it back, switch «להחזיר לתור…» off in Settings → «קריאות שירות» → «המתנה» right after the deploy (the tab appears only with this version).
+
+### Added
+- «שליחת מייל ללקוח» in the «המתנה» window (owner 2026-12-01): for «אין מענה מהלקוח» (the reasons are a setting) a box — the contact's e-mail from «עובדים» is filled in and marked, may be replaced or typed for this one send (never saved to «עובדים»); «תיאור» is the e-mail's text (a ready template fills it — «תבנית», the default chosen in settings); «שמירה ושליחה» moves the ticket to «ממתינה», writes the text as a reply to the customer (the conversation + Priority) and e-mails it with the sender's signature (subject `[SC…]`, Reply-To Mail2Priority). Everything is checked before the move.
+- «ממתינה» more than a day → back to «ממתינה להקצאה» by itself (owner 2026-12-01): `wait_return.run` every minute in the tick (counted from the wait's own date when it is later; ≤ 20 a run), the same path as «שחרור» («לשיבוץ» + «מעבדה» in Priority through the outbox, timer / hand-over / reminder ended), the mark «הייתה בהמתנה» in the queue and the card (the reason, since when, who had it), the event «חזרה לתור מ«ממתינה»», and a pop-up «חזרה לתור מ«ממתינה»» at the manager of the day (everyone with «שיבוץ וניהול» while nobody is on duty; several at once = one pop-up).
+- Settings → «קריאות שירות» → new tab «המתנה»: «להחזיר לתור קריאות שממתינות יותר מדי» + «אחרי (שעות)» (default on, 24), the e-mail switch, «בסיבות», «מסומנת מראש», «תבנית ברירת מחדל»; «תבניות» marks the default. Migration `a2c4e6g8i0k3`: `svc_tickets.wait_returned` and a ready template «אין מענה מהלקוח» made the default.
+
 ## [2.56.2] - 2026-12-01
 
 - **Deploy:** backend (no migrations; restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. After the deploy: «שוב» on the failed cancel rows of SC26000822 (#274) and SC26001313 (#167); «ביטול» on #283 (SC26000828) and #479 (SC26001362) — already cancelled in Priority by hand.

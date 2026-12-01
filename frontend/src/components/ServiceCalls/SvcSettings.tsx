@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-    Alert, Autocomplete, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody,
+    Alert, Checkbox, Autocomplete, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody,
     TableCell, TableHead, TableRow, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import { Add as AddIcon, DeleteOutline as DeleteIcon, Sync as SyncIcon } from '@mui/icons-material';
@@ -312,6 +312,8 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
 /** «תבניות»: reply templates with {placeholders}; filled in the card and edited before «שליחה ללקוח» */
 export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
+    const { s } = useSvcSettings();
+    const waitDefault = s?.options.wait?.template_id ?? null;
     const [data, setData] = useState<{ vars: Record<string, string>; templates: SvcTemplateRow[] } | null>(null);
     const [edit, setEdit] = useState<{ id?: number; title: string; body: string; active: boolean } | null>(null);
     useEffect(() => {
@@ -323,7 +325,8 @@ export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     return (
         <Panel title="תבניות לתשובה ללקוח" testid="svc-templates" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} title="תבנית חדשה לתשובה ללקוח" onClick={() => setEdit({ title: '', body: '', active: true })}>תבנית</Button> : undefined}>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                בכרטיס הקריאה, ב«תשובה ללקוח», בוחרים תבנית — והטקסט נכנס לתיבה, עם הפרטים של הקריאה, לפני השליחה. משתנים:{' '}
+                בכרטיס הקריאה, ב«תשובה ללקוח» וב«שליחת מייל ללקוח» של חלון «המתנה», בוחרים תבנית — והטקסט נכנס לתיבה, עם הפרטים של הקריאה, לפני השליחה.
+                ברירת המחדל של המייל מ«המתנה» נבחרת בלשונית «המתנה». משתנים:{' '}
                 {Object.entries(data.vars).map(([k, l]) => <Chip key={k} size="small" variant="outlined" label={`{${k}} — ${l}`} title={`כותבים {${k}} בטקסט, ובקריאה הוא מוחלף ב${l}`} sx={{ mr: 0.5, mb: 0.5 }} />)}
             </Typography>
             {edit && (
@@ -344,7 +347,8 @@ export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
             {data.templates.map(t => (
                 <Box key={t.id} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', display: 'flex', gap: 1, alignItems: 'flex-start' }}>
                     <Box sx={{ flex: 1 }}>
-                        <Typography variant="body2" fontWeight={600}>{t.title}{!t.active && <Chip size="small" label="לא פעילה" sx={{ ml: 1 }} />}</Typography>
+                        <Typography variant="body2" fontWeight={600}>{t.title}{!t.active && <Chip size="small" label="לא פעילה" sx={{ ml: 1 }} />}
+                            {t.id === waitDefault && <Chip size="small" color="primary" variant="outlined" label="ברירת מחדל למייל מ«המתנה»" title="נבחרה בלשונית «המתנה»" sx={{ ml: 1 }} data-testid="svc-template-wait-default" />}</Typography>
                         <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'pre-wrap' }}>{t.body}</Typography>
                     </Box>
                     {canWrite && <>
@@ -613,6 +617,69 @@ export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     );
 };
 
+
+/** «המתנה» (owner 2026-12-01, `options.wait`): a ticket waiting longer than N hours goes back to «ממתינה להקצאה» by itself (the mark
+ *  «הייתה בהמתנה», a pop-up at the manager of the day), and «שליחת מייל ללקוח» in the «המתנה» window — for which reasons, ticked from
+ *  the start or not, and the default template («תבניות» — the same reply templates). */
+export const SvcWaitPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [hours, setHours] = useState<string | null>(null);
+    const [tpls, setTpls] = useState<SvcTemplateRow[] | null>(null);
+    useEffect(() => { api.svcTemplates().then(d => setTpls(d.templates)).catch(() => setTpls([])); }, []);
+    if (!s) return null;
+    const w = s.options.wait || { return: true, hours: 24, mail: true, mail_reasons: ['no_answer'], mail_checked: false, template_id: null };
+    const put = (next: Partial<typeof w>) => save({ options: { ...s.options, wait: { ...w, ...next } } });
+    const h = hours ?? String(w.hours);
+    const active = (tpls || []).filter(x => x.active);
+    const lost = w.template_id && tpls && !active.some(x => x.id === w.template_id);
+    return (<>
+        <Panel title="חזרה מ«ממתינה» לתור" testid="svc-wait-return-settings">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                קריאה שנמצאת ב«ממתינה» יותר מהזמן הזה חוזרת לבד ל«ממתינה להקצאה» — בלי מטפל, עם הסימון «הייתה בהמתנה», והמנהל התורן מקבל חלון קופץ
+                (כשאין מנהל תורן — כל מי שיש לו «שיבוץ וניהול»). כשלהמתנה יש תאריך משלה («עד תאריך» / «מועד קבוע מראש») מאוחר יותר — סופרים ממנו.
+                ב-Priority נכתבים «לשיבוץ» ו«מעבדה», כמו ב«שחרור» (רק כש«כתיבה ל-Priority» פעילה).
+            </Typography>
+            <FormControlLabel disabled={!canWrite} control={<Switch checked={w.return} onChange={e => put({ return: e.target.checked })} inputProps={{ 'data-testid': 'svc-wait-return-on' } as object} />}
+                label="להחזיר לתור קריאות שממתינות יותר מדי" />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 1 }}>
+                <TextField size="small" type="number" label="אחרי (שעות)" value={h} disabled={!canWrite || !w.return} sx={{ width: 140 }}
+                    onChange={e => setHours(e.target.value)} inputProps={{ min: 1, max: 720, 'data-testid': 'svc-wait-return-hours' }} />
+                {canWrite && <Button size="small" variant="contained" disabled={h === String(w.hours)} data-testid="svc-wait-return-save"
+                    onClick={async () => { if (await put({ hours: Number(h) })) setHours(null); }}>שמירה</Button>}
+                <Typography variant="body2" color="text.secondary">24 = יום</Typography>
+            </Box>
+        </Panel>
+        <Panel title="מייל ללקוח מ«המתנה»" testid="svc-wait-mail-settings">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                בחלון «המתנה», בסיבות שמסומנות כאן, מופיעה «שליחת מייל ללקוח». הטקסט של «תיאור» נשלח ללקוח במייל עם החתימה של הטכנאי, ומופיע ב«התכתבות»
+                כמו תשובה ללקוח. המייל של איש הקשר ב«עובדים» ממולא מראש; אפשר להחליף אותו או להקליד כתובת — לשליחה הזאת בלבד.
+            </Typography>
+            <FormControlLabel disabled={!canWrite} control={<Switch checked={w.mail} onChange={e => put({ mail: e.target.checked })} inputProps={{ 'data-testid': 'svc-wait-mail-on' } as object} />}
+                label="«שליחת מייל ללקוח» בחלון «המתנה»" />
+            <Typography sx={{ fontSize: 13, fontWeight: 600, mt: 1 }}>בסיבות</Typography>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 2 }}>
+                {Object.entries(s.wait_reasons).map(([k, l]) => (
+                    <FormControlLabel key={k} disabled={!canWrite || !w.mail} label={l} control={<Checkbox size="small" checked={w.mail_reasons.includes(k)}
+                        onChange={e => put({ mail_reasons: e.target.checked ? [...w.mail_reasons, k] : w.mail_reasons.filter(x => x !== k) })} inputProps={{ 'data-testid': `svc-wait-mail-reason-${k}` } as object} />} />
+                ))}
+            </Box>
+            <FormControlLabel disabled={!canWrite || !w.mail} control={<Switch checked={w.mail_checked} onChange={e => put({ mail_checked: e.target.checked })} />}
+                label="מסומנת מראש (אפשר להוריד את הסימון בחלון)" />
+            <Box sx={{ mt: 1.5 }}>
+                <TextField select size="small" label="תבנית ברירת מחדל" value={w.template_id && active.some(x => x.id === w.template_id) ? String(w.template_id) : ''}
+                    disabled={!canWrite || !w.mail} sx={{ minWidth: 260 }} onChange={e => put({ template_id: e.target.value ? Number(e.target.value) : null })}
+                    SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} inputProps={{ 'data-testid': 'svc-wait-mail-template-default' }}>
+                    <MenuItem value="">בלי — «תיאור» נשאר ריק</MenuItem>
+                    {active.map(x => <MenuItem key={x.id} value={String(x.id)}>{x.title}</MenuItem>)}
+                </TextField>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+                    ממלאת את «תיאור» כשמסמנים את המייל. אפשר לבחור בחלון כל תבנית אחרת; עורכים את התבניות בלשונית «תבניות».
+                    {lost && ' התבנית שנבחרה נמחקה או לא פעילה — בוחרים אחרת.'}
+                </Typography>
+            </Box>
+        </Panel>
+    </>);
+};
 
 /** «דחיפות» in the queue (owner 2026-11-25, services/service_calls/urgency.py): the waiting time's thresholds and whether SLA / VIP raise it */
 export const SvcUrgencyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {

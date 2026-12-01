@@ -4346,3 +4346,145 @@ def test_cancel_unassigns_and_helpers(env, monkeypatch):
     assert "עוד לא שובץ" in [x for x in get("SVT26000805")["outbox"]][-1]["error"]
     c.put("/api/service-calls/settings", headers=h["admin"], json={"rules": {}})
     _ = SvcEvent
+
+
+def test_wait_mail_and_return(env, monkeypatch):
+    """Owner 2026-12-01: (1) «המתנה» with «אין מענה מהלקוח» → «שליחת מייל ללקוח»: the «תיאור» goes as a reply (the conversation +
+    the Priority body) and by e-mail with the signature; the contact's e-mail is offered, may be replaced or typed for this one send
+    only; only the reasons of the settings; checked before anything is saved. (2) a ticket in «ממתינה» more than `hours` (from its
+    own date when later) goes back to «ממתינה להקצאה» by itself — «לשיבוץ» + «מעבדה» in Priority, the mark «הייתה בהמתנה», and the
+    pop-up only at the manager of the day (everyone who is a manager while nobody is on duty)."""
+    import uuid as _uuid
+    from app.models.employee import Employee
+    from app.models.service_calls import SvcDuty, SvcNotice
+    from app.routers import service_calls as router
+    from app.services import system_mail
+    from app.services.service_calls import notices, wait_return
+    from app.services.service_calls.routes import today_il
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    mails: list = []
+
+    async def fake_deliver(db, to, subject, html_body, reply_to, files, inline=None):
+        mails.append((to, subject, html_body, reply_to))
+    monkeypatch.setattr(notices, "_deliver_reply", fake_deliver)
+    monkeypatch.setattr(system_mail, "is_server", lambda cfg: True)
+
+    async def mailbox(db):
+        return "support@cloudapps.example"
+    monkeypatch.setattr(notices, "m2p_mailbox", mailbox)
+    fake = FakeClient()
+    for d in ("SVT26000901", "SVT26000902", "SVT26000903", "SVT26000904", "SVT26000905"):
+        fake.put(d, STARTDATE=_t(now - timedelta(hours=40)), STATUSDATE=_t(now - timedelta(hours=40)), DETAILS="אין מענה " + d[-1], NAME="יעל")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()   # noqa: E731
+    state = lambda d, card, **kw: c.post(f"/api/service-calls/tickets/{d}/state", headers=h["worker"],   # noqa: E731
+                                         json={"version": card["version"], "state": "waiting", **kw})
+    for d in ("SVT26000901", "SVT26000902", "SVT26000903", "SVT26000904", "SVT26000905"):
+        c.post(f"/api/service-calls/tickets/{d}/take", headers=h["worker"], json={"version": get(d)["version"]})
+    # ---- (1) the e-mail
+    card = get("SVT26000901")
+    wm = card["wait_mail"]
+    assert wm["enabled"] and wm["reasons"] == ["no_answer"] and wm["to"] is None and wm["why"] is None
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"wait": {"hours": 0}}}).status_code == 422
+    n_msgs = len(card["messages"])
+    assert state("SVT26000901", card, wait_reason="customer", wait_note="שלום", mail=True, mail_to="a@b.example").status_code == 422  # not a mail reason
+    assert state("SVT26000901", card, wait_reason="no_answer", wait_note=" ", mail=True, mail_to="a@b.example").status_code == 422   # no text
+    assert state("SVT26000901", card, wait_reason="no_answer", wait_note="שלום", mail=True).status_code == 422                      # no address at all
+    assert state("SVT26000901", card, wait_reason="no_answer", wait_note="שלום", mail=True, mail_to="not-an-email").status_code == 422
+    assert c.post("/api/service-calls/tickets/SVT26000901/state", headers=h["other"], json={"version": card["version"], "state": "waiting",
+                  "wait_reason": "no_answer", "wait_note": "x", "mail": True, "mail_to": "a@b.example"}).status_code in (403, 409)
+    card = get("SVT26000901")
+    assert card["state"] != "waiting" and len(card["messages"]) == n_msgs and not mails                  # nothing half-done
+    r = state("SVT26000901", card, wait_reason="no_answer", wait_note="ניסינו להשיג אותך <b>היום</b>", mail=True, mail_to=" typed@customer.example ").json()
+    assert r["state"] == "waiting" and r["mail"] == {"state": "sent", "to": "typed@customer.example", "error": None}
+    assert r["messages"][-1]["kind"] == "reply" and "ניסינו להשיג אותך" in r["messages"][-1]["text"]   # in the conversation, like a reply
+    to, subject, body_html, reply_to = mails[-1]
+    assert to == "typed@customer.example" and subject.startswith("[SVT26000901]") and reply_to == "support@cloudapps.example"
+    assert "&lt;b&gt;" in body_html and "בברכה" in body_html
+    assert any(o["payload"].get("TEXT") for o in r["outbox"])                                            # the APPEND to Priority's body
+
+    async def typed_event():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000901"))).scalar_one()
+            ev = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id, SvcEvent.kind == "reply_mail"))).scalars().one()
+            n = (await db.execute(select(SvcNotice).where(SvcNotice.ticket_id == t.id))).scalars().one()
+            return ev.data, n.to_email
+    data, sent_to = c.portal.call(typed_event)
+    assert data.get("typed") is True and sent_to == "typed@customer.example"
+
+    async def tie(docno, email):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().one()
+            e = Employee(company_id=_uuid.UUID(env.cid), full_name="יעל SVT", email=email)
+            db.add(e)
+            await db.flush()
+            t.employee_id = e.id
+            await db.commit()
+            return e.id
+    emp_id = c.portal.call(tie, "SVT26000902", "yael@customer.example")
+    card = get("SVT26000902")
+    assert card["wait_mail"]["to"] == "yael@customer.example"
+    r = state("SVT26000902", card, wait_reason="no_answer", wait_note="שלום יעל", mail=True).json()
+    assert r["mail"]["to"] == "yael@customer.example" and mails[-1][0] == "yael@customer.example"
+    card = get("SVT26000903")
+    c.portal.call(tie, "SVT26000903", "yael2@customer.example")
+    r = state("SVT26000903", get("SVT26000903"), wait_reason="no_answer", wait_note="שלום", mail=True, mail_to="other@customer.example").json()
+    assert r["mail"]["to"] == "other@customer.example"
+
+    async def emp_mail(eid):
+        async with AsyncSessionLocal() as db:
+            return (await db.get(Employee, eid)).email
+    assert c.portal.call(emp_mail, emp_id) == "yael@customer.example"                                    # never saved to «עובדים»
+    n_mails = len(mails)
+    state("SVT26000904", get("SVT26000904"), wait_reason="no_answer", wait_note="בלי מייל")              # no box: no mail, no reply
+    assert len(mails) == n_mails
+    # ---- (2) back to the pool
+    async def age(docno, hours, follow_up=None):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalar_one()
+            t.state_since = now - timedelta(hours=hours)
+            t.follow_up_at = follow_up
+            await db.commit()
+            return t.id
+    ids = [c.portal.call(age, "SVT26000901", 25), c.portal.call(age, "SVT26000902", 30, now + timedelta(days=2)),   # its own date is later
+           c.portal.call(age, "SVT26000903", 2), c.portal.call(age, "SVT26000904", 50, now - timedelta(hours=30))]
+    state("SVT26000905", get("SVT26000905"), wait_reason="customer")
+    ids.append(c.portal.call(age, "SVT26000905", 26))
+
+    async def run(**kw):
+        async with AsyncSessionLocal() as db:
+            return await wait_return.run(db, only=ids, **kw)
+
+    async def duty(who):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today_il()))
+            if who:
+                db.add(SvcDuty(day=today_il(), user_id=_uuid.UUID(u[who]), set_by="test"))
+            await db.commit()
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"wait": {"return": False}}})
+    assert c.portal.call(run) == {"returned": 0}                                                         # switched off: nothing moves
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"wait": {"return": True, "hours": 24}}})
+    c.portal.call(duty, "other")
+    assert c.portal.call(run)["returned"] == 3                                                           # 901, 904, 905 — not 902 / 903
+    assert get("SVT26000902")["state"] == "waiting" and get("SVT26000903")["state"] == "waiting"
+    card = get("SVT26000901")
+    assert card["state"] == "unassigned" and card["owner_id"] is None
+    assert card["wait_returned"]["reason_label"] == "אין מענה מהלקוח" and card["wait_returned"]["owner"] and card["wait_returned"]["hours"] == 24
+    assert any(e["kind"] == "wait_returned" for e in card["events"])
+    assert card["outbox"][0]["payload"] == {"CALLTYPECODE": "לשיבוץ", "TECHNICIANLOGIN": "מעבדה"}        # the same write as «שחרור» (newest first)
+    rows = c.get("/api/service-calls/tickets", headers=h["lead"], params={"state": "unassigned"}).json()["rows"]
+    assert next(x for x in rows if x["docno"] == "SVT26000905")["wait_returned"]["reason_label"] == "ממתין ללקוח"
+    pop = lambda who: [x for x in c.get("/api/service-calls/assigned/mine", headers=h[who]).json()["items"] if x.get("returned")]   # noqa: E731
+    assert {x["docno"] for x in pop("other")} == {"SVT26000901", "SVT26000904", "SVT26000905"}           # the manager of the day
+    assert pop("lead") == [] and pop("worker") == []                                                     # a manager not on duty: no
+    c.portal.call(duty, None)
+    assert len(pop("lead")) == 3 and pop("other") == [] and pop("worker") == []                          # nobody on duty → the managers
+    assert c.portal.call(run)["returned"] == 0                                                           # once
+    # taken again: the mark and the pop-up end; the timeline keeps the event
+    c.post("/api/service-calls/tickets/SVT26000901/take", headers=h["other"], json={"version": get("SVT26000901", "other")["version"]})
+    card = get("SVT26000901", "other")
+    assert card["wait_returned"] is None and any(e["kind"] == "wait_returned" for e in card["events"])
+    assert "SVT26000901" not in {x["docno"] for x in pop("lead")}
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {}})

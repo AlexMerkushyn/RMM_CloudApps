@@ -65,7 +65,12 @@ export interface SvcTicketRow {
     urgency?: SvcUrgency | null;
     /** «טכנאים נוספים» (owner 2026-11-29) — besides the owner, up to two (Priority's TECHNICIANLOGIN2 / 3) */
     helpers?: { id: string; name: string }[];
+    /** «הייתה בהמתנה» (owner 2026-12-01): the portal returned it from «ממתינה» to the pool — while it is still there since then */
+    wait_returned?: SvcWaitReturned | null;
 }
+export interface SvcWaitReturned { at: string; reason: string | null; reason_label: string | null; since: string | null; until: string | null; owner_id: string | null; owner: string | null; hours: number }
+/** «שליחת מייל ללקוח» in «המתנה» (owner 2026-12-01): for which reasons, ticked from the start, the default template, the contact's e-mail, why not */
+export interface SvcWaitMail { enabled: boolean; reasons: string[]; checked: boolean; template_id: number | null; to: string | null; why: string | null }
 export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null; files?: { id: number; name: string; size: number; send_state: string | null; send_error: string | null }[] }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
 export interface SvcTicketList {
@@ -79,7 +84,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     contact_phones?: { which: string; label: string; number: string }[]; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; wait_note?: string | null; follow_up_at: string | null; reminder?: SvcReminderRef | null; helper?: boolean; can_helpers?: boolean; helpers_max?: number; close_code: string | null; close_label: string | null; closed_at: string | null;
-    mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; transfer: SvcTransferRow | null;
+    mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; files: SvcFile[]; prio_files: SvcPrioFile[]; ai_on: boolean; notify: SvcNotify; wait_mail?: SvcWaitMail; transfer: SvcTransferRow | null;
     task_features?: SvcTaskFeatures; checklists: SvcChecklistRow[]; procedures: SvcProcedureRef[]; procedures_access?: 'ok' | 'no_right' | 'no_company'; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
@@ -112,7 +117,10 @@ export interface SvcVisit { id: number; notes?: string | null; status: string; c
 export interface SvcOptions {
     /** «משימות» (owner 2026-11-28): which reasons become a task by themselves */
     tasks?: SvcTaskOptions; ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
-    urgency?: { yellow_hours: number; red_hours: number; sla: boolean; vip: boolean } }
+    urgency?: { yellow_hours: number; red_hours: number; sla: boolean; vip: boolean };
+    /** «ממתינה» (owner 2026-12-01): the automatic return to the pool after `hours`, and the «אין מענה מהלקוח» e-mail */
+    wait?: SvcWaitOptions }
+export interface SvcWaitOptions { return: boolean; hours: number; mail: boolean; mail_reasons: string[]; mail_checked: boolean; template_id: number | null }
 /** the reply endpoints' answer: the card, and the e-mail's result when «שליחה כמייל ללקוח» was ticked */
 export type SvcReplyResult = SvcTicketCard & { mail?: { state: 'sent' | 'failed'; to?: string; error: string | null } };
 
@@ -399,4 +407,6 @@ export interface SvcIncident {
 }
 export interface SvcIncidentPlan { dry_run: boolean; send: number; skipped: { docno: string; why: string }[]; preview?: { docno: string; text: string }[] }
 /** the pop-up «שובצה אליך קריאה» (owner 2026-11-22) — the manager's assignments to me of the last hours */
-export interface SvcAssigned { id: number; docno: string; details: string | null; company: string | null; vip: boolean; by: string | null; note: string | null; at: string; helper?: boolean }
+export interface SvcAssigned { id: number; docno: string; details: string | null; company: string | null; vip: boolean; by: string | null; note: string | null; at: string; helper?: boolean;
+    /** to the manager of the day (owner 2026-12-01): the portal returned this ticket from «ממתינה» to the pool */
+    returned?: { reason_label: string | null; owner: string | null; since: string | null; until: string | null; hours: number } }
