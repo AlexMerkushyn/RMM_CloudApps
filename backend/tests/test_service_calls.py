@@ -165,7 +165,7 @@ class FakeClient:
                 return {"TEXT": r["_body"]}
             if method == "GET":
                 return {k: v for k, v in r.items() if not k.startswith("_")}
-            assert method == "PATCH" and body and set(body) <= {"CALLTYPECODE", "TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3"}, \
+            assert method == "PATCH" and body and set(body) <= {"CALLTYPECODE", "TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3", "EDATE"}, \
                 "the portal never writes the status"
             assert kw.get("retries") == 1, "a ticket PATCH is one attempt — the outbox retries after a fresh GET"
             if self.transient:
@@ -177,11 +177,19 @@ class FakeClient:
             # cancelled (2026-11-29, SC26001313) — «מעבדה» («nobody yet») is not a real one
             if self.cancel_types and "TECHNICIANLOGIN" in body and not body["TECHNICIANLOGIN"]:
                 raise PriorityError("HTTP 400: שורה 1- - חסר לטיפול", status=400)
+            # «שיבוץ עד תאריך» (EDATE) set is «שובצו טכנאים» too (2026-12-01, after 2.56.1); the API empties a date only with 1988-01-01 —
+            # null is answered 200 and ignored, "" is a 400 (live SC26000828)
+            if "EDATE" in body:
+                if body["EDATE"] == "":
+                    raise PriorityError("HTTP 400: Cannot convert the literal '' to the expected type 'Edm.DateTimeOffset'", status=400)
+                body = {k: v for k, v in body.items() if not (k == "EDATE" and v is None)}
             if body.get("CALLTYPECODE") in self.cancel_types and ((r.get("TECHNICIANLOGIN") or "") not in ("", "מעבדה", "ODATA")
-                                                                  or r.get("TECHNICIANLOGIN2") or r.get("TECHNICIANLOGIN3")):
+                                                                  or r.get("TECHNICIANLOGIN2") or r.get("TECHNICIANLOGIN3") or r.get("EDATE")):
                 raise PriorityError("HTTP 400: שורה 1- לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה.", status=400)
             self.patches.append((docno, dict(body)))
             r.update(body, STATUSDATE=datetime.now(TZ).isoformat())
+            if str(r.get("EDATE") or "").startswith("1988-01-01"):
+                r["EDATE"] = None
             if body.get("CALLTYPECODE") in self.ct_rules:
                 r["CALLSTATUSCODE"] = self.ct_rules[body["CALLTYPECODE"]]
             elif self.tech_rule and body.get("TECHNICIANLOGIN") and body["TECHNICIANLOGIN"] not in ("מעבדה", "ODATA"):
@@ -4266,7 +4274,7 @@ def test_cancel_unassigns_and_helpers(env, monkeypatch):
     c.post("/api/service-calls/tickets/SVT26000801/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
     fake.patches.clear()
     assert c.portal.call(_push, fake, ["SVT26000801"])["sent"] == 1
-    assert fake.patches[0][1] == {"TECHNICIANLOGIN": "מעבדה", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}   # «לטיפול» is required
+    assert fake.patches[0][1] == {"TECHNICIANLOGIN": "מעבדה", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": "", "EDATE": "1988-01-01T00:00:00+02:00"}   # «לטיפול» is required
     assert fake.patches[1][1] == {"CALLTYPECODE": "מבוטלת"} and fake.rows["SVT26000801"]["CALLSTATUSCODE"] == "מבוטלת"
     card = get("SVT26000801")
     assert any(e["kind"] == "priority_unassigned" for e in card["events"]) and card["owner_id"] == u["worker"]   # the portal keeps who worked on it
@@ -4278,7 +4286,7 @@ def test_cancel_unassigns_and_helpers(env, monkeypatch):
     c.post("/api/service-calls/tickets/SVT26000802/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "cancelled_by_customer"})
     fake.patches.clear()
     assert c.portal.call(_push, fake, ["SVT26000802"])["sent"] == 1
-    assert [p[1] for p in fake.patches] == [{"TECHNICIANLOGIN": "מעבדה", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}, {"CALLTYPECODE": "מבוטלת לקוח"}]
+    assert [p[1] for p in fake.patches] == [{"TECHNICIANLOGIN": "מעבדה", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": "", "EDATE": "1988-01-01T00:00:00+02:00"}, {"CALLTYPECODE": "מבוטלת לקוח"}]
     # ---- a write that failed before (the refusal) goes on «שוב»
     async def failed_row():
         async with AsyncSessionLocal() as db:
@@ -4312,6 +4320,21 @@ def test_cancel_unassigns_and_helpers(env, monkeypatch):
     c.post("/api/service-calls/tickets/SVT26000804/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
     fake.patches.clear()
     assert c.portal.call(_push, fake, ["SVT26000804"])["sent"] == 1 and [p[1] for p in fake.patches] == [{"CALLTYPECODE": "מבוטלת"}]
+    # ---- «מעבדה», no helpers, but «שיבוץ עד תאריך» set (production 2026-12-01, SC26001362 after 2.56.1): Priority refuses the
+    # cancel until EDATE is emptied — with 1988-01-01, its empty date
+    fake.put("SVT26000806", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="ביטול 6", TECHNICIANLOGIN="מעבדה",
+             PDATE="2026-11-15T00:00:00+02:00", EDATE="2026-11-15T00:00:00+02:00")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=9))
+    c.portal.call(own, "SVT26000806")
+    card = get("SVT26000806")
+    c.post("/api/service-calls/tickets/SVT26000806/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
+    fake.patches.clear(); fake.methods.clear()
+    assert c.portal.call(_push, fake, ["SVT26000806"])["sent"] == 1
+    assert fake.methods.count("PATCH") == 2              # seen in the GET — never a refused cancel first (each call is paid)
+    assert [p[1] for p in fake.patches] == [{"TECHNICIANLOGIN": "מעבדה", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": "", "EDATE": "1988-01-01T00:00:00+02:00"}, {"CALLTYPECODE": "מבוטלת"}]
+    assert fake.rows["SVT26000806"]["EDATE"] is None and fake.rows["SVT26000806"]["CALLSTATUSCODE"] == "מבוטלת"
+    ev = [e for e in get("SVT26000806")["events"] if e["kind"] == "priority_unassigned"]
+    assert ev
     # ---- no «nobody yet» login in the settings: nothing is sent, the reason is said
     c.put("/api/service-calls/settings", headers=h["admin"], json={"rules": {"unassign_call_types": ["מבוטלת"], "unassigned_logins": []}})
     fake.put("SVT26000805", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="ביטול 5", TECHNICIANLOGIN="svtw")
