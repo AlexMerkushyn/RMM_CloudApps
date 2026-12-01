@@ -105,16 +105,36 @@ UNASSIGN_FIELDS = ("TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3")
 UNASSIGN_REFUSAL = "שובצו טכנאים"          # Priority's «לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה»
 
 
-def _unassign(db: AsyncSession, client: Any, counter: Callable[[str], None], row: SvcOutbox, t: SvcTicket, body: dict, now: datetime) -> None:
-    """Clear the call's technicians in Priority (one PATCH, op `svc_unassign`) before the cancel; the cancel then carries no
-    technician. The portal's own owner / «טכנאים נוספים» stay as they were (who worked on it)."""
+NO_PLACEHOLDER = ("אין «שם טכנאי שמשמעותו «עוד לא שובץ»» בהגדרות (לשונית «סטטוסים») — Priority לא מבטל קריאה עם טכנאי, ושדה «לטיפול» "
+                  "חובה, אז אין במה להחליף אותו")
+
+
+class Unassignable(Exception):
+    """No «nobody yet» login to put in TECHNICIANLOGIN — the cancel cannot be prepared (the row fails with NO_PLACEHOLDER)."""
+
+
+def _assigned(cur: dict, rules: dict) -> bool:
+    """Priority has a real technician on the call: TECHNICIANLOGIN other than a «nobody yet» login, or TECHNICIANLOGIN2 / 3."""
+    main = cur.get("TECHNICIANLOGIN") or ""
+    return bool((main and main not in rules["unassigned_logins"]) or cur.get("TECHNICIANLOGIN2") or cur.get("TECHNICIANLOGIN3"))
+
+
+def _unassign(db: AsyncSession, client: Any, counter: Callable[[str], None], row: SvcOutbox, t: SvcTicket, body: dict, now: datetime,
+              rules: dict) -> None:
+    """Take the call's technicians off in Priority (one PATCH, op `svc_unassign`) before the cancel. «לטיפול» (TECHNICIANLOGIN) is
+    required there — an empty value is refused («חסר לטיפול», production 2026-11-30 / 12-01, SC26000822 / 828 / 1362) — so it gets
+    the first «nobody yet» login (`rules.unassigned_logins`, «מעבדה»: the calls cancelled by hand in Priority carry it); TECHNICIANLOGIN2
+    / 3 are cleared. The cancel then carries no technician. The portal's own owner / «טכנאים נוספים» stay (who worked on it)."""
+    placeholder = (rules.get("unassigned_logins") or [""])[0]
+    if not placeholder:
+        raise Unassignable(NO_PLACEHOLDER)
     from app.services.service_calls.actions import HELPER_FIELDS
     counter("svc_unassign")
-    client._request("PATCH", _key(t.docno), body={f: "" for f in UNASSIGN_FIELDS}, retries=1)
+    client._request("PATCH", _key(t.docno), body={"TECHNICIANLOGIN": placeholder, **{f: "" for f in HELPER_FIELDS}}, retries=1)
     for f in UNASSIGN_FIELDS:
         body.pop(f, None)
-    t.prio_technician, t.prio_technicians = None, []
-    _event(db, row, "priority_unassigned", {"fields": list(UNASSIGN_FIELDS), "helpers": list(HELPER_FIELDS)}, now)
+    t.prio_technician, t.prio_technicians = placeholder, []
+    _event(db, row, "priority_unassigned", {"TECHNICIANLOGIN": placeholder, "cleared": list(HELPER_FIELDS)}, now)
 
 
 async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], now: Optional[datetime] = None,
@@ -188,16 +208,23 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
             # Priority refuses to cancel a call with technicians on it (owner 2026-11-29, SC26001313: «לקריאה זו שובצו טכנאים ולכן יש
             # לבטל את השיבוץ לפני ביטול הקריאה») — for such a call type the technicians are cleared first, in a PATCH of their own
             cleared = False
-            if body.get("CALLTYPECODE") in rules["unassign_call_types"] and any(cur.get(f) for f in UNASSIGN_FIELDS):
-                _unassign(db, client, counter, row, t, body, now)
-                cleared = True
+            if body.get("CALLTYPECODE") in rules["unassign_call_types"]:
+                for f in UNASSIGN_FIELDS:          # a cancel never puts a technician on the call (Priority would refuse it for that)
+                    body.pop(f, None)
+                if _assigned(cur, rules):
+                    _unassign(db, client, counter, row, t, body, now, rules)
+                    cleared = True
+                if not body:
+                    row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
+                    counts["sent"] += 1
+                    continue
             counter("svc_status")
             try:
                 res = client._request("PATCH", _key(t.docno), body=body, retries=1) or {}   # one attempt; the outbox retries after a fresh GET
             except PriorityError as e:
                 if cleared or not body.get("CALLTYPECODE") or UNASSIGN_REFUSAL not in str(e):
                     raise
-                _unassign(db, client, counter, row, t, body, now)          # the same refusal for a call type not in the list: once more
+                _unassign(db, client, counter, row, t, body, now, rules)   # the same refusal for a call type not in the list: once more
                 counter("svc_status")
                 res = client._request("PATCH", _key(t.docno), body=body, retries=1) or {}
             row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
@@ -218,6 +245,11 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
                     t.version = (t.version or 1) + 1
             _event(db, row, "priority_written", {**body, **({"status": t.prio_status} if t.prio_status else {})}, now)
             counts["sent"] += 1
+        except Unassignable as e:               # nothing was sent: the setting is missing
+            row.state, row.error = "failed", str(e)
+            _event(db, row, "priority_failed", {"error": str(e)[:300]}, now)
+            counts["failed"] += 1
+            stuck.add(row.ticket_id)
         except PriorityError as e:
             row.attempts += 1
             if e.transient and row.attempts < MAX_ATTEMPTS:

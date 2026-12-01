@@ -173,9 +173,12 @@ class FakeClient:
                 raise PriorityError("HTTP 503: busy", status=503, transient=True)
             if body.get("CALLTYPECODE") in self.refuse:
                 raise PriorityError(f"HTTP 400: {self.refuse[body['CALLTYPECODE']]}", status=400)
-            # Priority's workflow (owner 2026-11-29, SC26001313): a call with technicians is not cancelled
-            if body.get("CALLTYPECODE") in self.cancel_types and any(r.get(f) for f in ("TECHNICIANLOGIN", "TECHNICIANLOGIN2", "TECHNICIANLOGIN3")) \
-                    and not any(body.get(f) == "" for f in ("TECHNICIANLOGIN",)):
+            # Priority's workflow (production): «לטיפול» is required (2026-12-01, SC26001362), and a call with a real technician is not
+            # cancelled (2026-11-29, SC26001313) — «מעבדה» («nobody yet») is not a real one
+            if self.cancel_types and "TECHNICIANLOGIN" in body and not body["TECHNICIANLOGIN"]:
+                raise PriorityError("HTTP 400: שורה 1- - חסר לטיפול", status=400)
+            if body.get("CALLTYPECODE") in self.cancel_types and ((r.get("TECHNICIANLOGIN") or "") not in ("", "מעבדה", "ODATA")
+                                                                  or r.get("TECHNICIANLOGIN2") or r.get("TECHNICIANLOGIN3")):
                 raise PriorityError("HTTP 400: שורה 1- לקריאה זו שובצו טכנאים ולכן יש לבטל את השיבוץ לפני ביטול הקריאה.", status=400)
             self.patches.append((docno, dict(body)))
             r.update(body, STATUSDATE=datetime.now(TZ).isoformat())
@@ -4263,7 +4266,7 @@ def test_cancel_unassigns_and_helpers(env, monkeypatch):
     c.post("/api/service-calls/tickets/SVT26000801/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
     fake.patches.clear()
     assert c.portal.call(_push, fake, ["SVT26000801"])["sent"] == 1
-    assert fake.patches[0][1] == {"TECHNICIANLOGIN": "", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}
+    assert fake.patches[0][1] == {"TECHNICIANLOGIN": "מעבדה", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}   # «לטיפול» is required
     assert fake.patches[1][1] == {"CALLTYPECODE": "מבוטלת"} and fake.rows["SVT26000801"]["CALLSTATUSCODE"] == "מבוטלת"
     card = get("SVT26000801")
     assert any(e["kind"] == "priority_unassigned" for e in card["events"]) and card["owner_id"] == u["worker"]   # the portal keeps who worked on it
@@ -4275,7 +4278,7 @@ def test_cancel_unassigns_and_helpers(env, monkeypatch):
     c.post("/api/service-calls/tickets/SVT26000802/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "cancelled_by_customer"})
     fake.patches.clear()
     assert c.portal.call(_push, fake, ["SVT26000802"])["sent"] == 1
-    assert [p[1] for p in fake.patches] == [{"TECHNICIANLOGIN": "", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}, {"CALLTYPECODE": "מבוטלת לקוח"}]
+    assert [p[1] for p in fake.patches] == [{"TECHNICIANLOGIN": "מעבדה", "TECHNICIANLOGIN2": "", "TECHNICIANLOGIN3": ""}, {"CALLTYPECODE": "מבוטלת לקוח"}]
     # ---- a write that failed before (the refusal) goes on «שוב»
     async def failed_row():
         async with AsyncSessionLocal() as db:
@@ -4292,4 +4295,31 @@ def test_cancel_unassigns_and_helpers(env, monkeypatch):
     fake.refuse = {}
     assert c.post(f"/api/service-calls/tickets/SVT26000803/outbox/{row.id}/retry", headers=h["worker"]).status_code == 200
     assert c.portal.call(_push, fake, ["SVT26000803"])["sent"] == 1 and fake.rows["SVT26000803"]["CALLSTATUSCODE"] == "מבוטלת"
+    assert fake.rows["SVT26000803"]["TECHNICIANLOGIN"] == "מעבדה"
+    # ---- already «מעבדה» and no helpers: nothing to take off — only the cancel goes (no extra paid call)
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"rules": {"unassign_call_types": ["מבוטלת"]}})
+    fake.put("SVT26000804", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="ביטול 4", TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=8))
+
+    async def own(docno):                  # the owner in the portal only (no write to Priority) — so he can close it
+        from uuid import UUID as U
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalar_one()
+            t.owner_id, t.state = U(u["worker"]), "in_progress"
+            await db.commit()
+    c.portal.call(own, "SVT26000804")
+    card = get("SVT26000804")
+    c.post("/api/service-calls/tickets/SVT26000804/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
+    fake.patches.clear()
+    assert c.portal.call(_push, fake, ["SVT26000804"])["sent"] == 1 and [p[1] for p in fake.patches] == [{"CALLTYPECODE": "מבוטלת"}]
+    # ---- no «nobody yet» login in the settings: nothing is sent, the reason is said
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"rules": {"unassign_call_types": ["מבוטלת"], "unassigned_logins": []}})
+    fake.put("SVT26000805", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="ביטול 5", TECHNICIANLOGIN="svtw")
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=10))
+    card = get("SVT26000805")
+    c.post("/api/service-calls/tickets/SVT26000805/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "duplicate"})
+    fake.patches.clear()
+    assert c.portal.call(_push, fake, ["SVT26000805"])["failed"] == 1 and not fake.patches
+    assert "עוד לא שובץ" in [x for x in get("SVT26000805")["outbox"]][-1]["error"]
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"rules": {}})
     _ = SvcEvent

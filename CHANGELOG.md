@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.56.1] - 2026-12-01
+
+- **Deploy:** backend (no migrations; restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. After the deploy press «שוב» on the failed cancel rows (SC26000822 #274, SC26000828 #283, SC26001362 #479, SC26001313 #167).
+
+### Fixed
+- Cancel in Priority still failed on production (owner 2026-12-01, AI report `svc-cancel-2026-12-01`: SC26000822 / 828 / 1362 — «HTTP 400: שורה 1- - חסר לטיפול»): «לטיפול» (TECHNICIANLOGIN) is required in Priority, so taking the technician off puts the first «nobody yet» login (`rules.unassigned_logins`, «מעבדה» — what the calls cancelled by hand carry) instead of "", TECHNICIANLOGIN2 / 3 are cleared; the cancel write never carries a technician; a call that already has «מעבדה» and no helpers gets only the cancel; without a «nobody yet» login nothing is sent and the row fails with the reason. The stuck rows go on «שוב».
+
 ## [2.56.0] - 2026-11-29
 
 - **Deploy:** backend first (migration `z1d3f5h7j9l2` — `svc_tickets.helpers`; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. New rules setting `unassign_call_types` (default «מבוטלת», «מבוטלת לקוח»).
