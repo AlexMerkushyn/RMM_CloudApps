@@ -29,7 +29,7 @@ import { UrgencyChip } from '../components/ServiceCalls/SvcUrgency';
 import { CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
 import { TicketPeek } from '../components/ServiceCalls/SvcTicketPeek';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
-import { StateChip, StateTip } from '../components/ServiceCalls/SvcStateChip';
+import { StateChip, StateTip, WaitReturnedMark } from '../components/ServiceCalls/SvcStateChip';
 import { STATE_ORDER, dt } from '../components/ServiceCalls/svcTicketUtil';
 import { STATE_DOT, SVC, V3, cardSx } from '../components/ServiceCalls/svcStyle';
 import type { SvcViewQuery } from '../types/serviceCalls';
@@ -207,7 +207,7 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'state', headerName: 'מצב', width: compact ? 112 : 150, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-start', gap: 0.25, height: '100%' }}>
                 <StateChip state={p.row.state} label={p.row.state_label} />
-                {p.row.prio_open
+                {p.row.wait_returned ? <WaitReturnedMark mark={p.row.wait_returned} compact /> : p.row.prio_open
                     ? <Tooltip describeChild title={`נסגרה בפורטל, אבל ב-Priority היא עוד פתוחה («${p.row.prio_status || '—'}») — הסגירה לא הגיעה ל-Priority. בכרטיס: «שליחת הסגירה שוב ל-Priority»`}>
                         <Typography noWrap data-testid="svc-row-prio-open" sx={{ fontSize: 11.5, color: 'warning.dark', fontWeight: 600, maxWidth: '100%' }}>עוד פתוחה ב-Priority</Typography></Tooltip>
                     : !compact && <Typography noWrap sx={{ fontSize: 11.5, color: SVC.hint, maxWidth: '100%' }}>Priority: {p.row.prio_status || '—'}</Typography>}

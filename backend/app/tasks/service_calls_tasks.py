@@ -4,6 +4,7 @@
   tickets every `interval_work_s` inside working hours / `interval_off_s` outside — only while «סנכרון אוטומטי» is on
 - service_calls_tick also runs a batch of the history import once a person queued it (`_history`, services/service_calls/history.py)
 - service_calls_tick also runs `_sla` every minute (services/service_calls/sla.evaluate: terms, pauses, statuses, warnings — records only)
+  and the return from «ממתינה» (services/service_calls/wait_return.run, owner 2026-12-01 — the one automatic change of a ticket's state)
 - service_calls_sync_now: «סנכרון עכשיו» (a full list) — also while the automatic sync is off
 - service_calls_push: send the waiting writes (svc_outbox → Priority) — queued right after a person's action; the tick also
   sends what is due (retries). Only while «כתיבה ל-Priority» is on (services/service_calls/outbox.py)
@@ -110,12 +111,17 @@ async def _sla() -> str:
             res += f"; calls: {await calls.missed_tasks(db)}"
         # «משימות» (owner 2026-11-28): what must not be forgotten becomes a task; recurring tasks, escalation, the morning e-mail —
         # each step on its own, a failure never stops the tick or the next step
-        from app.services.service_calls import task_digest, task_recurring, task_reminders, tasks
-        for name, step in (("tasks", tasks.sweep), ("recurring", task_recurring.run), ("escalated", task_digest.escalate),
-                           ("reminders", task_reminders.fire), ("digest", task_digest.digest)):
+        from app.services.service_calls import task_digest, task_recurring, task_reminders, tasks, wait_return
+        # «ממתינה» more than a day → back to the pool with a mark (owner 2026-12-01) — before the sweep, which then closes its wait task
+        for name, step in (("wait_return", wait_return.run), ("tasks", tasks.sweep), ("recurring", task_recurring.run),
+                           ("escalated", task_digest.escalate), ("reminders", task_reminders.fire), ("digest", task_digest.digest)):
             try:
                 out = await step(db)
                 if name == "reminders" and not out:
+                    continue
+                if name == "wait_return":           # its writes go in this tick's `_push`
+                    if out.get("returned") or out.get("skipped"):
+                        res += f"; {name}: {out}"
                     continue
                 if name != "digest" or out.get("sent") or out.get("failed"):
                     res += f"; {name}: {out}"

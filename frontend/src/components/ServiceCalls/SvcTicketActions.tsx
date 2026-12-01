@@ -24,6 +24,8 @@ import { ROUTE_ITEM, dt, routeKinds, type RouteKind } from './svcTicketUtil';
 import { V3 } from './svcStyle';
 import { DuePicker, ReminderPill } from './SvcTaskUi';
 import { HelpersButton, HelpersPick } from './SvcHelpers';
+import { WaitMailBox } from './SvcWaitMail';
+import { NO_MAIL, waitMailFor, waitMailProblem, waitMailStart, waitMailTemplate, type WaitMail } from './svcWaitMailUtil';
 
 type Form = '' | 'waiting' | 'closed' | 'transfer' | 'assign' | 'release' | 'decline';
 const ROUTE_ICON: Record<RouteKind, React.ReactNode> = { onsite: <CarIcon fontSize="small" />, lab: <LabIcon fontSize="small" />, quote: <QuoteIcon fontSize="small" /> };
@@ -49,6 +51,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [helpersPick, setHelpersPick] = useState<string[]>([]);   // «טכנאים נוספים» with «שיבוץ ל…» (owner 2026-11-29)
     const [waitMode, setWaitMode] = useState<SvcDueMode>('by');   // «מועד קבוע מראש» — back to it AT that moment, with the pop-up
     const [waitNote, setWaitNote] = useState('');  // «תיאור / סיבה» (owner 2026-11-28) — goes with the task «ממתינה»
+    const [waitMail, setWaitMail] = useState<WaitMail>(NO_MAIL);   // «שליחת מייל ללקוח» (owner 2026-12-01) — the «תיאור» is the e-mail
     const [code, setCode] = useState('solved');
     const [override, setOverride] = useState('');
     const [checked, setChecked] = useState('');
@@ -65,9 +68,27 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     const open = (f: Form) => {
         setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote(''); setRemind(false); setWaitMode('by'); setHelpersPick((t.helpers || []).map(x => x.id));
-        if (f === 'waiting') setReason('customer' in t.wait_reasons ? 'customer' : Object.keys(t.wait_reasons)[0] || 'customer');
+        if (f === 'waiting') pickReason('customer' in t.wait_reasons ? 'customer' : Object.keys(t.wait_reasons)[0] || 'customer', '');
         if (f === 'closed') setCode('solved' in t.close_codes ? 'solved' : Object.keys(t.close_codes)[0] || 'solved');
         setForm(f);
+    };
+    /** a reason of the e-mail (settings) starts the box as the settings say, with the default template when «תיאור» is empty */
+    function pickReason(r: string, text: string) {
+        setReason(r);
+        const m = waitMailStart(t, r);
+        setWaitMail(m);
+        if (m.on && !text.trim()) setWaitNote(waitMailTemplate(t));
+    }
+    const mailOn = waitMail.on && waitMailFor(t, reason);
+    const mailProblem = mailOn ? waitMailProblem(waitMail, waitNote) : null;
+    const waitSave = async () => {
+        const r = await api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, wait_note: waitNote.trim() || undefined,
+            follow_up_at: until ? new Date(until).toISOString() : undefined, due_mode: until ? waitMode : 'by',
+            remind: !!until && (waitMode === 'at' || remind) && t.task_features?.reminders !== false,
+            ...(mailOn ? { mail: true, mail_to: waitMail.to.trim() } : {}) });
+        if (r.mail) enqueueSnackbar(r.mail.state === 'sent' ? `המייל נשלח ל-${r.mail.to}` : `הקריאה עברה ל«ממתינה», אבל המייל לא נשלח: ${r.mail.error || ''}`,
+            { variant: r.mail.state === 'sent' ? 'success' : 'error', autoHideDuration: 8000 });
+        return r;
     };
     const item = (key: string, icon: React.ReactNode, label: string, onClick: (e: React.MouseEvent<HTMLElement>) => void, testid?: string, color?: string) => (
         <MenuItem key={key} onClick={onClick} data-testid={testid} sx={{ fontSize: 14, py: 0.9, color }}>
@@ -154,17 +175,17 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
             <KmsDialog t={t} open={kms} onClose={() => setKms(false)} onSaved={reload} />
             <RouteDialog t={t} kind={route} onClose={() => setRoute(null)} onCard={onCard} />
 
-            <SvcActionDialog open={form === 'waiting'} title="המתנה" docno={t.docno} confirm="שמירה" busy={busy} testid="svc-wait-dialog"
+            <SvcActionDialog open={form === 'waiting'} title="המתנה" docno={t.docno} confirm={mailOn ? 'שמירה ושליחה' : 'שמירה'} busy={busy} testid="svc-wait-dialog"
                 description="הקריאה עוברת ל«ממתינה» והטיימר נעצר. נוצרת משימה «ממתינה» עם התיאור (ב«משימות» וב«היום שלי» של מי שהקריאה אצלו); «עד תאריך» — זה מועד המשימה; «מועד קבוע מראש» — חוזרים לטיפול בדיוק בזמן הזה, וקופץ חלון בכל הלשוניות."
-                onClose={() => setForm('')}
-                onConfirm={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, wait_note: waitNote.trim() || undefined,
-                    follow_up_at: until ? new Date(until).toISOString() : undefined, due_mode: until ? waitMode : 'by',
-                    remind: !!until && (waitMode === 'at' || remind) && t.task_features?.reminders !== false }), 'ממתינה')}>
-                <TextField select size="small" label="ממתינים ל" value={reason} onChange={e => setReason(e.target.value)}>
+                disabled={!!mailProblem} onClose={() => setForm('')}
+                onConfirm={() => run(waitSave, 'ממתינה')}>
+                <TextField select size="small" label="ממתינים ל" value={reason} onChange={e => pickReason(e.target.value, waitNote)} inputProps={{ 'data-testid': 'svc-wait-reason' }}>
                     {Object.entries(t.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                 </TextField>
-                <TextField size="small" label="תיאור / סיבה" multiline minRows={2} maxRows={6} value={waitNote} onChange={e => setWaitNote(e.target.value)}
-                    placeholder="למה ממתינים ולמה לשים לב — יופיע במשימה" inputProps={{ maxLength: 4000, 'data-testid': 'svc-wait-note' }} />
+                {waitMailFor(t, reason) && <WaitMailBox t={t} value={waitMail} onChange={setWaitMail} text={waitNote} onText={setWaitNote} />}
+                <TextField size="small" label={mailOn ? 'תיאור — נשלח ללקוח במייל' : 'תיאור / סיבה'} multiline minRows={mailOn ? 4 : 2} maxRows={10} value={waitNote} onChange={e => setWaitNote(e.target.value)}
+                    placeholder={mailOn ? 'מה כותבים ללקוח — או בוחרים תבנית' : 'למה ממתינים ולמה לשים לב — יופיע במשימה'} inputProps={{ maxLength: 4000, 'data-testid': 'svc-wait-note' }}
+                    error={mailOn && !!mailProblem && mailProblem.includes('תיאור')} helperText={mailOn ? (mailProblem || 'גם המשימה «ממתינה» מקבלת את הטקסט הזה') : undefined} />
                 <Typography sx={{ fontSize: 13, fontWeight: 600, mb: -0.5 }}>חוזרים לטיפול (לא חובה)</Typography>
                 <DuePicker value={until} mode={waitMode} onChange={(v, m) => { setUntil(v); setWaitMode(m); }} testid="svc-wait-until" popup={t.task_features?.reminders !== false} />
                 {until && waitMode === 'by' && t.task_features?.reminders !== false && <Box sx={{ border: 1, borderColor: '#D1C4E9', bgcolor: '#F7F4FC', borderRadius: 2, px: 1.5, py: 0.75 }}>

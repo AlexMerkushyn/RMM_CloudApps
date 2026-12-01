@@ -28,6 +28,7 @@ EVENT_TEXT = {
     "state": "המצב השתנה",
     "priority_written": "עודכן ב-Priority",
     "priority_failed": "העדכון ב-Priority נכשל",
+    "wait_returned": "חזרה לתור מ«ממתינה» — הייתה בהמתנה יותר מהזמן שבהגדרות",
     "priority_unassigned": "השיבוץ ב-Priority בוטל לפני ביטול הקריאה (Priority לא מבטל קריאה עם טכנאים)",
     "helpers": "טכנאים נוספים השתנו",
     "helper_added": "נוסף טכנאי לקריאה",
@@ -135,20 +136,21 @@ def _plan(call_type: Optional[str], technician: Optional[str], exp_type: str, ex
     return payload
 
 
-async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, call_type: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
+async def _enqueue(db: AsyncSession, t: SvcTicket, user: Optional[User], call_type: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
     """Queue the write for `outbox.push`; it expects the call type Priority has now (or will have after the writes before it)."""
     exp_type, exp_tech = await _expected(db, t)
     payload = _plan(call_type, technician, exp_type, exp_tech)
     if not payload:
         return None
     row = SvcOutbox(ticket_id=t.id, action="status", payload=payload, expect_status=None, expect_call_type=exp_type,
-                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
+                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id if user else None, next_at=datetime.now(timezone.utc))
     db.add(row)
     return row
 
 
-def _event(db: AsyncSession, t: SvcTicket, user: User, kind: str, data: dict) -> None:
-    db.add(SvcEvent(ticket_id=t.id, kind=kind, source="portal", user_id=user.id, data=data, at=datetime.now(timezone.utc)))
+def _event(db: AsyncSession, t: SvcTicket, user: Optional[User], kind: str, data: dict) -> None:
+    """`user` None = the portal itself (the automatic return from «ממתינה»)."""
+    db.add(SvcEvent(ticket_id=t.id, kind=kind, source="portal", user_id=user.id if user else None, data=data, at=datetime.now(timezone.utc)))
 
 
 async def set_helpers(db: AsyncSession, t: SvcTicket, actor: User, user_ids: list, commit: bool = True) -> Optional[SvcOutbox]:
@@ -465,16 +467,44 @@ async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rule
     if t.state in CLOSED:
         raise ActionError(409, "הקריאה סגורה")
     before = t.state
-    await _bump(db, t, version, owner_id=None, state="unassigned", state_since=datetime.now(timezone.utc), wait_reason=None, follow_up_at=None,
-                last_tech_at=datetime.now(timezone.utc))
+    return await _to_pool(db, t, user, version, rules, "released", {"before": cfg.STATES.get(before), **({"reason": reason.strip()[:300]} if reason.strip() else {})},
+                          "הקריאה שוחררה", last_tech_at=datetime.now(timezone.utc))
+
+
+async def _to_pool(db: AsyncSession, t: SvcTicket, actor: Optional[User], version: int, rules: dict, kind: str, data: dict, why: str,
+                   **values) -> Optional[SvcOutbox]:
+    """The one way a ticket goes back to the pool: no owner, «ממתינה להקצאה», the wait / hand-over / owner's timer ended; in Priority
+    the call type of «unassigned» («לשיבוץ») and the first «nobody yet» login (the bots' «מעבדה») in one write. `actor` None = the
+    portal itself (`return_from_wait`)."""
+    owner = await db.get(User, t.owner_id) if t.owner_id else None
+    now = datetime.now(timezone.utc)
+    await _bump(db, t, version, owner_id=None, state="unassigned", state_since=now, wait_reason=None, follow_up_at=None, **values)
     await db.refresh(t)
     from app.services.service_calls.transfers import cancel_open
-    await cancel_open(db, t.id, "הקריאה שוחררה")
+    await cancel_open(db, t.id, why)
     from app.services.service_calls import timer
-    await timer.stop_on_ticket(db, t, user)
+    if owner:
+        await timer.stop_on_ticket(db, t, owner)
     nobody = (rules.get("unassigned_logins") or [None])[0]
-    out = await _enqueue(db, t, user, cfg.call_type_for(rules, "unassigned"), nobody)
-    _event(db, t, user, "released", {"before": cfg.STATES.get(before), **({"reason": reason.strip()[:300]} if reason.strip() else {})})
+    out = await _enqueue(db, t, actor, cfg.call_type_for(rules, "unassigned"), nobody)
+    _event(db, t, actor, kind, data)
     await db.commit()
+    return out
+
+
+async def return_from_wait(db: AsyncSession, t: SvcTicket, rules: dict, hours: int) -> Optional[SvcOutbox]:
+    """Owner 2026-12-01: a ticket waiting more than `hours` goes back to «ממתינה להקצאה» by itself (`wait_return.run`) — the same
+    way as «שחרור» (`_to_pool`), with the mark `wait_returned` (shown while it is still in the pool since then) and the event
+    `wait_returned` (the manager of the day's pop-up, `manager.wait_returned_for`)."""
+    if t.state != "waiting":
+        raise ActionError(409, "הקריאה כבר לא ממתינה")
+    owner = await db.get(User, t.owner_id) if t.owner_id else None
+    now = datetime.now(timezone.utc)
+    mark = {"at": now.isoformat(), "reason": t.wait_reason, "reason_label": cfg.WAIT_REASONS.get(t.wait_reason or "", t.wait_reason),
+            "since": t.state_since.isoformat() if t.state_since else None, "until": t.follow_up_at.isoformat() if t.follow_up_at else None,
+            "owner_id": str(owner.id) if owner else None, "owner": display_name(owner) if owner else None, "hours": hours}
+    out = await _to_pool(db, t, None, t.version, rules, "wait_returned", mark, "הקריאה חזרה מ«ממתינה» לתור", wait_returned=mark)
+    from app.services.service_calls import task_reminders
+    await task_reminders.clear_ticket(db, t)           # the wait's «חלון תזכורת» is over with the wait
     return out
 

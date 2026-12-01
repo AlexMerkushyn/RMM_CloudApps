@@ -1719,8 +1719,10 @@ export const api = {
     svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
     svcRefresh: (docno: string) => client.post<{ queued: boolean; at: string }>(`/service-calls/tickets/${encodeURIComponent(docno)}/refresh`).then(r => r.data),
     svcTake: (docno: string, version: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/take`, { version }).then(r => r.data),
-    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; wait_note?: string; follow_up_at?: string; remind?: boolean; due_mode?: SvcDueMode; close_code?: string; override_reason?: string }) =>
-        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
+    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; wait_note?: string; follow_up_at?: string; remind?: boolean; due_mode?: SvcDueMode; close_code?: string; override_reason?: string;
+        /** «שליחת מייל ללקוח» from «המתנה» (owner 2026-12-01); `mail_to` — for this send only */
+        mail?: boolean; mail_to?: string }) =>
+        client.post<SvcReplyResult>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
     svcOutboxRetry: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/retry`).then(r => r.data),
     svcReply: (docno: string, text: string, email = false) => client.post<SvcReplyResult>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply`, { text, email }).then(r => r.data),
     svcNote: (docno: string, text: string, mentions: { user_id: string; kind: 'info' | 'answer'; due_at?: string }[] = []) =>
