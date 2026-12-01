@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.56.2] - 2026-12-01
+
+- **Deploy:** backend (no migrations; restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. After the deploy: «שוב» on the failed cancel rows of SC26000822 (#274) and SC26001313 (#167); «ביטול» on #283 (SC26000828) and #479 (SC26001362) — already cancelled in Priority by hand.
+
 ### Fixed
 - Cancel in Priority still refused after 2.56.1 (owner 2026-12-01, addendum to `svc-cancel-2026-12-01`: SC26001362 «לקריאה זו שובצו טכנאים…» with «לטיפול» already «מעבדה»): Priority also counts «שיבוץ» → «עד תאריך» (EDATE) as assigned. The unassign PATCH now empties it with Priority's empty date 1988-01-01 (null is ignored, "" is a 400 — checked live on SC26000828); a call with EDATE set is unassigned before the cancel, not after a refusal. No migrations.
 
