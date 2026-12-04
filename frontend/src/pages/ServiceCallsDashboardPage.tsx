@@ -18,7 +18,7 @@ import { api } from '../api/client';
 import type { SvcDashboard, SvcDuty } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
-import { PresenceFixMenu } from '../components/ServiceCalls/SvcPresence';
+import { PresenceFixAny, PresenceFixMenu } from '../components/ServiceCalls/SvcPresence';
 import { PeekLayout } from '../components/ServiceCalls/SvcTicketPeek';
 import { IncidentsPanel } from '../components/ServiceCalls/SvcIncidents';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
@@ -179,14 +179,17 @@ const ServiceCallsDashboardPage: React.FC = () => {
                     </Paper>
                     <Box sx={{ display: 'grid', gap: 2 }}>
                         <Paper variant="outlined" sx={{ ...cardSx, p: 2 }} data-testid="svc-team">
-                            <Typography sx={{ fontSize: 16, fontWeight: 600, mb: 1 }}>הצוות</Typography>
+                            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 1 }}>
+                                <Typography sx={{ fontSize: 16, fontWeight: 600 }}>הצוות</Typography>
+                                {data.can_fix_presence && <PresenceFixAny onChange={load} />}
+                            </Box>
                             <Box data-testid="svc-presence-panel">
                                 {team.length === 0 && <Typography variant="body2" color="text.secondary">אף אחד עוד לא התחיל יום, ואין קריאות פתוחות אצל טכנאים.</Typography>}
                                 {team.map((m, i) => {
                                     const parts = LOAD.map(([k, , c]) => ({ k, c, n: k === 'waiting' ? Object.entries(m.states).filter(([st]) => st !== 'assigned' && st !== 'in_progress').reduce((a, [, n]) => a + n, 0) : m.states[k] || 0 }));
                                     const sub = m.running ? `טיימר · ${m.running}` : m.pr?.on_shift ? [m.pr.status_label, m.pr.place_label].filter(Boolean).join(' · ') : m.pr ? m.pr.status_label : 'לא התחיל/ה יום';
                                     return (
-                                        <Box key={m.id} sx={{ display: 'grid', gridTemplateColumns: `minmax(120px, 1.3fr) 28px minmax(70px, 1.5fr) 40px${data.is_manager ? ' 30px' : ''}`, gap: 1.25, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
+                                        <Box key={m.id} sx={{ display: 'grid', gridTemplateColumns: `minmax(120px, 1.3fr) 28px minmax(70px, 1.5fr) 40px${data.can_fix_presence ? ' 30px' : ''}`, gap: 1.25, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
                                             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}>
                                                 <Tooltip title={m.pr ? (m.pr.connection === 'online' ? 'הפורטל פתוח עכשיו' : m.pr.connection === 'idle' ? 'הפורטל לא פעיל כרגע' : 'הפורטל סגור') : 'לא התחיל/ה יום'}>
                                                     <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: PRESENCE_DOT[m.pr?.connection || 'offline'], flexShrink: 0 }} />
@@ -205,7 +208,7 @@ const ServiceCallsDashboardPage: React.FC = () => {
                                                 </Box>
                                             </Tooltip>
                                             <Typography sx={{ fontSize: 13, color: 'text.secondary', textAlign: 'left' }}>{hm(m.today)}</Typography>
-                                            {data.is_manager && (m.pr ? <PresenceFixMenu who={m.pr} onChange={load} /> : <Box />)}
+                                            {data.can_fix_presence && <PresenceFixMenu who={{ user_id: m.id, name: m.name, on_shift: !!m.pr?.on_shift }} onChange={load} />}
                                         </Box>
                                     );
                                 })}

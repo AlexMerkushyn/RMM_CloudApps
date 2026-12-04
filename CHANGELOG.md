@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- «קריאה כפולה» (owner 2026-12-04): the close code `duplicate` is now called «קריאה כפולה» («כפילות» before); with it the close window offers «מספר הקריאה המקורית (לא חובה)» — checked (a ticket of the portal, not this one), the closed ticket's event says «כפולה של …» and the original gets the event «קריאה כפולה נסגרה». Priority still gets «מבוטלת» (setting).
+- «שינוי נוכחות של אחרים» (owner 2026-12-04): new permission `service_calls.presence` — «התחלת יום», the availability, where today and «סיום יום» of another user with a reason (`manager.can_fix_presence`; today's «מנהל תורן» has it for his day, as before through `is_manager`); «לוח המנהל» → «הצוות»: «שינוי נוכחות…» on every row (also without a presence yet) and «שינוי נוכחות של עובד…» for anybody; the window got «התחלת יום». The dashboard returns `can_fix_presence`.
+- Next to «רענון מ-Priority» (owner 2026-12-04): «העתקת קישור לקריאה» and «תזכורת ביומן Outlook» — a title, when, duration, alarm; the description is the link + customer / contact / phone / subject / state / the ticket's text; «Outlook באינטרנט» (the compose form filled in) or «קובץ ליומן (.ics)» with the alarm. The portal never writes to a calendar (`SvcTicketShare.tsx`, `svcTicketShareUtil.ts` + vitest).
+- The queue (owner 2026-12-04): the envelope «הלקוח השיב» has its own column «הודעה» before «דחיפות»; an open ticket with a new customer message is always first (whatever the sort, `_new_message_first`) and its row is lit in a soft peach — until a technician does something in it.
+
+### Fixed
+- Mail2Priority (owner 2026-12-04): a NEW ticket opened from an e-mail that answers a technician's e-mail sent from Outlook, or a customer's second e-mail after the first was not recognised, carried only the last message — the quoted earlier correspondence was cut. Now it goes under the new text («——— ההתכתבות הקודמת (מתוך המייל) ———», ≤ 20,000 characters, `body_extractor.extract_thread_text`); a reply to an existing ticket still adds only the new text.
+
 ## [2.57.0] - 2026-12-01
 
 - **Deploy:** backend first (migration `a2c4e6g8i0k3` — `svc_tickets.wait_returned`, the template «אין מענה מהלקוח» made the default of the «המתנה» e-mail; then restart api / worker / beat), then the frontend; no new permissions; `scripts/tls/` unchanged. The auto-return is on by default (24 h): the first ticks return every ticket waiting more than a day, ≤ 20 a minute, each a Priority write while «כתיבה ל-Priority» is on — to hold it back, switch «להחזיר לתור…» off in Settings → «קריאות שירות» → «המתנה» right after the deploy (the tab appears only with this version).

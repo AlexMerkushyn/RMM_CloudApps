@@ -47,6 +47,7 @@ export const GridField: React.FC<{ label: string; value?: React.ReactNode }> = (
 const eventNote = (data: Record<string, unknown>) => [
     'before' in data || 'after' in data ? `${String(data.before ?? '—')} ← ${String(data.after ?? '—')}` : '',
     ...['reason', 'code', 'error', 'note', 'name'].map(k => (typeof data[k] === 'string' ? (data[k] as string) : '')),
+    typeof data.dup_of === 'string' ? `כפולה של ${data.dup_of}` : '',
 ].filter(Boolean).join(' · ');
 
 /** why a ticket is VIP (svc_tickets.vip_source) */

@@ -76,6 +76,9 @@ CATALOG: List[Dict[str, Any]] = [
             {"key": "service_calls.urgency", "label": "קביעת דחיפות", "module": "service_calls", "levels": ["none", "write"],
              "description": "בתור הקריאות: קביעה ידנית של «דחיפות» לקריאה — ירוקה, צהובה או אדומה — במקום החישוב האוטומטי "
                             "(SLA, VIP וזמן ההמתנה), והחזרה לאוטומטית. בלי ההרשאה רואים את הדחיפות ולא משנים"},
+            {"key": "service_calls.presence", "label": "שינוי נוכחות של אחרים", "module": "service_calls", "levels": ["none", "write"],
+             "description": "בלוח המנהל, ברשימת «הצוות»: «התחלת יום», הזמינות, איפה עובדים היום ו«סיום יום» של עובד אחר — עם סיבה, "
+                            "ונרשם מי שינה. המנהל התורן מקבל אותה ליום שלו בלי ההרשאה"},
             {"key": "service_calls.field", "label": "יציאות לשטח", "module": "service_calls",
              "description": "הלשונית «יציאות לשטח»: צפייה — הקריאות שמחכות ליציאה והיציאות שתוכננו; עריכה — תכנון יציאה ושיבוץ טכנאי, "
                             "עריכת פרטי היציאה (גם הכתובת) ו«החזרה לתור». «היציאה שלי» (הביקורים שלי) לא צריכה את ההרשאה. "
@@ -480,6 +483,7 @@ _LEGACY_SOURCES = {
     "service_calls.work": None,
     "service_calls.assign": None,
     "service_calls.bulk_state": None,     # 2026-11-22: only groups that are given it (Creator always)
+    "service_calls.presence": None,       # 2026-12-04: only groups that are given it (Creator always); the manager of the day has it for his day
     "service_calls.urgency": None,        # 2026-11-25: only groups that are given it (Creator always) — owner: «only who has the right»
     "service_calls.field": None,          # 2026-11-23: only groups that are given it (Creator always) — owner: «only who has the right»
     "service_calls.lab": None,            # 2026-11-24: as «יציאות לשטח» — only groups that are given it (Creator always)

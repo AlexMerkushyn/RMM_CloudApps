@@ -9,6 +9,7 @@ svc_outbox and is sent by Celery (services/service_calls/outbox.py) — never fr
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -26,6 +27,7 @@ BULK_FROM_UNASSIGNED = {"closed", "waiting"}  # …also from «ממתינה לה
 EVENT_TEXT = {
     "taken": "נלקחה לטיפול",
     "state": "המצב השתנה",
+    "duplicate": "קריאה כפולה נסגרה",
     "priority_written": "עודכן ב-Priority",
     "priority_failed": "העדכון ב-Priority נכשל",
     "wait_returned": "חזרה לתור מ«ממתינה» — הייתה בהמתנה יותר מהזמן שבהגדרות",
@@ -148,6 +150,24 @@ async def _enqueue(db: AsyncSession, t: SvcTicket, user: Optional[User], call_ty
     return row
 
 
+DOCNO_RE = re.compile(r"^[A-Z]{2,4}\d{6,10}$")
+
+
+async def duplicate_original(db: AsyncSession, t: SvcTicket, docno: Optional[str]) -> Optional[SvcTicket]:
+    """«קריאה כפולה» — the original ticket typed in the close window (optional): another ticket of the portal, never this one."""
+    docno = (docno or "").strip().upper()
+    if not docno:
+        return None
+    if not DOCNO_RE.match(docno):
+        raise ActionError(422, "מספר הקריאה המקורית לא תקין (למשל SC26001234)")
+    if docno == t.docno:
+        raise ActionError(422, "הקריאה המקורית היא קריאה אחרת — לא הקריאה שנסגרת")
+    original = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalar_one_or_none()
+    if original is None:
+        raise ActionError(422, f"הקריאה {docno} לא נמצאה בפורטל")
+    return original
+
+
 def _event(db: AsyncSession, t: SvcTicket, user: Optional[User], kind: str, data: dict) -> None:
     """`user` None = the portal itself (the automatic return from «ממתינה»)."""
     db.add(SvcEvent(ticket_id=t.id, kind=kind, source="portal", user_id=user.id if user else None, data=data, at=datetime.now(timezone.utc)))
@@ -235,8 +255,10 @@ async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: 
 
 async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: str, rules: dict,
                wait_reason: Optional[str] = None, follow_up_at: Optional[datetime] = None, close_code: Optional[str] = None,
-               override_reason: str = "", bulk: bool = False) -> Optional[SvcOutbox]:
-    """`override_reason`: the manager of the day closes with an open required task (CONCEPT.md §9) — also a ticket of someone else.
+               override_reason: str = "", bulk: bool = False, duplicate_of: Optional[str] = None) -> Optional[SvcOutbox]:
+    """`duplicate_of`: «קריאה כפולה» (owner 2026-12-04 — a customer opened the same ticket twice): the original's number, optional;
+    it must be another ticket of the portal; both tickets get an event that points to the other.
+    `override_reason`: the manager of the day closes with an open required task (CONCEPT.md §9) — also a ticket of someone else.
     `bulk`: the queue's mass «שינוי מצב» (`queue.bulk`, permission `service_calls.bulk_state`, owner 2026-11-22) — only «נסגרה» /
     «ממתינה», also a ticket of someone else or of nobody (owner 2026-11-23), both also from «ממתינה להקצאה»; the ticket keeps its owner and its technician in
     Priority, and every other check of a single move stays (required task, the lab, the version)."""
@@ -278,9 +300,11 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         if follow_up_at and follow_up_at <= datetime.now(timezone.utc):
             raise ActionError(422, "מועד החזרה לטיפול כבר עבר")
         values.update(wait_reason=wait_reason, follow_up_at=follow_up_at)
+    original = None
     if state == "closed":
         if close_code not in cfg.CLOSE_CODES:
             raise ActionError(422, "בוחרים איך הקריאה נסגרה")
+        original = await duplicate_original(db, t, duplicate_of) if close_code == "duplicate" else None
         values.update(close_code=close_code, closed_at=datetime.now(timezone.utc))
     before = t.state
     await _bump(db, t, version, **values)
@@ -310,6 +334,9 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         data.update(reason=cfg.WAIT_REASONS[wait_reason], **({"until": follow_up_at.isoformat()} if follow_up_at else {}))
     if close_code:
         data.update(code=cfg.CLOSE_CODES[close_code])
+    if state == "closed" and original is not None:
+        data.update(dup_of=original.docno)
+        _event(db, original, user, "duplicate", {"note": f"{t.docno} נסגרה כקריאה כפולה של הקריאה הזאת", "docno": t.docno})
     if override:
         data.update(override=override_reason[:300], **({"task": override_task} if override_task else {}))
     if bulk:

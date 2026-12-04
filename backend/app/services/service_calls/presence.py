@@ -5,7 +5,8 @@ Presence of the technicians (CONCEPT.md §12, stage 2d). Three separate marks pl
 * the availability — «זמין למענה» / «בטיפול» / «אצל לקוח» / «בהפסקה» / «לא זמין» / «סיים יום»;
 * the connection — the portal's heartbeat (online / idle / offline), never a decision of anybody.
 Being on a shift is not working on a ticket (that is the timer). «הגעתי» on a visit sets «אצל לקוח»; going back to «זמין למענה» is
-only explicit. Someone else's presence is changed only by a manager (`manager.is_manager`) and only with a reason.
+only explicit. Someone else's presence is changed only with «שינוי נוכחות של אחרים» or by a manager (`manager.can_fix_presence` —
+today's «מנהל תורן» has it for his day, owner 2026-12-04) and only with a reason.
 One row per technician (`svc_presence`) — a reload, a second browser or a phone never make a second shift; every change is a row of
 `svc_presence_events` (never deleted).
 """
@@ -101,8 +102,8 @@ async def change(db: AsyncSession, target: User, actor: User, *, shift: Optional
         raise ActionError(422, "מצב לא מוכר")
     other = target.id != actor.id
     if other and source != "visit":
-        if not await manager.is_manager(db, actor):
-            raise ActionError(403, "שינוי הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+        if not await manager.can_fix_presence(db, actor):
+            raise ActionError(403, "שינוי הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שינוי נוכחות של אחרים»")
         if not (reason or "").strip():
             raise ActionError(422, "כותבים סיבה לתיקון")
     src = source or ("manager" if other else "person")

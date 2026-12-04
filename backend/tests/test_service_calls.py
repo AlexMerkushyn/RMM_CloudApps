@@ -313,6 +313,7 @@ def env(app_client):
                              "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
                              "bulker": {"service_calls.work": "write", "service_calls.bulk_state": "write"},
                              "urger": {"service_calls.work": "write", "service_calls.urgency": "write"},
+                             "presencer": {"service_calls.work": "write", "service_calls.presence": "write"},
                              "fieldro": {"service_calls.work": "write", "service_calls.field": "read", "service_calls.lab": "read", "service_calls.quotes": "read"},
                              "fieldrw": {"service_calls.work": "write", "service_calls.field": "write", "service_calls.lab": "write", "service_calls.quotes": "write"},
                              "tv": {"service_calls.tv": "read"},
@@ -3265,7 +3266,7 @@ def test_bulk_state_change(env, monkeypatch):
     assert c.post("/api/service-calls/bulk", headers=h["bulker"], json={**close, "state": "in_progress"}).status_code == 422
     # the preview changes nothing and says whose ticket it is
     pv = c.post("/api/service-calls/bulk", headers=h["bulker"], json=close).json()
-    assert pv["ok"] == 2 and all(r["text"].startswith("תיסגר — כפילות") for r in pv["rows"])
+    assert pv["ok"] == 2 and all(r["text"].startswith("תיסגר — קריאה כפולה") for r in pv["rows"])
     assert "אצל svctest_worker" in {r["docno"]: r["text"] for r in pv["rows"]}["SVT26000302"]
     assert c.get("/api/service-calls/tickets/SVT26000301", headers=h["tech"]).json()["state"] == "unassigned"
     # «ממתינה»: also a ticket nobody has (owner 2026-11-23); a date, when given, in the future
@@ -3295,7 +3296,7 @@ def test_bulk_state_change(env, monkeypatch):
         async with AsyncSessionLocal() as db:
             return [e.data for e in (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == tid, SvcEvent.kind == "state"))).scalars()]
 
-    assert c.portal.call(outbox, t1.id) == [("status", {"CALLTYPECODE": "מבוטלת"})]          # «כפילות» → «מבוטלת»
+    assert c.portal.call(outbox, t1.id) == [("status", {"CALLTYPECODE": "מבוטלת"})]          # «קריאה כפולה» → «מבוטלת»
     assert c.portal.call(bulk_event, t1.id)[-1].get("bulk") is True
     # closed ones are skipped next time — closed here, still open in Priority, the close already waits (owner 2026-11-25: it says so)
     again = c.post("/api/service-calls/bulk", headers=h["bulker"], json=close).json()
@@ -4488,3 +4489,98 @@ def test_wait_mail_and_return(env, monkeypatch):
     assert card["wait_returned"] is None and any(e["kind"] == "wait_returned" for e in card["events"])
     assert "SVT26000901" not in {x["docno"] for x in pop("lead")}
     c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {}})
+
+
+def test_duplicate_presence_right_and_new_messages(env, monkeypatch):
+    """Owner 2026-12-04: (1) «קריאה כפולה» on «נסגרה» with the original's number (optional — another ticket of the portal; both
+    tickets point to each other; Priority gets «מבוטלת»). (2) «שינוי נוכחות של אחרים» (`service_calls.presence`): «התחלת יום» /
+    the availability / where / «סיום יום» of someone else with a reason; today's «מנהל תורן» has it for his day without the right.
+    (3) an open ticket with a new customer message is first in the queue whatever the sort — until a technician does something."""
+    from sqlalchemy import update
+    from app.models.service_calls import SvcDuty
+    from app.routers import service_calls as router
+    from app.services.service_calls.routes import today_il
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for d in ("SVT26000921", "SVT26000922", "SVT26000923", "SVT26000924"):
+        fake.put(d, STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="כפולה " + d[-1], NAME="יעל")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d: c.get(f"/api/service-calls/tickets/{d}", headers=h["worker"]).json()   # noqa: E731
+    for d in ("SVT26000921", "SVT26000922"):
+        assert c.post(f"/api/service-calls/tickets/{d}/take", headers=h["worker"], json={"version": get(d)["version"]}).status_code == 200
+    # ---- (1) «קריאה כפולה»
+    close = lambda d, **kw: c.post(f"/api/service-calls/tickets/{d}/state", headers=h["worker"],   # noqa: E731
+                                   json={"version": get(d)["version"], "state": "closed", "close_code": "duplicate", **kw})
+    assert get("SVT26000922")["close_codes"]["duplicate"] == "קריאה כפולה"
+    assert close("SVT26000922", duplicate_of="SVT26000922").status_code == 422         # not itself
+    assert close("SVT26000922", duplicate_of="SVT29999999").status_code == 422         # not in the portal
+    assert close("SVT26000922", duplicate_of="not a number").status_code == 422
+    assert get("SVT26000922")["state"] != "closed"                                     # nothing half-done
+    assert close("SVT26000922", duplicate_of=" svt26000921 ").status_code == 200
+    card = get("SVT26000922")
+    ev = next(e for e in card["events"] if e["kind"] == "state" and e["data"].get("dup_of"))
+    assert card["state"] == "closed" and ev["data"]["dup_of"] == "SVT26000921" and ev["data"]["code"] == "קריאה כפולה"
+    assert any(o["state"] == "pending" and "מבוטלת" in str(o["payload"]) for o in card["outbox"])
+    orig = get("SVT26000921")
+    assert any(e["kind"] == "duplicate" and "SVT26000922" in e["data"]["note"] for e in orig["events"]) and orig["state"] != "closed"
+    # ---- (2) someone else's presence
+    today = today_il()
+
+    async def duty(user_id):
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SvcDuty, today)
+            saved = (row.user_id, row.set_by) if row else None
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            if user_id:
+                db.add(SvcDuty(day=today, user_id=uuid_of(user_id), set_by="test"))
+            await db.commit()
+            return saved
+
+    async def restore(saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            if saved:
+                db.add(SvcDuty(day=today, user_id=saved[0], set_by=saved[1]))
+            await db.commit()
+    saved = c.portal.call(duty, None)
+    try:
+        fix = lambda who, target, **kw: c.put(f"/api/service-calls/presence/{u[target]}", headers=h[who], json=kw)   # noqa: E731
+        c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "end"})          # whatever an earlier test left
+        assert fix("other", "worker", shift="start", reason="שכח").status_code == 403
+        assert fix("presencer", "worker", shift="start").status_code == 422                          # a reason
+        me = fix("presencer", "worker", shift="start", reason="שכח להתחיל").json()
+        assert me["on_shift"] and me["status"] == "available"
+        assert fix("presencer", "worker", place="field", status="onsite", reason="יצא ללקוח").json()["place"] == "field"
+        hist = c.get(f"/api/service-calls/presence/{u['worker']}/history", headers=h["presencer"]).json()["events"]
+        assert hist[-3]["kind"] == "shift_start" and hist[-3]["by"] == f"{PREFIX}_presencer" and hist[-3]["source"] == "manager"
+        assert c.get("/api/service-calls/dashboard", headers=h["presencer"]).json()["can_fix_presence"] is True
+        assert c.get("/api/service-calls/dashboard", headers=h["presencer"]).json()["is_manager"] is False     # the right is only this
+        assert c.get("/api/service-calls/dashboard", headers=h["other"]).json()["can_fix_presence"] is False
+        assert c.get("/api/service-calls/dashboard", headers=h["lead"]).json()["can_fix_presence"] is True
+        c.portal.call(duty, u["other"])                                      # today's «מנהל תורן» — for his day
+        assert c.get("/api/service-calls/dashboard", headers=h["other"]).json()["can_fix_presence"] is True
+        assert fix("other", "worker", shift="end", reason="סיים מוקדם").json()["status"] == "done"
+        c.portal.call(duty, None)
+        assert fix("other", "worker", shift="start", reason="x").status_code == 403
+    finally:
+        c.portal.call(restore, saved)
+    # ---- (3) a new customer message → first in the queue, whatever the sort
+    async def times(docno, customer, tech):
+        async with AsyncSessionLocal() as db:
+            await db.execute(update(SvcTicket).where(SvcTicket.docno == docno).values(last_customer_at=customer, last_tech_at=tech))
+            await db.commit()
+    c.portal.call(times, "SVT26000923", now - timedelta(minutes=5), now - timedelta(hours=1))      # new: after the technician
+    c.portal.call(times, "SVT26000924", now - timedelta(hours=2), now - timedelta(minutes=30))     # answered already
+
+    def order(**params):
+        rows = c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600092", **params}).json()["rows"]
+        return [r["docno"] for r in rows], {r["docno"]: r["replied"] for r in rows}
+    for params in ({}, {"sort": "docno", "dir": "desc"}, {"sort": "started_at", "dir": "asc"}):
+        docs, replied = order(**params)
+        assert docs[0] == "SVT26000923" and replied["SVT26000923"], (params, docs)
+        assert "SVT26000922" not in docs and docs.index("SVT26000924") > 0                     # «סגורות» is another list
+    assert c.post("/api/service-calls/tickets/SVT26000923/take", headers=h["worker"], json={"version": get("SVT26000923")["version"]}).status_code == 200
+    docs, replied = order(sort="docno", dir="desc")
+    assert not replied["SVT26000923"] and docs[0] != "SVT26000923"                                # a technician acted

@@ -151,7 +151,7 @@ export interface SvcLabQuote { id: number; prio_number: string | null; descripti
 export interface SvcLab { id: number; notes?: string | null; step: string; open?: boolean; can_edit?: boolean; quote?: SvcLabQuote | null; step_label: string; step_since: string | null; device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null; complaint: string | null; how_arrived: string | null; received_by: string | null; received_at: string | null; part: string | null; part_eta: string | null; return_how: string | null; returned_to: string | null; returned_at: string | null; ticket?: SvcTicketBrief }
 export interface SvcDuty { today: string; duty_self: boolean; can_set: boolean; is_manager: boolean; days: { day: string; user_id: string; name: string; set_by: string | null }[] }
 export interface SvcDashboard {
-    tiles: Record<string, number>; day: string; is_manager: boolean; duty: { user_id: string; name: string } | null;
+    tiles: Record<string, number>; day: string; is_manager: boolean; can_fix_presence: boolean; duty: { user_id: string; name: string } | null;
     technicians: { user_id: string; name: string; open: number; states: Record<string, number>; today_min: number; running: string | null }[];
     companies: { company_id: string | null; name: string | null; open: number }[];
     decide: { docno: string; company: string | null; details: string | null; vip: boolean; why: string; owner: string | null }[];

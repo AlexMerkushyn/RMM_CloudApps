@@ -24,6 +24,7 @@ import { AssistPanel } from '../components/ServiceCalls/SvcAssist';
 import { NoticePanel } from '../components/ServiceCalls/SvcNotice';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 import { PriorityRefreshButton, TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from '../components/ServiceCalls/SvcTicketView';
+import { CalendarReminder, CopyTicketLink } from '../components/ServiceCalls/SvcTicketShare';
 import { useSvcTicket, useTabAndMode } from '../components/ServiceCalls/useSvcTicket';
 import { TicketComposer } from '../components/ServiceCalls/SvcComposer';
 import { ContactComputers } from '../components/ServiceCalls/SvcDevices';
@@ -73,6 +74,8 @@ const ServiceCallPage: React.FC = () => {
                         <Box sx={{ flex: 1 }} />
                         <Button size="small" color="inherit" startIcon={<RefreshIcon />} onClick={reload} sx={{ color: 'text.secondary' }}>רענון</Button>
                         <PriorityRefreshButton docno={t.docno} onQueued={fast} />
+                        <CopyTicketLink docno={t.docno} />
+                        <CalendarReminder t={t} />
                     </Box>
                     <Typography component="h2" sx={{ fontSize: 22, fontWeight: 600, mt: 1, lineHeight: 1.35 }}>{t.details || '—'}</Typography>
                     <TicketMeta t={t} onReload={reload} full />

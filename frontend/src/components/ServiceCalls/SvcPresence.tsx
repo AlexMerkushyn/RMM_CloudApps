@@ -1,6 +1,7 @@
 /**
  * «קריאות שירות» — presence (CONCEPT.md §12, stage 2d): the chip in the header (my shift / availability / where today, the
- * portal's heartbeat every minute), the team's table on «לוח המנהל» with the manager's fix (a reason is required), and «בעבודה
+ * portal's heartbeat every minute), the team's table on «לוח המנהל» with «שינוי נוכחות» of someone else (a reason is required;
+ * «שינוי נוכחות של אחרים» or the manager of the day, owner 2026-12-04), and «בעבודה
  * עכשיו» in the module's header for everyone (owner 2026-11-22: who is at work and where, as each one set «הנוכחות שלי»).
  * Being on a shift is not working on a ticket — that is the timer («השעון שלי»).
  */
@@ -16,6 +17,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useSettings } from '../../contexts/SettingsContext';
 import { checkPermission } from '../PermissionGuard';
 import { apiErrorText } from '../../utils/passwords';
+import { PeoplePicker } from './SvcActionDialog';
 import type { SvcPresence, SvcPresenceEvent, SvcPresenceIn } from '../../types/serviceCalls';
 
 const STATUSES: [string, string][] = [['available', 'זמין למענה'], ['busy', 'בטיפול'], ['onsite', 'אצל לקוח'], ['break', 'בהפסקה'], ['unavailable', 'לא זמין']];
@@ -83,68 +85,101 @@ export const PresenceChip: React.FC<{ onPage?: boolean }> = ({ onPage = false })
     );
 };
 
-const FixDialog: React.FC<{ who: SvcPresence | null; onClose: () => void; onDone: () => void }> = ({ who, onClose, onDone }) => {
+type Who = { user_id: string; name: string; on_shift?: boolean };
+
+/** someone else's presence (owner 2026-12-04: «שינוי נוכחות של אחרים», or the manager of the day for his day): «התחלת יום», the
+ * availability, where today, «סיום יום» — always with a reason. Without `who` the dialog first asks whose. */
+const FixDialog: React.FC<{ who: Who | null; onClose: () => void; onDone: () => void }> = ({ who, onClose, onDone }) => {
     const { enqueueSnackbar } = useSnackbar();
+    const [picked, setPicked] = useState('');
+    const [team, setTeam] = useState<SvcPresence[]>([]);
     const [status, setStatus] = useState('');
     const [place, setPlace] = useState('');
     const [reason, setReason] = useState('');
     const [hist, setHist] = useState<SvcPresenceEvent[]>([]);
+    const uid = who?.user_id || picked;
     useEffect(() => {
-        if (!who) return undefined;
+        if (who) return undefined;
         let alive = true;
-        api.svcPresenceHistory(who.user_id).then(x => { if (alive) setHist(x.events); }).catch(() => undefined);
+        api.svcPresence().then(r => { if (alive) setTeam(r.team); }).catch(() => undefined);
         return () => { alive = false; };
     }, [who]);
-    if (!who) return null;
+    useEffect(() => {
+        if (!uid) return undefined;
+        let alive = true;
+        api.svcPresenceHistory(uid).then(x => { if (alive) setHist(x.events); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, [uid]);
+    const onShift = who ? who.on_shift : team.find(p => p.user_id === uid)?.on_shift;
+    const shiftWillRun = !!onShift || (!!status && status !== 'done');
     const send = async () => {
-        try {
-            await api.svcPresenceFix(who.user_id, { ...(status ? (status === 'done' ? { shift: 'end' as const } : { status }) : {}), ...(place ? { place } : {}), reason });
-            onDone();
-        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
+        const data: SvcPresenceIn = { reason };
+        if (status === 'start') data.shift = 'start';
+        else if (status === 'done') data.shift = 'end';
+        else if (status) data.status = status;
+        if (place) data.place = place;
+        try { await api.svcPresenceFix(uid, data); window.dispatchEvent(new Event('svc-presence-changed')); onDone(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
     return (
         <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
-            <DialogTitle>תיקון נוכחות — {who.name}</DialogTitle>
-            <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: '8px !important' }}>
-                <TextField select size="small" label="מצב" value={status} onChange={e => setStatus(e.target.value)} inputProps={{ 'data-testid': 'svc-fix-status' }}>
-                    <MenuItem value="">ללא שינוי</MenuItem>
-                    {STATUSES.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
-                    <MenuItem value="done">סיים יום</MenuItem>
-                </TextField>
-                <TextField select size="small" label="איפה היום" value={place} onChange={e => setPlace(e.target.value)}>
-                    <MenuItem value="">ללא שינוי</MenuItem>
-                    {PLACES.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
-                </TextField>
-                <TextField size="small" label="סיבה (חובה)" value={reason} onChange={e => setReason(e.target.value)} inputProps={{ 'data-testid': 'svc-fix-reason' }} />
-                {hist.length > 0 && <Box>
-                    <Typography variant="caption" color="text.secondary">היום:</Typography>
-                    {hist.map((h, i) => (
-                        <Typography key={i} variant="body2" sx={{ fontSize: 12 }}>
-                            {clock(h.at)} · {h.kind === 'shift_start' ? 'התחלת יום' : h.kind === 'shift_end' ? 'סיום יום' : `${h.before || '—'} ← ${h.after || '—'}`}
-                            {h.by && h.source === 'manager' ? ` · תוקן ע״י ${h.by}` : ''}{h.reason ? ` · ${h.reason}` : ''}
-                        </Typography>
-                    ))}
-                </Box>}
+            <DialogTitle>שינוי נוכחות{who ? ` — ${who.name}` : ''}</DialogTitle>
+            <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: '8px !important' }} data-testid="svc-fix-dialog">
+                {!who && <PeoplePicker value={picked} onChange={id => { setPicked(id); setHist([]); setStatus(''); setPlace(''); }} />}
+                {uid && <>
+                    <TextField select size="small" label="מצב" value={status} onChange={e => setStatus(e.target.value)} inputProps={{ 'data-testid': 'svc-fix-status' }}>
+                        <MenuItem value="">ללא שינוי</MenuItem>
+                        {!onShift && <MenuItem value="start">התחלת יום</MenuItem>}
+                        {STATUSES.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                        {onShift !== false && <MenuItem value="done">סיום יום</MenuItem>}
+                    </TextField>
+                    <TextField select size="small" label="איפה היום" value={place} onChange={e => setPlace(e.target.value)} disabled={!shiftWillRun || status === 'done'}
+                        helperText={!shiftWillRun ? 'קודם «התחלת יום» או מצב' : undefined} inputProps={{ 'data-testid': 'svc-fix-place' }}>
+                        <MenuItem value="">ללא שינוי</MenuItem>
+                        {PLACES.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                    </TextField>
+                    <TextField size="small" label="סיבה (חובה)" value={reason} onChange={e => setReason(e.target.value)} inputProps={{ maxLength: 500, 'data-testid': 'svc-fix-reason' }} />
+                    {hist.length > 0 && <Box>
+                        <Typography variant="caption" color="text.secondary">היום:</Typography>
+                        {hist.map((h, i) => (
+                            <Typography key={i} variant="body2" sx={{ fontSize: 12 }}>
+                                {clock(h.at)} · {h.kind === 'shift_start' ? 'התחלת יום' : h.kind === 'shift_end' ? 'סיום יום' : `${h.before || '—'} ← ${h.after || '—'}`}
+                                {h.by && h.source === 'manager' ? ` · שונה ע״י ${h.by}` : ''}{h.reason ? ` · ${h.reason}` : ''}
+                            </Typography>
+                        ))}
+                    </Box>}
+                </>}
             </DialogContent>
             <DialogActions>
                 <Button onClick={onClose} color="inherit">ביטול</Button>
-                <Button variant="contained" disabled={!reason.trim() || (!status && !place)} onClick={send}>שמירה</Button>
+                <Button variant="contained" disabled={!uid || !reason.trim() || (!status && !place)} onClick={send} data-testid="svc-fix-save">שמירה</Button>
             </DialogActions>
         </Dialog>
     );
 };
 
-/** a manager's menu on a row of «הצוות» (owner 2026-11-24, «Service Calls v3»: the presence table is one with the team) — «תיקון נוכחות…» */
-export const PresenceFixMenu: React.FC<{ who: SvcPresence; onChange: () => void }> = ({ who, onChange }) => {
+/** the menu on a row of «הצוות» on «לוח המנהל» (owner 2026-11-24; 2026-12-04 also a row without a presence yet — «התחלת יום» for him) */
+export const PresenceFixMenu: React.FC<{ who: Who; onChange: () => void }> = ({ who, onChange }) => {
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
     const [fix, setFix] = useState(false);
     return (
         <>
-            <Tooltip title="פעולות מנהל"><IconButton size="small" aria-label={`פעולות מנהל — ${who.name}`} onClick={e => setAnchor(e.currentTarget)} data-testid="svc-team-menu"><MoreVertIcon fontSize="small" /></IconButton></Tooltip>
+            <Tooltip title="שינוי נוכחות"><IconButton size="small" aria-label={`שינוי נוכחות — ${who.name}`} onClick={e => setAnchor(e.currentTarget)} data-testid="svc-team-menu"><MoreVertIcon fontSize="small" /></IconButton></Tooltip>
             <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
-                <MenuItem onClick={() => { setAnchor(null); setFix(true); }}>תיקון נוכחות…</MenuItem>
+                <MenuItem onClick={() => { setAnchor(null); setFix(true); }}>שינוי נוכחות…</MenuItem>
             </Menu>
             {fix && <FixDialog who={who} onClose={() => setFix(false)} onDone={() => { setFix(false); onChange(); }} />}
+        </>
+    );
+};
+
+/** «שינוי נוכחות של עובד…» above «הצוות»: anybody in the module, also who is not in the list (did not open the portal today) */
+export const PresenceFixAny: React.FC<{ onChange: () => void }> = ({ onChange }) => {
+    const [open, setOpen] = useState(false);
+    return (
+        <>
+            <Button size="small" onClick={() => setOpen(true)} data-testid="svc-fix-any">שינוי נוכחות של עובד…</Button>
+            {open && <FixDialog who={null} onClose={() => setOpen(false)} onDone={() => { setOpen(false); onChange(); }} />}
         </>
     );
 };

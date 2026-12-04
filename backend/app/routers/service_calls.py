@@ -35,7 +35,7 @@ GET  /service-calls/templates (work:read), POST|PUT|DELETE /service-calls/templa
 POST /service-calls/tickets/{docno}/tasks, POST /service-calls/tasks/{id}/done, DELETE /service-calls/tasks/{id}  service_calls.work:write
 GET  /service-calls/my-day                                service_calls.work:read — «היום שלי»
 POST /service-calls/presence/heartbeat (work:read), GET /service-calls/presence (work:read) — my presence / the team
-PUT  /service-calls/presence/me (work:write); PUT /service-calls/presence/{user_id} — a manager's fix with a reason
+PUT  /service-calls/presence/me (work:write); PUT /service-calls/presence/{user_id} — a fix with a reason («שינוי נוכחות של אחרים» / a manager)
 GET  /service-calls/presence/{user_id}/history            own, or a manager — the day's changes
 GET  /service-calls/tv                                    service_calls.tv or service_calls.work (read) — «מסך טלוויזיה»
 POST /service-calls/transfers/{id}/accept|decline|cancel   the receiver / the sender or a manager — a hand-over with acceptance
@@ -273,9 +273,26 @@ def _open_cond(active: bool):
 QUEUE_STATE_ORDER = ("unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab", "closed", "final", "cancelled")
 
 
+def _replied_cond():
+    """«הלקוח השיב»: a customer message after the last thing a technician did in the portal (the row's `replied`, the filter)."""
+    return and_(SvcTicket.last_customer_at.isnot(None), or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
+
+
+def _new_message_first():
+    """Owner 2026-12-04: an open ticket with a new customer message is always on top of the queue (whatever the sort) and lit —
+    until a technician does something in it (`last_tech_at`: a reply, a note, a move, the timer…)."""
+    from sqlalchemy import case
+    return case((and_(_replied_cond(), SvcTicket.state.notin_(("closed", "final", "cancelled"))), 0), else_=1)
+
+
 def _queue_order(sort: Optional[str], direction: str, owner_name, urg: Optional[dict] = None) -> list:
     """Owner 2026-11-22: every column of the queue sorts (on the server — the list is paged). No / an unknown key = the old order
-    (VIP first, the newest first); a key sorts by it, empty values last, then the newest first."""
+    (VIP first, the newest first); a key sorts by it, empty values last, then the newest first. Always first: the open tickets with a
+    new customer message (`_new_message_first`, owner 2026-12-04)."""
+    return [_new_message_first(), *_column_order(sort, direction, owner_name, urg)]
+
+
+def _column_order(sort: Optional[str], direction: str, owner_name, urg: Optional[dict] = None) -> list:
     from sqlalchemy import case
     if sort not in QUEUE_SORTS:
         return [SvcTicket.vip.desc(), SvcTicket.started_at.desc().nullslast(), SvcTicket.docno.desc()]
@@ -323,8 +340,7 @@ async def tickets(
     if mine:
         conds.append(_mine(me))
     if replied:   # a new customer message after the last thing a technician did in the portal
-        conds.append(SvcTicket.last_customer_at.isnot(None))
-        conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
+        conds.append(_replied_cond())
     if state:
         conds.append(SvcTicket.state == state)
     if tag and tag.strip():
@@ -491,6 +507,7 @@ class MoveIn(BaseModel):
     wait_reason: Optional[str] = Field(None, max_length=32)
     follow_up_at: Optional[datetime] = None
     close_code: Optional[str] = Field(None, max_length=32)
+    duplicate_of: Optional[str] = Field(None, max_length=20)   # «קריאה כפולה» — the original's number (optional, owner 2026-12-04)
     override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
     wait_note: Optional[str] = Field(None, max_length=4000)   # «המתנה»: the description / reason (owner 2026-11-28) → the task
     remind: bool = False          # «המתנה» → «חלון תזכורת» at `follow_up_at` exactly (owner 2026-11-28, 3rd round; task_reminders)
@@ -540,7 +557,8 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
             await svc_notices.reply_mail_check(db, t, me, body.mail_to)
         except actions.ActionError as e:
             raise HTTPException(status_code=e.status, detail=e.message)
-    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason)
+    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason,
+               duplicate_of=body.duplicate_of)
     if body.state == "waiting":                  # «משימות» (owner 2026-11-28): the wait and its description become a task at once
         from app.services.service_calls import tasks as task_center
         await db.refresh(t)
@@ -1599,7 +1617,8 @@ async def assigned_mine(db: AsyncSession = Depends(get_db), me: User = Depends(w
 
 @router.get("/dashboard")
 async def dashboard(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    return {**(await manager.dashboard(db)), "is_manager": await manager.is_manager(db, me)}
+    return {**(await manager.dashboard(db)), "is_manager": await manager.is_manager(db, me),
+            "can_fix_presence": await manager.can_fix_presence(db, me)}
 
 
 
@@ -1801,8 +1820,8 @@ async def presence_fix(user_id: UUID, body: PresenceIn, request: Request, db: As
 
 @router.get("/presence/{user_id}/history")
 async def presence_history(user_id: UUID, day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    if user_id != me.id and not await manager.is_manager(db, me):
-        raise HTTPException(status_code=403, detail="היסטוריית הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+    if user_id != me.id and not await manager.can_fix_presence(db, me):
+        raise HTTPException(status_code=403, detail="היסטוריית הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שינוי נוכחות של אחרים»")
     return {"events": await presence.history(db, user_id, day or routes.today_il())}
 
 

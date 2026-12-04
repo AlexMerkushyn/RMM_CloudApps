@@ -35,6 +35,13 @@ async def is_manager(db: AsyncSession, user: User) -> bool:
     return bool(row and row.user_id == user.id)
 
 
+async def can_fix_presence(db: AsyncSession, user: User) -> bool:
+    """Someone else's presence («התחלת יום» / the availability / where / «סיום יום»): «שינוי נוכחות של אחרים»
+    (`service_calls.presence`, owner 2026-12-04), or a manager (`is_manager` — today's «מנהל תורן» gets it for his day)."""
+    from app.dependencies import user_can
+    return user_can(user, "service_calls.presence", "write") or await is_manager(db, user)
+
+
 async def set_duty(db: AsyncSession, actor: User, target: User, day: date, self_allowed: bool) -> SvcDuty:
     from app.dependencies import user_can
     holder = user_can(actor, "service_calls.assign", "write")

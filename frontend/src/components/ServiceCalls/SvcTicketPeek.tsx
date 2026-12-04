@@ -2,7 +2,8 @@
  * The side panel of a ticket. Opens on the RIGHT (owner 2026-11-22; under the RTL theme the drawer is `anchor="left"`). On a wide screen it is
  * `docked` — a column beside the page that narrows it instead of covering it; narrower — a drawer.
  * Owner 2026-11-24, the «Service Calls v3» handoff (design_handoff_service_calls/README.md §2, §5, §6):
- *   header (fixed) — the number, VIP, state and three icon buttons («רענון מ-Priority», «דף מלא», close); the subject; customer · contact · phone + dial;
+ *   header (fixed) — the number, VIP, state and the icon buttons («תזכורת ביומן Outlook», «העתקת קישור לקריאה» — owner 2026-12-04,
+ *   «רענון מ-Priority», «דף מלא», close); the subject; customer · contact · phone + dial;
  *   body (scrolls) — the work zone (SLA, hand-over, the route card, the main buttons with «עוד», the writes to Priority), «פרטי הקריאה» folded
  *   (the details with the Priority status, labels, followers), the tabs «התכתבות» / «פנימי» / «קשור» / «זמנים» / «ציר זמן»;
  *   footer (fixed) — one writing box, «תשובה ללקוח» / «הערה פנימית» (`TicketComposer`); after sending, the matching tab and the end of the list.
@@ -20,6 +21,7 @@ import { SlaBars } from './SvcSla';
 import { FollowBar } from './SvcTeam';
 import { LabelsBar } from './SvcLabels';
 import { PriorityRefreshButton, TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from './SvcTicketView';
+import { CalendarReminder, CopyTicketLink } from './SvcTicketShare';
 import { TicketComposer } from './SvcComposer';
 import { useSvcTicket, useTabAndMode } from './useSvcTicket';
 import { dt } from './svcTicketUtil';
@@ -42,6 +44,8 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     {ready ? <TicketBadges t={t} /> : <Typography sx={{ fontFamily: SVC.mono, fontSize: 13, color: 'text.secondary' }}><bdi dir="ltr">{docno}</bdi></Typography>}
                     <Box sx={{ flex: 1 }} />
+                    {ready && <CalendarReminder t={t} icon />}
+                    <CopyTicketLink docno={docno} icon />
                     <PriorityRefreshButton docno={docno} onQueued={fast} icon />
                     <Tooltip title="דף מלא"><IconButton component={RouterLink} to={`/service-calls/ticket/${encodeURIComponent(docno)}`} state={{ from: here.pathname + here.search }} aria-label="דף מלא" data-testid="svc-open-page" sx={ICON}><OpenIcon sx={{ fontSize: 18 }} /></IconButton></Tooltip>
                     <Tooltip title="סגירה (Esc)"><IconButton aria-label="סגירה" onClick={onClose} sx={ICON}><CloseIcon sx={{ fontSize: 20 }} /></IconButton></Tooltip>

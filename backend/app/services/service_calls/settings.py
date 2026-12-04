@@ -71,7 +71,7 @@ KNOWN_CALL_TYPES = ["לשיבוץ", "בטיפול", "ממתין ללקוח", "א
 WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיעה", "lab": "מעבדה", "phone": "טלפון", "other": "אחר"}
 WAIT_REASONS = {"customer": "ממתין ללקוח", "no_answer": "אין מענה מהלקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
 CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_reproduced": "לא משתחזר", "quote_declined": "הצעה נדחתה",
-               "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "כפילות", "other": "אחר"}
+               "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "קריאה כפולה", "other": "אחר"}   # «קריאה כפולה» (owner 2026-12-04): + the original
 # the portal's own moves of a ticket (stage 1B): from → allowed targets; «take» is separate. «onsite» / «quote» / «lab» are
 # entered only through their forms (services/service_calls/routes.py) — ROUTE_FROM says from where
 PERSON_MOVES = {"assigned": {"in_progress", "waiting", "closed"}, "in_progress": {"waiting", "closed"},

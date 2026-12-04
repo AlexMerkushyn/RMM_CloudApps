@@ -4,7 +4,8 @@
  * The tickets are read from Priority by Celery (routers/service_calls.py, services/service_calls/sync.py); this page
  * only reads our copy. Click a row → the ticket's side panel (?t=<DOCNO> opens it directly), docked on the right from 1200px.
  * Owner 2026-11-24 («Service Calls v3», design_handoff_service_calls/README.md §1, §8, §10, §11): hover hints only where they explain
- * something (VIP, «הלקוח השיב» — an envelope since 2026-11-25, SLA, the state); beside the open panel the table is compact (no contact / opened columns, the state chip
+ * something (VIP, «הלקוח השיב» — an envelope since 2026-11-25, its own column «הודעה» since 2026-12-04: an open ticket with a new customer
+ * message is first whatever the sort and its row is lit — `newMessage`, the server's `_new_message_first`; SLA, the state); beside the open panel the table is compact (no contact / opened columns, the state chip
  * alone, SLA as a dot + the time left); a link may carry the filters (?state= / sla= / tag= / replied=1 / vip=1 / no_tech=1 / mine=1 / q=) — the dashboard's tiles use them — and the ones from «+ מסננים» show as removable chips; the 30-second
  * reload never puts new rows in silently: «N קריאות חדשות נכנסו · הצגה».
  */
@@ -63,6 +64,9 @@ const FilterChip: React.FC<{ label: string; on: boolean; onClick: () => void; co
 const OnChip: React.FC<{ label: string; onDelete: () => void; testid?: string }> = ({ label, onDelete, testid }) => (
     <Chip label={label} onDelete={onDelete} data-testid={testid} sx={{ height: 32, borderRadius: '8px', bgcolor: V3.urlChip.bg, color: V3.urlChip.fg, fontWeight: 500, '& .MuiChip-deleteIcon': { color: V3.urlChip.fg, opacity: 0.7 } }} />
 );
+
+/** an open ticket with a new customer message (owner 2026-12-04) — the server puts it first (`_new_message_first`), the row is lit */
+const newMessage = (r: SvcTicketRow) => r.replied && !['closed', 'final', 'cancelled'].includes(r.state);
 
 const ServiceCallsPage: React.FC = () => {
     const { user } = useAuth();
@@ -186,7 +190,12 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'flags', headerName: '', width: 26, minWidth: 26, renderCell: p => (
             <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.5, height: '100%' }}>
                 {p.row.vip && <Tooltip describeChild title="VIP — תמיד ראשונה בתור"><StarIcon sx={{ fontSize: 16, color: '#FFB300' }} aria-label="VIP" /></Tooltip>}
-                {p.row.replied && <Tooltip describeChild title="הלקוח השיב אחרי הפעולה האחרונה של טכנאי"><MailIcon data-testid="svc-row-replied" sx={{ fontSize: 15, color: 'error.main' }} aria-label="הלקוח השיב" /></Tooltip>}
+            </Box>) },
+        // «הודעה» (owner 2026-12-04): the customer answered after the last thing a technician did — such an open ticket is on top and lit
+        { field: 'message', headerName: compact ? '' : 'הודעה', width: compact ? 36 : 58, minWidth: 36, sortable: false, align: 'center', headerAlign: 'center', renderCell: p => (
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
+                {p.row.replied && <Tooltip describeChild title={newMessage(p.row) ? 'הודעה חדשה מהלקוח — אחרי הפעולה האחרונה של טכנאי. הקריאה למעלה בתור עד שטכנאי עונה או עושה בה משהו' : 'הלקוח השיב אחרי הפעולה האחרונה של טכנאי'}>
+                    <MailIcon data-testid="svc-row-replied" sx={{ fontSize: 18, color: 'error.main' }} aria-label="הלקוח השיב" /></Tooltip>}
             </Box>) },
         { field: 'urgency', headerName: 'דחיפות', width: compact ? 64 : 104, renderCell: p => (
             <Box sx={{ display: 'flex', alignItems: 'center', height: '100%' }}>
@@ -324,7 +333,7 @@ const ServiceCallsPage: React.FC = () => {
                         paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100]}
                         checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
                         disableColumnMenu disableRowSelectionOnClick rowHeight={56} columnHeaderHeight={38}
-                        getRowClassName={p => (p.id === open ? 'svc-row-open' : added.has(String(p.id)) ? 'svc-row-new' : '')} slots={{ noRowsOverlay: NoRows }}
+                        getRowClassName={p => (p.id === open ? 'svc-row-open' : added.has(String(p.id)) ? 'svc-row-new' : newMessage(p.row) ? 'svc-row-msg' : '')} slots={{ noRowsOverlay: NoRows }}
                         onRowClick={(p, e) => { if (!(e.target as HTMLElement).closest('.MuiDataGrid-cellCheckbox')) setParams({ t: String(p.id) }); }}
                         localeText={heIL.components.MuiDataGrid.defaultProps.localeText}
                         sx={{
@@ -336,6 +345,8 @@ const ServiceCallsPage: React.FC = () => {
                             '& .MuiDataGrid-cell': { borderColor: SVC.rowLine, '&:focus, &:focus-within': { outline: 'none' } },
                             '& .svc-row-open, & .svc-row-open:hover': { bgcolor: SVC.sky, boxShadow: 'inset 3px 0 0 #00A8E8' },
                             '& .svc-row-new': { bgcolor: V3.newRows.bg, boxShadow: `inset 3px 0 0 ${V3.newRows.fg}` },
+                            '& .svc-row-msg': { bgcolor: '#FFF6EF', boxShadow: 'inset 3px 0 0 #F2B8A0' },
+                            '& .svc-row-msg:hover': { bgcolor: '#FDEDE2' },
                         }} />
                 </Box>
             </Paper>
