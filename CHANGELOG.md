@@ -19,7 +19,10 @@ All notable changes to this project will be documented in this file.
 - «נהלי עבודה» (owner 2026-12-04): adding and deleting a procedure have their own permissions — `portfolio.work_procedures_add` «הוספת נהלי עבודה» and `portfolio.work_procedures_delete` «מחיקת נהלי עבודה» (none / write, each on top of read of the tab). `POST /companies/{cid}/work-procedures` needs add, `DELETE …/{pid}` needs delete; editing / ordering / reminders / answers stay on `portfolio.work_procedures:write`; `GET /work-procedures/assignable-users` is open to write OR add. Frontend: «הוספת נוהל» and the column «+» by `canAdd`, «מחיקה» by `canDelete`. Migration `b3d5f7h9j1l4` (data only) gives both to every group with `portfolio.work_procedures: write` — nobody loses anything on deploy.
 - «קבוצות והרשאות» (owner 2026-12-04): what a group is given stands out — a category with something above «אין» gets an inline-start primary border, a light header and «N מתוך M ניתנו» (+ «עריכה X · צפייה Y»); empty categories stay grey; a given row is lit and bold; «ניתנו N מתוך M הרשאות» above the list; the switch «הצג רק הרשאות שניתנו». Computed from the edited, not yet saved levels.
 
+- «דיווחים והצעות» → «עדכן את המדווח במייל» (owner 2026-12-04): «צירוף קובץ» — up to 5 files (10MB each, 20MB together; PDF, pictures, Word, Excel, ZIP, text, e-mail — checked by extension and first bytes like a reply's files), sent only in the e-mail, never stored; their names are kept with the message (`POST /feedback/{number}/notify-reporter-files`).
+
 ### Changed
+- E-mail: a picture attached without a `cid:` reference is now a normal attachment, not an inline part — attached images of «מייל לעובדים» and of a reply to a customer show as attachments in every mail client (`domain_email_service._build_message`).
 - «תזכורת ביומן Outlook»: the .ics button is «Outlook במחשב (‎.ics)» with a hint how to make Chrome / Edge open such files in Outlook at once («תמיד לפתוח קבצים מסוג זה») — a web page cannot add an event to Outlook classic without a file.
 
 ### Fixed

@@ -17,6 +17,11 @@ import { apiErrorText } from '../utils/passwords';
 import { RecipientsPicker } from '../components/Users/RecipientsPicker';
 import RedPandaIcon from '../components/Feedback/RedPandaIcon';
 
+// «עדכון למדווח» with files (owner 2026-12-04) — the server checks the same (feedback_service.reporter_files)
+const NOTICE_MAX_FILES = 5;
+const NOTICE_MAX_MB = 10;
+const NOTICE_ACCEPT = '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx,.xlsx,.doc,.xls,.zip,.txt,.csv,.log,.eml,.msg';
+
 const KIND: Record<string, string> = { bug: 'באג', suggestion: 'הצעה', question: 'שאלה' };
 const SEVERITY: Record<string, { label: string; color: 'default' | 'info' | 'warning' | 'error' }> = {
     low: { label: 'נמוכה', color: 'default' }, normal: { label: 'רגילה', color: 'info' },
@@ -64,6 +69,8 @@ export default function FeedbackPage() {
     const [zoom, setZoom] = useState<string | null>(null);
     const [notice, setNotice] = useState<{ status: string; message: string } | null>(null);
     const [sendingNotice, setSendingNotice] = useState(false);
+    const [noticeFiles, setNoticeFiles] = useState<File[]>([]);       // attached to «עדכון למדווח» (owner 2026-12-04)
+    const noticePick = React.useRef<HTMLInputElement>(null);
 
     const load = useCallback(async () => {
         try {
@@ -141,17 +148,29 @@ export default function FeedbackPage() {
     const startNotice = (key: string) => {
         if (!current) return;
         const t = TEMPLATES.find(x => x.key === key) || TEMPLATES[0];
+        if (!notice) setNoticeFiles([]);             // a new notice; switching the template keeps the files
         setNotice({ status: t.status, message: t.text(current.kind) });
+    };
+    const addNoticeFiles = (list: FileList | null) => {
+        const got = Array.from(list || []);
+        const big = got.filter(f => f.size > NOTICE_MAX_MB * 1024 * 1024);
+        if (big.length) enqueueSnackbar(`גדול מדי (עד ${NOTICE_MAX_MB}MB): ${big.map(f => f.name).join(', ')}`, { variant: 'warning' });
+        const next = [...noticeFiles, ...got.filter(f => f.size <= NOTICE_MAX_MB * 1024 * 1024)];
+        if (next.length > NOTICE_MAX_FILES) enqueueSnackbar(`עד ${NOTICE_MAX_FILES} קבצים`, { variant: 'warning' });
+        setNoticeFiles(next.slice(0, NOTICE_MAX_FILES));
+        if (noticePick.current) noticePick.current.value = '';
     };
 
     const sendNotice = async () => {
         if (!current || !notice) return;
         setSendingNotice(true);
         try {
-            const r = await api.notifyFeedbackReporter(current.number, notice.message, notice.status);
+            const r = noticeFiles.length ? await api.notifyFeedbackReporterFiles(current.number, notice.message, noticeFiles, notice.status)
+                : await api.notifyFeedbackReporter(current.number, notice.message, notice.status);
             setCurrent({ ...r, attachments: current.attachments });
             setReports(list => list.map(x => (x.number === r.number ? { ...x, status: r.status, reporter_notified_at: r.reporter_notified_at } : x)));
             setNotice(null);
+            setNoticeFiles([]);
             enqueueSnackbar(`המייל נשלח אל ${r.user_email}`, { variant: 'success' });
         } catch (e) {
             enqueueSnackbar(apiErrorText(e, 'שליחת המייל נכשלה'), { variant: 'error' });
@@ -318,7 +337,7 @@ export default function FeedbackPage() {
                 )}
             </Dialog>
 
-            <Dialog open={!!notice} onClose={() => !sendingNotice && setNotice(null)} maxWidth="sm" fullWidth>
+            <Dialog open={!!notice} onClose={() => { if (!sendingNotice) { setNotice(null); setNoticeFiles([]); } }} maxWidth="sm" fullWidth>
                 <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     <RedPandaIcon size={32} /> עדכון למדווח
                 </DialogTitle>
@@ -336,10 +355,20 @@ export default function FeedbackPage() {
                         <TextField fullWidth multiline minRows={6} label="ההודעה" value={notice.message}
                             onChange={e => setNotice({ ...notice, message: e.target.value })}
                             helperText={`הסטטוס של הדיווח יעודכן ל"${STATUS[notice.status]?.label}". במייל יופיעו גם הכותרת והתיאור המקורי; תשובה למייל תגיע אליך.`} />
+                        <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center', mt: 1.5 }} data-testid="feedback-notice-files">
+                            <input ref={noticePick} type="file" hidden multiple accept={NOTICE_ACCEPT} data-testid="feedback-notice-file-input" onChange={e => addNoticeFiles(e.target.files)} />
+                            <Button size="small" startIcon={<AttachIcon />} onClick={() => noticePick.current?.click()} disabled={sendingNotice || noticeFiles.length >= NOTICE_MAX_FILES}
+                                data-testid="feedback-notice-attach">צירוף קובץ</Button>
+                            {noticeFiles.map((f, i) => <Chip key={`${f.name}-${i}`} size="small" icon={<AttachIcon />} label={f.name}
+                                onDelete={sendingNotice ? undefined : () => setNoticeFiles(noticeFiles.filter((_, k) => k !== i))} />)}
+                            <Typography variant="caption" color="text.secondary" sx={{ width: '100%' }}>
+                                עד {NOTICE_MAX_FILES} קבצים, עד {NOTICE_MAX_MB}MB כל אחד (PDF, תמונות, Word, Excel, ZIP, טקסט, מייל). הקבצים נשלחים רק במייל ולא נשמרים בפורטל.
+                            </Typography>
+                        </Box>
                     </DialogContent>
                 )}
                 <DialogActions>
-                    <Button onClick={() => setNotice(null)} disabled={sendingNotice}>ביטול</Button>
+                    <Button onClick={() => { setNotice(null); setNoticeFiles([]); }} disabled={sendingNotice}>ביטול</Button>
                     <Button variant="contained" onClick={sendNotice} disabled={sendingNotice || (notice?.message.trim().length || 0) < 3}
                         startIcon={sendingNotice ? <CircularProgress size={16} color="inherit" /> : <NotifyIcon />}>שלח למדווח</Button>
                 </DialogActions>

@@ -1035,6 +1035,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - отправка синхронная: при ошибке ответ 502, и статус не меняется;
   - в отчёте сохраняются `reporter_notified_at`, `reporter_notified_by`, `reporter_message`; миграция `f6c8e0a2b4d5`.
   - Если отчёт закрыт, а автор не уведомлён, в карточке появляется подсказка.
+  - **Файлы (с 2026-12-04, просьба владельца):** «צירוף קובץ» в окне «עדכון למדווח» → `POST /feedback/{number}/notify-reporter-files` (multipart: `message`, `status`, `files`): ≤ 5 файлов, ≤ 10MB каждый, ≤ 20MB вместе, тип по расширению И первым байтам, как у файлов ответа клиенту (`feedback_service.reporter_files` → `service_calls.files.check("reply")`, без HTML / SVG / скриптов); файлы не сохраняются — только в письме, их имена дописываются к `reporter_message`. Заодно `domain_email_service._build_message`: картинка без `content_id` теперь обычное вложение (`attachment` в `mixed`), а не inline в `related` — так же уходят картинки из «מייל לעובדים» и ответа клиенту. Тест `test_feedback.py::test_notify_reporter_with_files`.
 - **Значок красной панды:** оригинал и PNG (64, 128, 256, 512) лежат в `frontend/src/assets/brand/`, с README. Копия `backend/app/assets/red-panda-128.png` встраивается в оба письма (`cid:panda`). Владелец одобрил значок для дальнейшего использования.
 - Тесты: `backend/tests/test_feedback.py`, `frontend/e2e/feedback.e2e.cjs` (с `E2E_SUBMIT=1` отчёт отправляется по-настоящему).
 

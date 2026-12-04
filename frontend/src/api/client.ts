@@ -1351,6 +1351,14 @@ export const api = {
         client.patch<FeedbackReport>(`/feedback/${number}`, data).then(r => r.data),
     notifyFeedbackReporter: (number: number, message: string, status?: string) =>
         client.post<FeedbackReport>(`/feedback/${number}/notify-reporter`, { message, status }).then(r => r.data),
+    /** the same e-mail with files attached (owner 2026-12-04) — never stored, only mailed */
+    notifyFeedbackReporterFiles: (number: number, message: string, files: File[], status?: string) => {
+        const fd = new FormData();
+        fd.append('message', message);
+        if (status) fd.append('status', status);
+        files.forEach(f => fd.append('files', f));
+        return client.post<FeedbackReport>(`/feedback/${number}/notify-reporter-files`, fd).then(r => r.data);
+    },
     resendFeedbackEmail: (number: number) =>
         client.post<FeedbackReport>(`/feedback/${number}/resend`).then(r => r.data),
     deleteFeedbackReport: (number: number) =>

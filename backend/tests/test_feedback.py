@@ -209,3 +209,35 @@ def test_notify_reporter_send_failure_keeps_status(ctx, sent, monkeypatch):
     assert r.status_code == 502 and "SMTP down" in r.json()["detail"]
     full = client.get(f"/api/feedback/{rep['number']}", headers=h["c"]).json()
     assert full["status"] == "new" and full["reporter_notified_at"] is None
+
+
+def test_notify_reporter_with_files(ctx, sent):
+    """Owner 2026-12-04: «עדכון את המדווח במייל» may carry files — checked like a reply's files (type by extension AND first bytes,
+    no HTML), ≤ 5, never stored; their names stay with the message; a picture someone attached is a normal attachment."""
+    client, h = ctx
+    rep = client.post("/api/feedback", headers=h["t"], data={"data": _payload(kind="suggestion")}).json()
+    n = rep["number"]
+    url = f"/api/feedback/{n}/notify-reporter-files"
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+    pdf = b"%PDF-1.4 test"
+    sent.clear()
+    assert client.post(url, headers=h["t"], data={"message": "מצורף"}, files=[("files", ("a.pdf", pdf, "application/pdf"))]).status_code == 403
+    bad = client.post(url, headers=h["c"], data={"message": "מצורף"}, files=[("files", ("x.html", b"<html><script>", "text/html"))])
+    assert bad.status_code == 422 and "x.html" in bad.json()["detail"]
+    fake = client.post(url, headers=h["c"], data={"message": "מצורף"}, files=[("files", ("fake.pdf", b"<script>", "application/pdf"))])
+    assert fake.status_code == 422
+    many = [("files", (f"f{i}.pdf", pdf, "application/pdf")) for i in range(6)]
+    assert client.post(url, headers=h["c"], data={"message": "מצורף"}, files=many).status_code == 422
+    assert sent == []                                                     # nothing went out on a refusal
+    r = client.post(url, headers=h["c"], data={"message": "הנה המסמך", "status": "done"},
+                    files=[("files", ("guide.pdf", pdf, "application/pdf")), ("files", ("shot.png", png, "image/png"))])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "done" and "guide.pdf" in body["reporter_message"] and "shot.png" in body["reporter_message"]
+    atts = sent[-1]["attachments"]
+    assert [a.filename for a in atts] == ["red-panda.png", "guide.pdf", "shot.png"]
+    assert [a.content_id for a in atts] == ["panda", None, None]
+    from app.services.domain_email_service import SmtpParams, _build_message
+    msg = _build_message(SmtpParams(host="h", port=25, username=None, password=None, sender="a@example.com"), ["b@example.com"], "s", "<p>x</p>", atts)
+    disp = {p.get_filename(): p.get("Content-Disposition", "").split(";")[0] for p in msg.walk() if p.get_filename()}
+    assert disp == {"red-panda.png": "inline", "guide.pdf": "attachment", "shot.png": "attachment"}

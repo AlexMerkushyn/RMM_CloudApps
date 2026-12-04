@@ -252,18 +252,47 @@ async def resend_email(number: int, request: Request, background: BackgroundTask
 async def notify_reporter(number: int, data: ReporterNotice, db: AsyncSession = Depends(get_db),
                           user: User = Depends(require_superuser)):
     """Closing e-mail to the technician ("fixed" / "implemented" / "won't do"); optionally sets the status first."""
+    return await _notify(db, number, data, user, [])
+
+
+@router.post("/{number}/notify-reporter-files", response_model=ReportOut)
+async def notify_reporter_files(number: int, message: str = Form(..., max_length=10_000), status: Optional[str] = Form(None),
+                                files: List[UploadFile] = File(...), db: AsyncSession = Depends(get_db),
+                                user: User = Depends(require_superuser)):
+    """The same e-mail with files attached (owner 2026-12-04) — checked first (`svc.reporter_files`), never stored."""
+    try:
+        data = ReporterNotice(message=message, status=status or None)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="ההודעה קצרה מדי או סטטוס לא מוכר")
+    if len(files) > svc.REPORTER_MAX_FILES:
+        raise HTTPException(status_code=422, detail=f"עד {svc.REPORTER_MAX_FILES} קבצים")
+    uploads = []
+    for f in files:
+        try:
+            uploads.append((f.filename or "file", await f.read(svc.REPORTER_MAX_TOTAL + 1)))
+        finally:
+            await f.close()
+    try:
+        atts = svc.reporter_files(uploads)
+    except svc.InvalidAttachment as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return await _notify(db, number, data, user, atts)
+
+
+async def _notify(db: AsyncSession, number: int, data: ReporterNotice, user: User, atts: list) -> ReportOut:
     report = (await db.execute(select(FeedbackReport).where(FeedbackReport.number == number))).scalars().first()
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
     if data.status:
         report.status = data.status
-    ok, err = await svc.send_reporter_email(db, report, data.message.strip(), user)
+    ok, err = await svc.send_reporter_email(db, report, data.message.strip(), user, atts)
     if not ok:
         await db.rollback()
         raise HTTPException(status_code=502, detail=f"שליחת המייל למדווח נכשלה: {err}")
     report.reporter_notified_at = datetime.utcnow()
     report.reporter_notified_by = (user.full_name or user.username)[:100]
-    report.reporter_message = data.message.strip()
+    # the names of the attached files are kept with the message (the files themselves are not)
+    report.reporter_message = data.message.strip() + (f"\n\nקבצים מצורפים: {', '.join(a.filename for a in atts)}" if atts else "")
     await db.commit()
     await db.refresh(report)
     return await _out(db, report)
