@@ -224,9 +224,11 @@ async def _deliver_reply(db: AsyncSession, to: str, subject: str, html_body: str
         raise RuntimeError(err or "השליחה נכשלה")
 
 
-async def reply_mail(db: AsyncSession, t: SvcTicket, user: User, text: str, files: Optional[list] = None, to: Optional[str] = None) -> SvcNotice:
+async def reply_mail(db: AsyncSession, t: SvcTicket, user: User, text: str, files: Optional[list] = None, to: Optional[str] = None,
+                     message_id: Optional[int] = None) -> SvcNotice:
     """Send the reply that was just saved by e-mail too. Checked again here (`reply_mail_check` before the reply is saved); an SMTP
-    failure is recorded (`svc_notices.state = failed`, a timeline event) — the reply itself stays. `to`: see `reply_mail_info`."""
+    failure is recorded (`svc_notices.state = failed`, a timeline event) — the reply itself stays. `to`: see `reply_mail_info`.
+    `message_id` — the reply's message: the conversation marks it «נשלח גם במייל» (owner 2026-12-04, `mail_marks`)."""
     from app.services.service_calls.actions import display_name
     info = await reply_mail_check(db, t, user, to)
     typed = info["to"] != await recipient(db, t)
@@ -240,7 +242,8 @@ async def reply_mail(db: AsyncSession, t: SvcTicket, user: User, text: str, file
         n.state, n.error = "failed", f"{type(e).__name__}: {str(e)[:300]}"
     db.add(n)
     db.add(SvcEvent(ticket_id=t.id, kind="reply_mail", source="portal", user_id=user.id, at=_now(),
-                    data={"to": info["to"], "state": n.state, **({"typed": True} if typed else {}), **({"error": n.error} if n.error else {})}))
+                    data={"to": info["to"], "state": n.state, **({"typed": True} if typed else {}), **({"error": n.error} if n.error else {}),
+                          **({"message_id": message_id} if message_id else {})}))
     await db.commit()
     await db.refresh(n)
     return n
@@ -308,3 +311,25 @@ async def survey_answer(db: AsyncSession, token: str, rating: int, comment: str)
     db.add(SvcEvent(ticket_id=t.id, kind="survey", source="customer", at=_now(), data={"rating": rating}))
     await db.commit()
     return {"ok": True}
+
+
+MARK_WINDOW_S = 300      # an older `reply_mail` event without `message_id` — the same person's reply up to 5 minutes before it
+
+
+async def mail_marks(db: AsyncSession, ticket_id: int, msgs: list) -> dict:
+    """The replies of the conversation that also went by e-mail (owner 2026-12-04): message id → {to, state, error}. An event carries
+    its `message_id` since 2026-12-04; an older one is tied to the same person's last reply before it (≤ MARK_WINDOW_S)."""
+    evs = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == ticket_id, SvcEvent.kind == "reply_mail").order_by(SvcEvent.at))).scalars().all()
+    if not evs:
+        return {}
+    replies = sorted((m for m in msgs if m.kind == "reply"), key=lambda m: (m.at, m.id))
+    out: dict = {}
+    for e in evs:
+        d = e.data or {}
+        mid = d.get("message_id")
+        if not mid:
+            before = [m for m in replies if m.user_id == e.user_id and m.at <= e.at and (e.at - m.at).total_seconds() <= MARK_WINDOW_S and m.id not in out]
+            mid = before[-1].id if before else None
+        if mid:
+            out[mid] = {"to": d.get("to"), "state": d.get("state"), "error": d.get("error")}
+    return out

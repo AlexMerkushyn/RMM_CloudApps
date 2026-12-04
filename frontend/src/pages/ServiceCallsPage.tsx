@@ -25,6 +25,7 @@ import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
+import { NO_OWNER, OwnersFilter } from '../components/ServiceCalls/SvcOwnerFilter';
 import { SlaChip } from '../components/ServiceCalls/SvcSla';
 import { UrgencyChip } from '../components/ServiceCalls/SvcUrgency';
 import { CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
@@ -45,11 +46,12 @@ const time = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL',
 
 /** the filters a link may carry (owner 2026-11-24: the dashboard's tiles open a filtered queue) */
 const ALWAYS_TABS = ['in_progress', 'waiting', 'onsite', 'quote', 'lab'];
-const URL_KEYS = ['state', 'sla', 'tag', 'replied', 'vip', 'no_tech', 'mine', 'q'];
+const URL_KEYS = ['state', 'sla', 'tag', 'replied', 'vip', 'no_tech', 'mine', 'q', 'owners'];
 const fromUrl = (p: URLSearchParams) => {
     const any = URL_KEYS.some(k => p.has(k));
     return {
         any, q: p.get('q') || '', sla: p.get('sla') || '', tag: p.get('tag') || '', replied: p.get('replied') === '1', vip: p.get('vip') === '1', noTech: p.get('no_tech') === '1', mine: p.get('mine') === '1',
+        owners: (p.get('owners') || '').split(',').filter(Boolean),
         // a link with its own filter shows every state (those tickets are not only unassigned) unless it names one
         state: p.has('state') ? (p.get('state') || '') : any ? '' : DEFAULT_STATE,
     };
@@ -98,6 +100,7 @@ const ServiceCallsPage: React.FC = () => {
     const [replied, setReplied] = useState(init.replied);
     const [sla, setSla] = useState<string>(init.sla);
     const [tag, setTag] = useState<string>(init.tag);
+    const [owners, setOwners] = useState<string[]>(init.owners);     // «מטפל» — one or several people (owner 2026-12-04)
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     // owner 2026-11-22: every column sorts — on the server (the list is paged); nothing chosen = VIP first, the newest first
     const [sort, setSort] = useState<GridSortModel>([]);
@@ -109,7 +112,7 @@ const ServiceCallsPage: React.FC = () => {
     useEffect(() => {
         const u = fromUrl(params);
         if (!u.any) return;
-        setQ(u.q); setQuery(u.q); setState(u.state); setSla(u.sla); setTag(u.tag); setReplied(u.replied); setVip(u.vip); setNoTech(u.noTech); setMine(u.mine); setActive(true);
+        setQ(u.q); setQuery(u.q); setState(u.state); setSla(u.sla); setTag(u.tag); setReplied(u.replied); setVip(u.vip); setNoTech(u.noTech); setMine(u.mine); setOwners(u.owners); setActive(true);
         const keep = new URLSearchParams();
         for (const k of ['t', 'call']) { const v = params.get(k); if (v) keep.set(k, v); }
         setParams(keep, { replace: true });
@@ -132,10 +135,10 @@ const ServiceCallsPage: React.FC = () => {
         api.svcDuty().then(d => { if (alive) setIsManager(d.is_manager); }).catch(() => undefined);
         return () => { alive = false; };
     }, []);
-    const current: SvcViewQuery = { q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip, mine, replied, no_technician: noTech, tag: tag || undefined };
+    const current: SvcViewQuery = { q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip, mine, replied, no_technician: noTech, tag: tag || undefined, owners: owners.length ? owners : undefined };
     const applyView = (v: SvcViewQuery) => {
         setQ(v.q || ''); setQuery(v.q || ''); setState(v.state || ''); setSla(v.sla || ''); setActive(v.active ?? true);
-        setVip(!!v.vip); setMine(!!v.mine); setReplied(!!v.replied); setNoTech(!!v.no_technician); setTag(v.tag || '');
+        setVip(!!v.vip); setMine(!!v.mine); setReplied(!!v.replied); setNoTech(!!v.no_technician); setTag(v.tag || ''); setOwners(v.owners || []);
     };
     const selected = selection.type === 'include' ? Array.from(selection.ids).map(String)
         : (data?.rows || []).map(r => r.docno).filter(d => !selection.ids.has(d));
@@ -150,12 +153,12 @@ const ServiceCallsPage: React.FC = () => {
         return () => clearTimeout(h);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied, tag, sort]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied, tag, owners, sort]);
     const load = useCallback(async (quiet?: boolean) => {
         if (quiet !== true) setLoading(true);           // the 30-second round reads without the grid's loading overlay
         try {
             const r = await api.svcTickets({ q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined,
-                replied: replied || undefined, tag: tag || undefined,
+                replied: replied || undefined, tag: tag || undefined, owners: owners.length ? owners.join(',') : undefined,
                 sort: sort[0]?.field, dir: sort[0]?.sort || undefined, page: page.page, page_size: page.pageSize });
             const was = dataRef.current;
             setLoadedAt(new Date());
@@ -163,7 +166,12 @@ const ServiceCallsPage: React.FC = () => {
             else if (overGrid.current && r.rows.some(x => !was.rows.some(y => y.docno === x.docno))) setFresh(r);
             else show(r, was);
         } catch (e) { if (quiet !== true) enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, sla, active, vip, noTech, mine, replied, tag, sort, page, enqueueSnackbar, show]);
+    }, [query, state, sla, active, vip, noTech, mine, replied, tag, owners, sort, page, enqueueSnackbar, show]);
+    // «מטפל» (owner 2026-12-04): somebody's tickets are never on «ממתינה להקצאה» — choosing a person shows every state
+    const pickOwners = (v: string[]) => {
+        setOwners(v);
+        if (v.some(x => x !== NO_OWNER) && state === DEFAULT_STATE) setState('');
+    };
     // owner 2026-11-22: «הקריאות שלי» on «ממתינה להקצאה» never matches (mine are taken) — it moves to «משויכת», and back when turned off
     const toggleMine = () => {
         const next = !mine;
@@ -249,8 +257,8 @@ const ServiceCallsPage: React.FC = () => {
     // the working tabs are always there on «פתוחות», also when empty (owner 2026-11-25: «בטיפול», «ממתינה», «מעבדה» and also the trips / the quotes)
     const states = data ? STATE_ORDER.filter(s => (data.by_state[s] || 0) > 0 || s === state || (s === DEFAULT_STATE && active && !mine) || (active && ALWAYS_TABS.includes(s))) : [];
     const hidden = Number(vip) + Number(noTech) + Number(sla === 'risk');
-    const anyFilter = !!(q || state !== DEFAULT_STATE || sla || vip || noTech || mine || replied || tag || !active);
-    const clear = () => { setQ(''); setQuery(''); setState(DEFAULT_STATE); setSla(''); setVip(false); setNoTech(false); setMine(false); setReplied(false); setTag(''); setActive(true); };
+    const anyFilter = !!(q || state !== DEFAULT_STATE || sla || vip || noTech || mine || replied || tag || owners.length || !active);
+    const clear = () => { setQ(''); setQuery(''); setState(DEFAULT_STATE); setSla(''); setVip(false); setNoTech(false); setMine(false); setReplied(false); setTag(''); setOwners([]); setActive(true); };
     const newRows = fresh && data ? fresh.rows.filter(x => !data.rows.some(y => y.docno === x.docno)).length : 0;
     const NoRows = () => (
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 0.5 }}>
@@ -284,13 +292,14 @@ const ServiceCallsPage: React.FC = () => {
                     <Tab value="" data-testid="svc-state-all" label={<Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>הכול<Typography component="span" sx={{ fontSize: 12, color: SVC.hint }}>{data ? total : ''}</Typography></Box>} />
                 </Tabs>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', p: 1.5 }}>
-                    <TextField size="small" placeholder="חיפוש: מספר, לקוח, נושא, איש קשר, טלפון" value={q} onChange={e => setQ(e.target.value)} sx={{ flex: 1, minWidth: 220, maxWidth: 440, '& .MuiInputBase-root': { height: 36 } }}
+                    <TextField size="small" placeholder="חיפוש: מספר, לקוח, נושא, איש קשר, טלפון, דומיין, תגית" value={q} onChange={e => setQ(e.target.value)} sx={{ flex: 1, minWidth: 220, maxWidth: 440, '& .MuiInputBase-root': { height: 36 } }}
                         InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} inputProps={{ 'data-testid': 'svc-search' }} />
                     <ToggleButtonGroup size="small" exclusive value={active ? 'open' : 'closed'} onChange={(_, v) => { if (!v) return; setActive(v === 'open'); setState(v === 'open' ? DEFAULT_STATE : ''); }} sx={{ height: 36 }}>
                         <ToggleButton value="open">פתוחות</ToggleButton>
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
                     <FilterChip label="הקריאות שלי" on={mine} onClick={toggleMine} testid="svc-mine" />
+                    <OwnersFilter value={owners} onChange={pickOwners} />
                     <FilterChip label="הלקוח השיב" on={replied} onClick={() => setReplied(!replied)} testid="svc-replied" />
                     <FilterChip label="חריגה מ-SLA" on={sla === 'breached'} color="error" onClick={() => setSla(sla === 'breached' ? '' : 'breached')} testid="svc-sla-breached" />
                     <Badge badgeContent={hidden} color="primary" invisible={!hidden}>

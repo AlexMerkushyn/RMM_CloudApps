@@ -9,19 +9,21 @@ A child company (`companies.parent_id`) also shows every procedure of its main c
 `services/company_tree`): read and approve there, `inherited` names the owner company; it is edited / ordered / deleted only in its
 own company (`_procedure(..., inherited=True)` only for the read endpoints).
 
-Permission `portfolio.work_procedures`: read — see the procedures and answer what one was asked; write — add / edit / order /
-delete, ask to approve, remind, see the answers.
+Permission `portfolio.work_procedures`: read — see the procedures and answer what one was asked; write — edit / order, ask to
+approve, remind, see the answers. Adding and deleting have their own permissions (owner 2026-12-04, migration b3d5f7h9j1l4 gave
+them to every group with write): `portfolio.work_procedures_add` / `portfolio.work_procedures_delete` (none / write), each on top
+of read of the tab.
 
 GET    /companies/{cid}/work-procedures                    the list (three levels, my status, the answers' counts for writers)
 GET    /companies/{cid}/work-procedures/{pid}              one (content; the quiz without the answers for readers)
-POST   /companies/{cid}/work-procedures                    add                                                    write
+POST   /companies/{cid}/work-procedures                    add                                                    add + read
 PUT    /companies/{cid}/work-procedures/{pid}              change (assignees, «reconfirm» asks everyone again)    write
-DELETE /companies/{cid}/work-procedures/{pid}                                                                     write
+DELETE /companies/{cid}/work-procedures/{pid}                                                                     delete + read
 PUT    /companies/{cid}/work-procedures/order              [{id, level, order}] — drag between / inside columns    write
 GET    /companies/{cid}/work-procedures/{pid}/confirmations                                                       write
 POST   /companies/{cid}/work-procedures/{pid}/confirm      my answer {status, comment, answers}                   read
 POST   /companies/{cid}/work-procedures/{pid}/remind       a reminder to who did not approve                       write
-GET    /work-procedures/assignable-users                   who may be asked (active, can read the tab)            write
+GET    /work-procedures/assignable-users                   who may be asked (active, can read the tab)            write or add
 GET    /work-procedures/mine                               what waits for my approval (every company)             read
 """
 import uuid
@@ -36,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip, user_can
+from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.company import Company
 from app.models.user import User
 from app.models.work_procedure import LEVELS, WorkProcedure, WorkProcedureConfirmation
@@ -46,6 +48,9 @@ from app.utils.audit_logger import log_audit_event
 router = APIRouter(tags=["work-procedures"])
 read_perm = check_permission("portfolio.work_procedures", "read")
 write_perm = check_permission("portfolio.work_procedures", "write")
+add_perm = check_permission("portfolio.work_procedures_add", "write")          # owner 2026-12-04: adding is its own permission
+delete_perm = check_permission("portfolio.work_procedures_delete", "write")    # and so is deleting
+assign_perm = check_any_permission(["portfolio.work_procedures", "portfolio.work_procedures_add"], "write")   # the editor's user list
 LEVEL_HE = {"critical": "נוהל קריטי", "important": "נוהל חשוב", "other": "נוהל נוסף"}
 
 
@@ -207,7 +212,8 @@ async def one(company_id: UUID, procedure_id: UUID, db: AsyncSession = Depends(g
 
 
 @router.post("/companies/{company_id}/work-procedures")
-async def create(company_id: UUID, body: ProcedureIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write_perm)):
+async def create(company_id: UUID, body: ProcedureIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(add_perm),
+                 _r: User = Depends(read_perm)):
     from app.routers.internal_kms import normalize_quiz
     from app.utils.kb_html import prepare_article_html
     company = await _company(db, company_id)
@@ -280,7 +286,8 @@ async def update(company_id: UUID, procedure_id: UUID, body: ProcedureIn, reques
 
 
 @router.delete("/companies/{company_id}/work-procedures/{procedure_id}")
-async def remove(company_id: UUID, procedure_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write_perm)):
+async def remove(company_id: UUID, procedure_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(delete_perm),
+                 _r: User = Depends(read_perm)):
     company = await _company(db, company_id)
     p = await _procedure(db, company_id, procedure_id)
     title = p.title
@@ -370,7 +377,7 @@ async def remind(company_id: UUID, procedure_id: UUID, db: AsyncSession = Depend
 
 
 @router.get("/work-procedures/assignable-users")
-async def assignable_users(db: AsyncSession = Depends(get_db), _u: User = Depends(write_perm)):
+async def assignable_users(db: AsyncSession = Depends(get_db), _u: User = Depends(assign_perm)):
     rows = (await db.execute(select(User).options(selectinload(User.group)).where(User.is_active.isnot(False)).order_by(User.full_name))).scalars().all()
     return [{"id": str(u.id), "name": u.full_name or u.username, "username": u.username, "group_id": str(u.group_id) if u.group_id else None,
              "group": u.group.name if u.group else None} for u in rows if user_can(u, "portfolio.work_procedures", "read")]

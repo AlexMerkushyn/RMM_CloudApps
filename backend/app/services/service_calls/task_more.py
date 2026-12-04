@@ -37,7 +37,7 @@ async def can_see(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Us
     if user_can(user, "service_calls.work", "read"):
         return True
     who, _ = tasks.effective(k, t, await tasks.duty_id(db))
-    return user.id in (who, k.created_by, k.assignee_id)
+    return user.id in (who, k.created_by, k.assignee_id) or user.id in (k.co_assignees or [])
 
 
 async def detail(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User) -> dict:
@@ -55,7 +55,7 @@ async def detail(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Use
     co = await db.get(Company, k.company_id) if k.company_id else None
     who, how = tasks.effective(k, t, duty)
     manager = await is_manager(db, user)
-    can = user.id in (who, k.created_by) or (t is not None and t.owner_id == user.id) or manager
+    can = user.id in (who, k.created_by) or user.id in (k.co_assignees or []) or (t is not None and t.owner_id == user.id) or manager
     out = tasks.row(k, t, co.name if co else None, names, who, how, now, can=can or await tasks.may_act(db, k, t, user),
                     subs=await tasks.sub_counts(db, [k.id]))
     sub_rows = []

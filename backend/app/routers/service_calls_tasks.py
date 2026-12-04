@@ -58,11 +58,11 @@ async def _one(db: AsyncSession, kid: int, me: User) -> dict:
     k, t = await tasks.get(db, kid)
     duty = await tasks.duty_id(db)
     who, how = tasks.effective(k, t, duty)
-    names = await tasks._names(db, {k.assignee_id, k.created_by, k.done_by_id, t.owner_id if t else None, duty})
+    names = await tasks._names(db, {k.assignee_id, k.created_by, k.done_by_id, t.owner_id if t else None, duty, *(k.co_assignees or [])})
     co = await db.get(Company, k.company_id) if k.company_id else None
     cname = co.name if co else None
     out = tasks.row(k, t, cname, names, who, how, tasks._now(), subs=await tasks.sub_counts(db, [k.id]),
-                    can=me.id in (who, k.created_by) or (t is not None and t.owner_id == me.id) or await is_manager(db, me))
+                    can=me.id in (who, k.created_by) or me.id in (k.co_assignees or []) or (t is not None and t.owner_id == me.id) or await is_manager(db, me))
     return (await tasks.decorate(db, [out]))[0]
 
 
@@ -283,6 +283,9 @@ async def reminder_ack(rid: int, body: AckIn, db: AsyncSession = Depends(get_db)
         raise _err(e)
 
 
+SUBTASKS_MAX = 20       # sub-tasks made together with a new task (owner 2026-12-04)
+
+
 class TaskCreate(BaseModel):
     title: str = Field(..., max_length=tasks.TITLE_MAX)
     description: Optional[str] = Field(None, max_length=tasks.TEXT_MAX)
@@ -295,6 +298,19 @@ class TaskCreate(BaseModel):
     checklist: list = Field(default_factory=list, max_length=tasks.CHECK_MAX)
     status: str = Field("new", max_length=8)
     due_mode: str = Field("by", max_length=4)        # «עד תאריך» / «מועד קבוע מראש» (owner 2026-11-28)
+    co_assignee_ids: list[UUID] = Field(default_factory=list, max_length=tasks.CO_MAX)     # «עוד אחראים» (owner 2026-12-04)
+    subtasks: list["SubtaskIn"] = Field(default_factory=list, max_length=SUBTASKS_MAX)    # made with the task (owner 2026-12-04)
+
+
+class SubtaskIn(BaseModel):
+    title: str = Field(..., max_length=tasks.TITLE_MAX)
+    assignee_id: Optional[UUID] = None
+    co_assignee_ids: list[UUID] = Field(default_factory=list, max_length=tasks.CO_MAX)
+    due_at: Optional[datetime] = None
+    due_mode: str = Field("by", max_length=4)
+
+
+TaskCreate.model_rebuild()
 
 
 @router.post("")
@@ -315,10 +331,25 @@ async def create(body: TaskCreate, db: AsyncSession = Depends(get_db), me: User 
                 raise ActionError(404, "המשימה לא נמצאה")
         if body.checklist:
             await task_more.feature(db, "checklists")
+        subs = [x for x in body.subtasks if x.title.strip()]
+        if subs:
+            await task_more.feature(db, "subtasks")
+            if parent is not None:
+                raise ActionError(422, "לתת-משימה אין תת-משימות")
+        # the task and its sub-tasks are one save — all or nothing (owner 2026-12-04: sub-tasks and their people right away)
         k = await tasks.create(db, me, body.title, body.description, body.assignee_id, _aware(body.due_at), body.priority, t, body.company_id,
-                               parent=parent, checklist=body.checklist, status=body.status, due_mode=body.due_mode)
+                               parent=parent, checklist=body.checklist, status=body.status, due_mode=body.due_mode,
+                               co_assignee_ids=body.co_assignee_ids, commit=False)
+        made = [k]
+        for x in subs:
+            made.append(await tasks.create(db, me, x.title, None, x.assignee_id, _aware(x.due_at), body.priority, parent=k,
+                                           due_mode=x.due_mode, co_assignee_ids=x.co_assignee_ids, commit=False))
+        await db.commit()
     except ActionError as e:
+        await db.rollback()
         raise _err(e)
+    for x in made:
+        await tasks.notify(db, x, [x.assignee_id, *(x.co_assignees or [])], me)
     return await _one(db, k.id, me)
 
 
@@ -367,6 +398,7 @@ class TaskEdit(BaseModel):
     status: Optional[str] = Field(None, max_length=8)
     checklist: Optional[list] = Field(None, max_length=tasks.CHECK_MAX)
     due_mode: Optional[str] = Field(None, max_length=4)
+    co_assignee_ids: Optional[list[UUID]] = Field(None, max_length=tasks.CO_MAX)     # «עוד אחראים» — the whole list
 
 
 @router.put("/{kid}")

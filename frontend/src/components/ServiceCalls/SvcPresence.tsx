@@ -185,11 +185,15 @@ export const PresenceFixAny: React.FC<{ onChange: () => void }> = ({ onChange })
 };
 
 /** «בעבודה עכשיו» (owner 2026-11-22) — in the header of every «קריאות שירות» page, for everyone in the module: who started the day, how
- * available and where (what each one chose in «הנוכחות שלי»), and who already ended it. Read-only — the fix stays on «לוח המנהל». */
+ * available and where (what each one chose in «הנוכחות שלי»), and who already ended it. Who may fix someone else's presence
+ * (`can_fix_presence` — «שינוי נוכחות של אחרים» or today's «מנהל תורן», owner 2026-12-04) gets ⋮ on each row and «שינוי נוכחות של
+ * עובד…» here too, not only on «לוח המנהל». */
 export const TeamPresenceButton: React.FC = () => {
     const [team, setTeam] = useState<SvcPresence[] | null>(null);
+    const [canFix, setCanFix] = useState(false);
+    const [fix, setFix] = useState<Who | 'any' | null>(null);
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-    const load = useCallback(() => { api.svcPresence().then(r => setTeam(r.team)).catch(() => undefined); }, []);
+    const load = useCallback(() => { api.svcPresence().then(r => { setTeam(r.team); setCanFix(!!r.can_fix_presence); }).catch(() => undefined); }, []);
     useEffect(() => {
         load();
         const h = setInterval(load, 60000);
@@ -211,6 +215,8 @@ export const TeamPresenceButton: React.FC = () => {
             </Box>
             {p.onsite_long && <Tooltip describeChild title="«אצל לקוח» יותר מהזמן שנקבע בהגדרות"><Chip size="small" color="warning" label="זמן רב אצל לקוח" /></Tooltip>}
             <Tooltip title={`${CONN[p.connection]} — רק סימן טכני, לא נוכחות`}><CircleIcon sx={{ fontSize: 9, color: p.connection === 'online' ? 'success.main' : '#CFD8DC' }} /></Tooltip>
+            {canFix && <Tooltip title="שינוי נוכחות"><IconButton size="small" aria-label={`שינוי נוכחות — ${p.name}`} data-testid="svc-team-now-fix"
+                onClick={() => setFix({ user_id: p.user_id, name: p.name, on_shift: p.on_shift })}><MoreVertIcon fontSize="small" /></IconButton></Tooltip>}
         </Box>
     );
     return (
@@ -236,9 +242,13 @@ export const TeamPresenceButton: React.FC = () => {
                         <Typography sx={{ fontSize: 12.5, color: 'text.secondary', mt: 1.25 }}>סיימו היום</Typography>
                         {done.map(p => <Row key={p.user_id} p={p} />)}
                     </>}
-                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>כל אחד מעדכן את עצמו ב«הנוכחות שלי» בראש הדף.</Typography>
+                    {canFix && <Button size="small" sx={{ mt: 1 }} onClick={() => setFix('any')} data-testid="svc-team-now-fix-any">שינוי נוכחות של עובד…</Button>}
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                        כל אחד מעדכן את עצמו ב«הנוכחות שלי» בראש הדף.{canFix ? ' שינוי של מישהו אחר — תמיד עם סיבה.' : ''}
+                    </Typography>
                 </Box>
             </Popover>
+            {fix && <FixDialog who={fix === 'any' ? null : fix} onClose={() => setFix(null)} onDone={() => { setFix(null); load(); }} />}
         </>
     );
 };

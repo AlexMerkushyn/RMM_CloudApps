@@ -3,7 +3,9 @@
  * right to left (RTL) — critical (red), important (yellow), other (green); a procedure shows as its title and opens on a dark
  * full-screen layer like a photo gallery (← → go through all of them, Esc closes). «הוספת נוהל» opens the article editor
  * with «בקשת אישור: לקרוא, להבין ולאשר» and the optional quiz — the components of «מאגר מידע פנימי».
- * Writers drag a procedure inside a column or to another one. ?open=<id> (the e-mail / the bell) opens one.
+ * Writers edit and drag a procedure inside a column or to another one. ?open=<id> (the e-mail / the bell) opens one.
+ * Adding and deleting have their own permissions (owner 2026-12-04): `canAdd` = portfolio.work_procedures_add,
+ * `canDelete` = portfolio.work_procedures_delete, both from /auth/me (PortfolioPage); a main company's procedure is never deleted here.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link as RouterLink, useSearchParams } from 'react-router-dom';
@@ -64,7 +66,7 @@ const Card: React.FC<{ p: WorkProcedure; canEdit: boolean; onOpen: () => void }>
     );
 };
 
-const Column: React.FC<{ level: WpLevel; items: WorkProcedure[]; canEdit: boolean; onOpen: (p: WorkProcedure) => void; onAdd: () => void }> = ({ level, items, canEdit, onOpen, onAdd }) => {
+const Column: React.FC<{ level: WpLevel; items: WorkProcedure[]; canEdit: boolean; canAdd: boolean; onOpen: (p: WorkProcedure) => void; onAdd: () => void }> = ({ level, items, canEdit, canAdd, onOpen, onAdd }) => {
     const { setNodeRef, isOver } = useDroppable({ id: `col:${level}` });
     const m = LEVEL[level];
     return (
@@ -72,7 +74,7 @@ const Column: React.FC<{ level: WpLevel; items: WorkProcedure[]; canEdit: boolea
             <Box sx={{ bgcolor: m.color, color: level === 'important' ? '#3e2723' : '#fff', px: 1.5, py: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
                 <Typography fontWeight={700} sx={{ flex: 1 }}>{m.label}</Typography>
                 <Chip size="small" label={items.length} sx={{ bgcolor: 'rgba(255,255,255,0.35)', color: 'inherit', height: 20 }} />
-                {canEdit && <Tooltip title="הוספת נוהל לעמודה הזו"><IconButton size="small" onClick={onAdd} sx={{ color: 'inherit' }} aria-label={`הוספה ל${m.label}`}><AddIcon fontSize="small" /></IconButton></Tooltip>}
+                {canAdd && <Tooltip title="הוספת נוהל לעמודה הזו"><IconButton size="small" onClick={onAdd} sx={{ color: 'inherit' }} aria-label={`הוספה ל${m.label}`}><AddIcon fontSize="small" /></IconButton></Tooltip>}
             </Box>
             <Box ref={setNodeRef} sx={{ p: 1, flex: 1, bgcolor: isOver ? m.bg : 'transparent', transition: 'background .15s' }}>
                 <SortableContext items={items.map(p => p.id)} strategy={verticalListSortingStrategy}>
@@ -168,8 +170,8 @@ const Editor: React.FC<{ companyId: string; id: string | null; level: WpLevel; o
 
 /* ---------------- the gallery-like viewer ---------------- */
 
-const Viewer: React.FC<{ companyId: string; list: WorkProcedure[]; id: string; onGo: (id: string | null) => void; onEdit: (p: WorkProcedure) => void;
-    onChanged: () => void }> = ({ companyId, list, id, onGo, onEdit, onChanged }) => {
+const Viewer: React.FC<{ companyId: string; list: WorkProcedure[]; id: string; canDelete: boolean; onGo: (id: string | null) => void; onEdit: (p: WorkProcedure) => void;
+    onChanged: () => void }> = ({ companyId, list, id, canDelete, onGo, onEdit, onChanged }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [p, setP] = useState<WorkProcedure | null>(null);
     const [conf, setConf] = useState<WpConfirmation[] | null>(null);
@@ -224,14 +226,12 @@ const Viewer: React.FC<{ companyId: string; list: WorkProcedure[]; id: string; o
                                         נוהל של החברה הראשית «{p.inherited.company}» — חל גם על החברה הזו. עריכה רק{' '}
                                         <RouterLink to={`/portfolio/${p.inherited.company_id}/procedures?open=${p.id}`}>בחברה הראשית</RouterLink>.</Typography>}
                                 </Box>
-                                {p.can_edit && <>
-                                    <Tooltip title="עריכה"><IconButton onClick={() => onEdit(p)} aria-label="עריכה"><EditIcon /></IconButton></Tooltip>
-                                    <Tooltip title="מחיקה"><IconButton color="error" aria-label="מחיקה" onClick={async () => {
-                                        if (!window.confirm(`למחוק את הנוהל «${p.title}»?`)) return;
-                                        try { await api.wpDelete(companyId, p.id); enqueueSnackbar('הנוהל נמחק', { variant: 'success' }); onChanged(); onGo(null); }
-                                        catch (e) { enqueueSnackbar(apiErrorText(e, 'המחיקה נכשלה'), { variant: 'error' }); }
-                                    }}><DeleteIcon /></IconButton></Tooltip>
-                                </>}
+                                {p.can_edit && <Tooltip title="עריכה"><IconButton onClick={() => onEdit(p)} aria-label="עריכה"><EditIcon /></IconButton></Tooltip>}
+                                {canDelete && !p.inherited && <Tooltip title="מחיקה"><IconButton color="error" aria-label="מחיקה" data-testid="wp-delete" onClick={async () => {
+                                    if (!window.confirm(`למחוק את הנוהל «${p.title}»?`)) return;
+                                    try { await api.wpDelete(companyId, p.id); enqueueSnackbar('הנוהל נמחק', { variant: 'success' }); onChanged(); onGo(null); }
+                                    catch (e) { enqueueSnackbar(apiErrorText(e, 'המחיקה נכשלה'), { variant: 'error' }); }
+                                }}><DeleteIcon /></IconButton></Tooltip>}
                             </Box>
                             <Typography variant="caption" color="text.secondary">{p.updated_by ? `עודכן ע״י ${p.updated_by} · ` : ''}{date(p.updated_at)}{p.confirm_due_at ? ` · לאשר עד ${date(p.confirm_due_at)}` : ''}</Typography>
                             <Box sx={{ mt: 2 }}><SmartArticleRenderer content={p.content || ''} /></Box>
@@ -307,7 +307,7 @@ const Viewer: React.FC<{ companyId: string; list: WorkProcedure[]; id: string; o
 
 /* ---------------- the tab ---------------- */
 
-export const WorkProcedures: React.FC<{ companyId: string; canEdit: boolean }> = ({ companyId, canEdit }) => {
+export const WorkProcedures: React.FC<{ companyId: string; canEdit: boolean; canAdd: boolean; canDelete: boolean }> = ({ companyId, canEdit, canAdd, canDelete }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [params, setParams] = useSearchParams();
     const [list, setList] = useState<WorkProcedure[] | null>(null);
@@ -342,16 +342,16 @@ export const WorkProcedures: React.FC<{ companyId: string; canEdit: boolean }> =
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="wp-tab">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
                 <Typography variant="h5" fontWeight={600} sx={{ flex: 1 }}>נהלי עבודה</Typography>
-                {canEdit && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing({ id: null, level: 'critical' })} data-testid="wp-add">הוספת נוהל</Button>}
+                {canAdd && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing({ id: null, level: 'critical' })} data-testid="wp-add">הוספת נוהל</Button>}
             </Box>
             {pending.length > 0 && <Alert severity="warning" sx={{ mb: 2 }} data-testid="wp-pending">
                 {pending.length} נהלים ממתינים לאישור שלך: {pending.map(p => p.title).join(' · ')}</Alert>}
             <DndContext sensors={sensors} collisionDetection={closestCorners} onDragEnd={dragEnd}>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' } }}>
-                    {LEVELS.map(l => <Column key={l.key} level={l.key} items={by[l.key]} canEdit={canEdit} onOpen={p => go(p.id)} onAdd={() => setEditing({ id: null, level: l.key })} />)}
+                    {LEVELS.map(l => <Column key={l.key} level={l.key} items={by[l.key]} canEdit={canEdit} canAdd={canAdd} onOpen={p => go(p.id)} onAdd={() => setEditing({ id: null, level: l.key })} />)}
                 </Box>
             </DndContext>
-            {openId && <Viewer key={openId} companyId={companyId} list={ordered} id={openId} onGo={go} onChanged={load} onEdit={p => setEditing({ id: p.id, level: p.level })} />}
+            {openId && <Viewer key={openId} companyId={companyId} list={ordered} id={openId} canDelete={canDelete} onGo={go} onChanged={load} onEdit={p => setEditing({ id: p.id, level: p.level })} />}
             {editing && <Editor companyId={companyId} id={editing.id} level={editing.level} onClose={() => setEditing(null)}
                 onSaved={p => { setEditing(null); load(); go(p.id); }} />}
         </Box>

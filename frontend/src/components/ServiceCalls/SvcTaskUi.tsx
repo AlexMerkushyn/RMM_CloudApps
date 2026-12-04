@@ -9,7 +9,7 @@
  */
 import React, { useMemo, useRef, useState } from 'react';
 import {
-    Box, Button, ButtonBase, Checkbox, Divider, FormControlLabel, InputAdornment, ListItemButton, Popover, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+    Box, Button, ButtonBase, Checkbox, Chip, Divider, FormControlLabel, InputAdornment, ListItemButton, Popover, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import {
     AlarmOutlined as AlarmIcon, PersonAddAlt1 as AddPersonIcon, PersonOff as NobodyIcon, Search as SearchIcon, ScheduleOutlined as ScheduleIcon, PushPinOutlined as PinIcon,
@@ -141,6 +141,23 @@ export const PersonChip: React.FC<{ value: TaskPerson | null; onChange: (p: Task
             </Tooltip>
             <PeoplePopover anchor={anchor} onClose={() => setAnchor(null)} onPick={p => { onChange(p); setAnchor(null); }} current={value?.id} title="למי המשימה" />
         </>
+    );
+};
+
+/** «עוד אחראים» (owner 2026-12-04): more people the task is also theirs — chips with ✕ and «+ עוד אחראי» (the same people list).
+ *  Without `onChange` it only shows them. The main one (`main`) is never offered here. */
+export const CoAssignees: React.FC<{ value: { id: string; name: string | null }[]; main?: string | null; onChange?: (v: { id: string; name: string | null }[]) => void;
+    busy?: boolean; testid?: string }> = ({ value, main, onChange, busy, testid = 'svc-task-co' }) => {
+    const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+    if (!onChange && !value.length) return null;
+    return (
+        <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center' }} data-testid={testid}>
+            {value.map(p => <Chip key={p.id} size="small" avatar={<Box component="span" sx={{ display: 'inline-flex' }}><Avatar name={p.name || '?'} size={20} /></Box>}
+                label={p.name || '…'} onDelete={onChange && !busy ? () => onChange(value.filter(x => x.id !== p.id)) : undefined} data-testid="svc-task-co-person" />)}
+            {onChange && <Button size="small" disabled={busy} onClick={e => setAnchor(e.currentTarget)} data-testid={`${testid}-add`} sx={{ borderRadius: '14px', height: 28 }}>+ עוד אחראי</Button>}
+            {onChange && <PeoplePopover anchor={anchor} onClose={() => setAnchor(null)} title="עוד אחראי למשימה"
+                onPick={p => { setAnchor(null); if (p && p.id !== main && !value.some(x => x.id === p.id)) onChange([...value, { id: p.id, name: p.name }]); }} />}
+        </Box>
     );
 };
 

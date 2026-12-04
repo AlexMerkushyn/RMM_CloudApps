@@ -22,7 +22,7 @@ import { api } from '../../api/client';
 import type { SvcDueMode, SvcTask, SvcTaskCheck, SvcTaskDetail, SvcTaskStatus } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 import { CancelDialog, ChecklistEditor, ResolveDialog, TaskFormDialog, TaskRow } from './SvcTaskParts';
-import { AssigneeButton, DueLabel, DuePicker, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
+import { AssigneeButton, CoAssignees, DueLabel, DuePicker, MiniProgress, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
 import { DocLink, TextLink } from './SvcDocLink';
 import { Avatar, BoardSeg, Pill } from './SvcBoardUi';
 import { useAuth } from '../../contexts/AuthContext';
@@ -244,6 +244,10 @@ export const TaskDetailDialog: React.FC<{ id: number; onClose: () => void; onCha
                         <Prop label="למי" testid="svc-task-detail-who">
                             <AssigneeButton k={d} can={d.can} onChanged={changed} testid="svc-task-detail-assignee" />
                         </Prop>
+                        {(open && d.can || (d.co_assignees || []).length > 0) && <Prop label="עוד אחראים" testid="svc-task-detail-co">
+                            <CoAssignees value={d.co_assignees || []} main={d.assigned_id} busy={busy}
+                                onChange={open && d.can ? v => run(() => api.svcTaskEdit(d.id, { co_assignee_ids: v.map(x => x.id) })) : undefined} />
+                        </Prop>}
                         {open && f?.kanban && statuses && <Prop label="עמודה">
                             <ToggleButtonGroup size="small" exclusive fullWidth value={d.status} disabled={!can || busy} data-testid="svc-task-detail-status"
                                 onChange={(_, v: SvcTaskStatus | null) => { if (v && v !== d.status) run(() => api.svcTaskEdit(d.id, { status: v })); }}

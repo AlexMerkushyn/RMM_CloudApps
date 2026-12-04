@@ -981,6 +981,24 @@ const TaskEscalationPanel: React.FC<TaskPartProps> = ({ tk, put, people, canWrit
     );
 };
 
+/** «מייל למי שקיבל משימה» (owner 2026-12-04; backend task_mail.py) — off by default */
+const TaskMailPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
+    const ml = tk.mail || { enabled: false, recurring: false };
+    const setMl = (part: Partial<NonNullable<SvcTaskOptions['mail']>>) => put({ mail: { ...ml, ...part } });
+    return (
+        <Panel title="מייל למי שקיבל משימה" testid="svc-task-mail" actions={
+            <FormControlLabel disabled={!canWrite} data-testid="svc-task-mail-enabled" label={ml.enabled ? 'פעיל' : 'כבוי'}
+                control={<Switch checked={ml.enabled} onChange={e => setMl({ enabled: e.target.checked })} />} />}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                כשמישהו מוסר משימה לעובד — משימה חדשה, שינוי «למי», «עוד אחראים» או תת-משימה — העובד מקבל מייל עם המשימה, הקריאה / הלקוח, המועד וקישור.
+                לא נשלח למי שמסר את המשימה לעצמו. דרך שרת הדואר היוצא של המערכת.
+            </Typography>
+            <FormControlLabel disabled={!canWrite || !ml.enabled} data-testid="svc-task-mail-recurring" label="גם משימות שנוצרות ממשימה חוזרת"
+                control={<Switch size="small" checked={ml.recurring} onChange={e => setMl({ recurring: e.target.checked })} />} />
+        </Panel>
+    );
+};
+
 /** «תזכורת בתאריך ובשעה» (owner 2026-11-28, 3rd round; backend task_reminders.py): who gets the pop-up of a task / ticket with nobody,
  *  how many days an unconfirmed one keeps popping up. The switch itself is in «חלקי המודול». */
 const TaskRemindersPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
@@ -1042,6 +1060,7 @@ export const SvcTasksPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
             <TaskRemindersPanel {...part} />
             <TaskDigestPanel {...part} />
             <TaskEscalationPanel {...part} />
+            <TaskMailPanel {...part} />
             <TaskTemplatesPanel key={String(tk.features.templates)} canWrite={canWrite} />
         </Box>
     );

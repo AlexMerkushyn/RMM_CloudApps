@@ -180,7 +180,11 @@ export interface User {
 }
 /** «משימות»: what a person sets on a task */
 export interface SvcTaskIn { title: string; description?: string | null; assignee_id?: string | null; due_at?: string | null; priority?: string;
-    status?: string; checklist?: (string | { id?: string; text: string; done?: boolean })[]; parent_id?: number | null; due_mode?: SvcDueMode }
+    status?: string; checklist?: (string | { id?: string; text: string; done?: boolean })[]; parent_id?: number | null; due_mode?: SvcDueMode;
+    /** «עוד אחראים» — the whole list (owner 2026-12-04) */
+    co_assignee_ids?: string[];
+    /** sub-tasks made with a new task, each with its people (owner 2026-12-04) */
+    subtasks?: { title: string; assignee_id?: string | null; co_assignee_ids?: string[]; due_at?: string | null; due_mode?: SvcDueMode }[] }
 export interface ProfileIn { full_name?: string; email?: string; phone?: string; city?: string; address?: string; gender?: string; avatar?: string }
 /** «חתימה למיילים» in «הפרופיל שלי» (owner 2026-11-28): `image` a data URI, `preview` the ready HTML (an e-mail gets the picture inline) */
 export interface MailSignature { text: string; image: string | null; image_place: string; places: Record<string, string>; set: boolean; preview: string }

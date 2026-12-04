@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
+from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -86,7 +87,7 @@ async def duty_id(db: AsyncSession):
 def mine_cond(user_id, duty):
     """SQL: the task is `user_id`'s — assigned, or following the ticket he has, or (the manager of the day) following the manager /
     a ticket nobody has. Needs the outer join to SvcTicket."""
-    conds = [SvcTask.assignee_id == user_id,
+    conds = [SvcTask.assignee_id == user_id, SvcTask.co_assignees.any(user_id),       # «עוד אחראים» (owner 2026-12-04)
              and_(SvcTask.assignee_id.is_(None), SvcTask.follow == "owner", SvcTicket.owner_id == user_id)]
     if duty is not None and duty == user_id:
         conds.append(and_(SvcTask.assignee_id.is_(None), or_(SvcTask.follow == "manager",
@@ -119,7 +120,7 @@ async def may_act(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: Us
     from app.dependencies import user_can
     from app.services.service_calls.manager import is_manager
     who, _ = effective(k, t, await duty_id(db))
-    if user.id in (who, k.created_by) or (t is not None and t.owner_id == user.id):
+    if user.id in (who, k.created_by) or user.id in (k.co_assignees or []) or (t is not None and t.owner_id == user.id):
         return True
     if user_can(user, "service_calls.work", "write") and (who is None or await is_manager(db, user)):
         return True
@@ -192,10 +193,30 @@ def clean_checklist(items, user: Optional[User] = None, before: Optional[list] =
     return out
 
 
+CO_MAX = 10          # «עוד אחראים» on one task
+
+
+async def co_list(db: AsyncSession, ids, main=None) -> list:
+    """«עוד אחראים» (owner 2026-12-04): active users only, each once, never the main assignee, ≤ CO_MAX."""
+    out: list = []
+    for i in ids or []:
+        u = await _assignee(db, i)
+        if u is not None and u.id != main and u.id not in out:
+            out.append(u.id)
+    if len(out) > CO_MAX:
+        raise ActionError(422, f"עד {CO_MAX} אחראים נוספים למשימה")
+    return out
+
+
+async def _co_names(db: AsyncSession, ids) -> str:
+    names = await _names(db, ids)
+    return ", ".join(names.get(i, "") for i in ids)
+
+
 async def create(db: AsyncSession, user: User, title: str, description: Optional[str] = None, assignee_id=None,
                  due_at: Optional[datetime] = None, priority: str = "normal", ticket: Optional[SvcTicket] = None, company_id=None,
                  parent: Optional[SvcTask] = None, checklist: Optional[list] = None, kind: str = "manual", status: str = "new",
-                 commit: bool = True, due_mode: str = "by") -> SvcTask:
+                 commit: bool = True, due_mode: str = "by", co_assignee_ids=None) -> SvcTask:
     """A task made on the tasks page / the ticket card / a template / a recurring task: any active user of the portal may get it
     (owner 2026-11-28); a ticket and / or a company optional; `parent` makes it a sub-task (it takes the parent's ticket / company)."""
     title, text = _clean(title, description)
@@ -205,6 +226,9 @@ async def create(db: AsyncSession, user: User, title: str, description: Optional
         raise ActionError(422, "עמודה לא מוכרת")
     due_mode = check_mode(due_mode, due_at)
     who = await _assignee(db, assignee_id)
+    co = await co_list(db, co_assignee_ids, who.id if who else None)
+    if who is None and co:                 # «עוד אחראים» without a main one — the first is the main one
+        who, co = await db.get(User, co[0]), co[1:]
     if company_id and await db.get(Company, company_id) is None:
         raise ActionError(422, "החברה לא נמצאה")
     if parent is not None:
@@ -215,15 +239,26 @@ async def create(db: AsyncSession, user: User, title: str, description: Optional
     k = SvcTask(kind=kind, title=title, description=text, assignee_id=who.id if who else None, due_at=due_at, priority=priority,
                 ticket_id=ticket.id if ticket else None, company_id=(ticket.company_id if ticket else None) or company_id,
                 created_by=user.id if user else None, parent_id=parent.id if parent is not None else None, status=status,
-                checklist=clean_checklist(checklist or [], user), last_activity_at=_now(), due_mode=due_mode)
+                checklist=clean_checklist(checklist or [], user), last_activity_at=_now(), due_mode=due_mode, co_assignees=co)
     db.add(k)
     await db.flush()
     await fixed_popup(db, k, user)
     _event(db, k, user, "task_add", {**({"to": who.username} if who else {})})
-    history(db, k, user, "נוצרה" + (f" ונמסרה ל{who.full_name or who.username}" if who else ""))
+    history(db, k, user, "נוצרה" + (f" ונמסרה ל{who.full_name or who.username}" if who else "")
+            + (f" · עוד אחראים: {await _co_names(db, co)}" if co else ""))
     if commit:
         await db.commit()
+        await notify(db, k, [who.id if who else None, *co], user)
     return k
+
+
+async def notify(db: AsyncSession, k: SvcTask, ids, by: Optional[User]) -> None:
+    """«מייל למי שקיבל משימה» (task_mail.py) — after the change is saved; never fails it."""
+    from app.services.service_calls import task_mail
+    try:
+        await task_mail.assigned(db, k, [i for i in ids if i], by)
+    except Exception:  # noqa: BLE001 — an e-mail problem never undoes the task
+        logging.getLogger(__name__).exception("task %s: assignment e-mail", k.id)
 
 
 async def edit(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User, data: dict) -> SvcTask:
@@ -238,6 +273,7 @@ async def edit(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User,
         if text != k.description:
             history(db, k, user, "התיאור שונה")
         k.title, k.description = title, text
+    given: list = []                      # who gets the task now — «מייל למי שקיבל משימה»
     if "assignee_id" in data:
         who = await _assignee(db, data["assignee_id"])
         before = k.assignee_id
@@ -246,6 +282,19 @@ async def edit(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User,
             k.follow = "" if who else k.follow
             _event(db, k, user, "task_assign", {"to": who.username if who else ""})
             history(db, k, user, f"נמסרה ל{who.full_name or who.username}" if who else "הוסר האחראי")
+            if who and who.id not in (k.co_assignees or []):
+                given.append(who.id)
+        if k.assignee_id in (k.co_assignees or []):          # the main one is never also «עוד»
+            k.co_assignees = [i for i in k.co_assignees if i != k.assignee_id]
+    if "co_assignee_ids" in data:
+        before = list(k.co_assignees or [])
+        co = await co_list(db, data["co_assignee_ids"], k.assignee_id)
+        if co != before:
+            k.co_assignees = co
+            history(db, k, user, f"עוד אחראים: {await _co_names(db, co)}" if co else "הוסרו האחראים הנוספים")
+            given += [i for i in co if i not in before]
+    if k.assignee_id is None and k.co_assignees:        # the main one removed — the first of «עוד אחראים» is the main one now
+        k.assignee_id, k.co_assignees, k.follow = k.co_assignees[0], list(k.co_assignees[1:]), ""
     if "due_at" in data or "due_mode" in data:
         due = data["due_at"] if "due_at" in data else k.due_at
         mode = check_mode(data.get("due_mode", k.due_mode), due)
@@ -272,6 +321,8 @@ async def edit(db: AsyncSession, k: SvcTask, t: Optional[SvcTicket], user: User,
         k.checklist = clean_checklist(data["checklist"], user, k.checklist)
         k.last_activity_at = _now()
     await db.commit()
+    if given:
+        await notify(db, k, given, user)
     return k
 
 
@@ -648,6 +699,7 @@ def row(k: SvcTask, t: Optional[SvcTicket], cname: Optional[str], names: dict, w
             "id": k.id, "kind": k.kind, "kind_label": KINDS.get(k.kind, k.kind), "auto": k.kind in AUTO_KINDS, "title": k.title,
             "description": k.description, "priority": k.priority, "due_at": _iso(k.due_at), "late": bool(k.due_at and not k.done_at and k.due_at < now),
             "assignee_id": str(who) if who else None, "assignee": names.get(who), "assignee_how": how, "assigned_id": str(k.assignee_id) if k.assignee_id else None,
+            "co_assignees": [{"id": str(i), "name": names.get(i)} for i in (k.co_assignees or [])],      # names: `decorate`
             "created_by": names.get(k.created_by) or ("המערכת" if k.kind in AUTO_KINDS else None), "created_at": _iso(k.created_at),
             "done_at": _iso(k.done_at), "done_by": names.get(k.done_by_id) or k.done_by, "outcome": k.outcome, "outcome_label": OUTCOMES.get(k.outcome or ""),
             "resolution": k.resolution, "required": k.required, "company": cname, "company_id": str(k.company_id) if k.company_id else None,
@@ -660,6 +712,12 @@ async def decorate(db: AsyncSession, items: list) -> list:
     """Rows → + `reminder` (the one still to come) and `parent` ({id, title} of a sub-task's main task) — two queries for all."""
     from app.services.service_calls import task_reminders
     rems = await task_reminders.active_for(db, [x["id"] for x in items])
+    co = {c["id"] for x in items for c in x.get("co_assignees") or [] if not c.get("name")}
+    if co:
+        cn = {str(i): n for i, n in (await _names(db, [UUID(c) for c in co])).items()}
+        for x in items:
+            for c in x.get("co_assignees") or []:
+                c["name"] = c["name"] or cn.get(c["id"])
     pids = {x["parent_id"] for x in items if x.get("parent_id")}
     titles = {k.id: k.title for k in (await db.execute(select(SvcTask).where(SvcTask.id.in_(pids)))).scalars()} if pids else {}
     for x in items:

@@ -1,7 +1,8 @@
 """
 «נהלי עבודה» (routers/work_procedures.py, docs/WORK_PROCEDURES.md, owner 2026-10-21): three levels, rich text, «read,
 understand and approve» for chosen users with a due date and a quiz whose answers never reach who takes it; permission
-portfolio.work_procedures (read / write). Temporary companies / users «rbactest_wp…»; e-mails are recorded, never sent.
+portfolio.work_procedures (read / write); adding and deleting have their own permissions portfolio.work_procedures_add /
+portfolio.work_procedures_delete (owner 2026-12-04). Temporary companies / users «rbactest_wp…»; e-mails are recorded, never sent.
 """
 import pytest
 from sqlalchemy import delete, select, text
@@ -21,8 +22,12 @@ async def _setup():
         c = Company(name=PREFIX + "_c", slug=PREFIX + "_c")
         db.add(c)
         tokens, ids = {}, {}
-        for n, perms in (("writer", {"portfolio.work_procedures": "write"}), ("reader", {"portfolio.work_procedures": "read"}),
-                         ("none", {"portfolio.kb": "read"})):
+        wp = "portfolio.work_procedures"
+        for n, perms in (("writer", {wp: "write", wp + "_add": "write", wp + "_delete": "write"}), ("reader", {wp: "read"}),
+                         ("none", {"portfolio.kb": "read"}),
+                         # owner 2026-12-04: write alone neither adds nor deletes; add / delete work on top of read
+                         ("editor", {wp: "write"}), ("adder", {wp: "read", wp + "_add": "write"}),
+                         ("deleter", {wp: "read", wp + "_delete": "write"}), ("add_only", {wp + "_add": "write", wp + "_delete": "write"})):
             g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
             db.add(g)
             await db.flush()
@@ -172,3 +177,32 @@ def test_main_company_procedures_shown_in_children(ctx, monkeypatch):
     assert client.put(f"/api/companies/{child}/work-procedures/order", headers=h["writer"],
                       json=[{"id": own["id"], "level": "important", "order": 1}]).status_code == 200
     assert client.get(f"/api/companies/{main}/work-procedures/{pid}", headers=h["writer"]).json()["title"] == "נוהל של הראשית"
+
+
+def test_add_and_delete_are_own_permissions(ctx, monkeypatch):
+    """Owner 2026-12-04: «הוספת נהלי עבודה» and «מחיקת נהלי עבודה» are separate from «נהלי עבודה» write (which still edits)."""
+    client, cid, h, ids = ctx
+    import app.routers.internal_kms as kms
+
+    async def fake_mail(db, to, subject, html):
+        return None
+    monkeypatch.setattr(kms, "_mail", fake_mail)
+    base = f"/api/companies/{cid}/work-procedures"
+    # write without add: no new procedure; add without read of the tab: none either
+    assert client.post(base, headers=h["editor"], json={"title": "בלי הוספה"}).status_code == 403
+    assert client.post(base, headers=h["add_only"], json={"title": "בלי צפייה"}).status_code == 403
+    # add on top of read: adds (and may pick who approves), but does not edit — that stays write
+    assert client.get("/api/work-procedures/assignable-users", headers=h["adder"]).status_code == 200
+    assert client.get("/api/work-procedures/assignable-users", headers=h["deleter"]).status_code == 403
+    r = client.post(base, headers=h["adder"], json={"level": "other", "title": "נוהל מהמוסיף", "assignees": [ids["reader"]]})
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    assert r.json()["can_edit"] is False
+    assert [c["user_id"] for c in client.get(f"{base}/{pid}/confirmations", headers=h["editor"]).json()] == [ids["reader"]]
+    assert client.put(f"{base}/{pid}", headers=h["adder"], json={"title": "x"}).status_code == 403
+    assert client.put(f"{base}/{pid}", headers=h["editor"], json={"title": "נוהל ערוך"}).status_code == 200
+    # delete: write alone, add or delete without read of the tab cannot; delete on top of read can
+    for n in ("editor", "adder", "add_only", "reader"):
+        assert client.delete(f"{base}/{pid}", headers=h[n]).status_code == 403, n
+    assert client.delete(f"{base}/{pid}", headers=h["deleter"]).status_code == 200
+    assert all(x["id"] != pid for x in client.get(base, headers=h["reader"]).json())

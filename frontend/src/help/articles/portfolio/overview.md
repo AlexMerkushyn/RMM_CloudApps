@@ -36,7 +36,7 @@ link: /portfolio
 | לשונית | מה יש בה | הרשאה | מדריך |
 |---|---|---|---|
 | «בית» | פרטי החברה, אנשי קשר, שדות, פתקים | «דף הבית של החברה» (`portfolio.home`) / «פתקים» | [דף הבית](/help/portfolio/home) |
-| «נהלי עבודה» | נהלים קריטיים / חשובים / נוספים, אישורי קריאה | «נהלי עבודה» (`portfolio.work_procedures`) | [נהלי עבודה](/help/portfolio/work-procedures) |
+| «נהלי עבודה» | נהלים קריטיים / חשובים / נוספים, אישורי קריאה | «נהלי עבודה» (`portfolio.work_procedures`); הוספה ומחיקה — «הוספת נהלי עבודה» / «מחיקת נהלי עבודה» | [נהלי עבודה](/help/portfolio/work-procedures) |
 | «עובדים» | העובדים ואנשי הקשר, סנכרון עם Priority | «עובדים» (`portfolio.employees`) | [עובדים](/help/employees/overview) |
 | «מאגר מידע» | מאמרים, תיקיות, קבצים | «מאגר מידע» (`portfolio.kb`) | [מאגר המידע של החברה](/help/knowledge/company-kb) |
 | «מפת רשת» | מפת הרשת של הלקוח | «מפת רשת» (`portfolio.network_map`) | [מפת רשת](/help/portfolio/network-map) |

@@ -356,7 +356,9 @@ export const PortfolioPage = () => {
                             <ErrorBoundary>
                                 {currentPath === 'home' && visibleTabs.some(t => t.path === 'home') && <CompanyHome key={id} companyId={id} onUpdate={loadCompanies} />}
                                 {currentPath === 'procedures' && visibleTabs.some(t => t.path === 'procedures') && (
-                                    <WorkProcedures key={id} companyId={id} canEdit={checkPermission(user, 'portfolio.work_procedures', 'write')} />
+                                    <WorkProcedures key={id} companyId={id} canEdit={checkPermission(user, 'portfolio.work_procedures', 'write')}
+                                        canAdd={checkPermission(user, 'portfolio.work_procedures_add', 'write')}
+                                        canDelete={checkPermission(user, 'portfolio.work_procedures_delete', 'write')} />
                                 )}
                                 {currentPath === 'employees' && isModuleEnabled('employees') && (
                                     <PermissionGuard module="portfolio.employees">

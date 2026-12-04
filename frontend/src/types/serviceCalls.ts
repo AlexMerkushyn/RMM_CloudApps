@@ -71,7 +71,8 @@ export interface SvcTicketRow {
 export interface SvcWaitReturned { at: string; reason: string | null; reason_label: string | null; since: string | null; until: string | null; owner_id: string | null; owner: string | null; hours: number }
 /** «שליחת מייל ללקוח» in «המתנה» (owner 2026-12-01): for which reasons, ticked from the start, the default template, the contact's e-mail, why not */
 export interface SvcWaitMail { enabled: boolean; reasons: string[]; checked: boolean; template_id: number | null; to: string | null; why: string | null }
-export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null; files?: { id: number; name: string; size: number; send_state: string | null; send_error: string | null }[] }
+export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; mine?: boolean; send_state: string | null; send_error: string | null; files?: { id: number; name: string; size: number; send_state: string | null; send_error: string | null }[];
+    mail?: { to: string | null; state: string | null; error: string | null } | null }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
 export interface SvcTicketList {
     total: number; page: number; page_size: number; rows: SvcTicketRow[]; by_state: Record<string, number>;
@@ -167,7 +168,7 @@ export interface SvcPresence {
     place: string | null; place_label: string | null; since: string | null; note: string | null; connection: 'online' | 'idle' | 'offline';
     stale_shift: boolean; onsite_long: boolean;
 }
-export interface SvcPresenceTeam { me: SvcPresence; team: SvcPresence[]; statuses: Record<string, string>; places: Record<string, string>; is_manager: boolean }
+export interface SvcPresenceTeam { me: SvcPresence; team: SvcPresence[]; statuses: Record<string, string>; places: Record<string, string>; is_manager: boolean; can_fix_presence?: boolean }
 export interface SvcPresenceIn { shift?: 'start' | 'end'; status?: string; place?: string; note?: string; reason?: string }
 export interface SvcPresenceEvent { at: string; kind: string; before: string | null; after: string | null; source: string; by: string | null; reason: string | null }
 export interface SvcTv {
@@ -208,6 +209,8 @@ export interface SvcTask {
     escalated_at: string | null; recurrence_id: number | null; link: { to: string; label: string } | null;
     /** 3rd round: the reminder still to come, a sub-task's main task, a main task's sub-tasks (the list only) */
     reminder?: SvcReminderRef | null; parent?: { id: number; title: string } | null; children?: SvcTask[]; due_mode?: SvcDueMode;
+    /** «עוד אחראים» (owner 2026-12-04) */
+    co_assignees?: { id: string; name: string | null }[];
 }
 export type SvcTaskScope = 'mine' | 'open' | 'nobody' | 'created' | 'late' | 'archive';
 export interface SvcTaskList {
@@ -251,6 +254,8 @@ export interface SvcTaskOptions {
     digest: { enabled: boolean; hour: number; days: number[]; late: boolean; today: boolean; new: boolean; skip_empty: boolean };
     escalation: { enabled: boolean; hours: number; to: string; reassign: boolean; email: boolean };
     reminders?: { nobody: 'all' | 'manager'; days: number };
+    /** «מייל למי שקיבל משימה» (owner 2026-12-04) */
+    mail?: { enabled: boolean; recurring: boolean };
 }
 export interface SvcTemplateRow { id: number; title: string; body: string; active: boolean; updated_by: string | null }
 export interface SvcMyDay {
@@ -262,14 +267,14 @@ export interface SvcMyDay {
     transfers: { id: number; docno: string; details: string | null; company: string | null; from: string | null; reason: string }[];
 }
 export interface SvcMyTimer { running: boolean; docno?: string | null; details?: string | null; started_at?: string; id?: number }
-export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; tag?: string; sort?: string; dir?: 'asc' | 'desc'; page?: number; page_size?: number }
+export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; tag?: string; owners?: string; sort?: string; dir?: 'asc' | 'desc'; page?: number; page_size?: number }
 /** a hand-over with acceptance (stage 2e) */
 export interface SvcTransferRow {
     id: number; from: string | null; to: string | null; reason: string; checked: string | null; next_step: string | null; customer_due: string | null;
     state: string; created_at: string | null; answer: string | null; can_accept: boolean; can_cancel: boolean;
 }
 export interface SvcTransferIn { user_id: string; reason: string; checked?: string; next_step?: string; customer_due?: string }
-export interface SvcViewQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean; tag?: string }
+export interface SvcViewQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean; tag?: string; owners?: string[] }
 export interface SvcViews { can_share: boolean; views: { id: number; name: string; query: SvcViewQuery; shared: boolean; mine: boolean; by: string | null; can_delete: boolean }[] }
 export interface SvcBulkResult { action: string; dry_run: boolean; ok: number; skipped: number; rows: { docno: string; ok: boolean; text: string }[] }
 /** checklists and «פעולות מוכנות» (stage 2f) */

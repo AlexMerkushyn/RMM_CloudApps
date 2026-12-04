@@ -36,7 +36,7 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
     const [details, setDetails] = useState(false);
     const body = useRef<HTMLDivElement>(null);
     const { t, err, reload, onCard, fast } = useSvcTicket(docno, onChanged);     // reads itself again (owner 2026-11-23)
-    const tm = useTabAndMode(() => setTimeout(() => body.current?.scrollTo({ top: body.current.scrollHeight, behavior: 'smooth' }), 80));
+    const tm = useTabAndMode(docno, () => setTimeout(() => body.current?.scrollTo({ top: body.current.scrollHeight, behavior: 'smooth' }), 80));
     const ready = t && t.docno === docno;
     return (
         <Box sx={{ width: docked ? '100%' : { xs: '100vw', sm: 540 }, height: '100%', display: 'flex', flexDirection: 'column' }} data-testid="svc-peek" data-docked={docked ? '1' : '0'}>
@@ -83,7 +83,7 @@ export const TicketPeek: React.FC<{ docno: string; onClose: () => void; onChange
                     <TicketTabs t={t} onCard={onCard} reload={reload} pad={{ px: 2 }} tab={tm.tab} onTab={tm.onTab} procTab />
                 </>}
             </Box>
-            {ready && t.can_work && <Box sx={{ flexShrink: 0 }}><TicketComposer t={t} mode={tm.mode} onMode={tm.onMode} onCard={onCard} onSent={tm.onSent} footer /></Box>}
+            {ready && t.can_work && <Box sx={{ flexShrink: 0 }}><TicketComposer key={t.docno} t={t} mode={tm.mode} onMode={tm.onMode} onCard={onCard} onSent={tm.onSent} footer /></Box>}
         </Box>
     );
 };

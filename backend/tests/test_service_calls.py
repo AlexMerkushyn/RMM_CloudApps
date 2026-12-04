@@ -4584,3 +4584,136 @@ def test_duplicate_presence_right_and_new_messages(env, monkeypatch):
     assert c.post("/api/service-calls/tickets/SVT26000923/take", headers=h["worker"], json={"version": get("SVT26000923")["version"]}).status_code == 200
     docs, replied = order(sort="docno", dir="desc")
     assert not replied["SVT26000923"] and docs[0] != "SVT26000923"                                # a technician acted
+
+
+def test_owner_2026_12_04_second_round(env, monkeypatch):
+    """Owner 2026-12-04, 2nd round: (2) «בעבודה עכשיו» tells who may fix someone else's presence (`can_fix_presence`); (4) a reply that
+    also went by e-mail is marked on its message; (7) the queue's «מטפל» filter — several people and «ללא מטפל»; (8) the search finds a
+    ticket by its customer as «תיק לקוח» does — a tag / a field of «דף הבית» and a linked domain; (9–11) a task of several people, sub-tasks
+    made with it, and the e-mail to whom a task was given (off by default, never to who gave it)."""
+    import uuid as _uuid
+    from app.models.domain import Domain
+    from app.models.employee import Employee
+    from app.models.service_calls import SvcTask
+    from app.routers import service_calls as router
+    from app.services import system_mail
+    from app.services.service_calls import company_search, notices, task_digest
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for d in ("SVT26000931", "SVT26000932", "SVT26000933"):
+        fake.put(d, STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="סבב שני " + d[-1], NAME="יעל", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda d: c.get(f"/api/service-calls/tickets/{d}", headers=h["worker"]).json()   # noqa: E731
+    # ---- (2) «בעבודה עכשיו»
+    assert c.get("/api/service-calls/presence", headers=h["presencer"]).json()["can_fix_presence"] is True
+    assert c.get("/api/service-calls/presence", headers=h["worker"]).json()["can_fix_presence"] is False
+    # ---- (7) «מטפל»: several people, «ללא מטפל»
+    assert c.post("/api/service-calls/tickets/SVT26000931/take", headers=h["worker"], json={"version": get("SVT26000931")["version"]}).status_code == 200
+    assert c.post("/api/service-calls/tickets/SVT26000932/take", headers=h["other"], json={"version": get("SVT26000932")["version"]}).status_code == 200
+
+    def docs(**params):
+        return sorted(r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT2600093", **params}).json()["rows"])
+    assert docs(owners=u["worker"]) == ["SVT26000931"]
+    assert docs(owners=f"{u['worker']},{u['other']}") == ["SVT26000931", "SVT26000932"]
+    assert docs(owners="none") == ["SVT26000933"]
+    assert docs(owners=f"none,{u['other']}") == ["SVT26000932", "SVT26000933"]
+    assert len(docs(owners="garbage")) == 3                                                  # nothing valid → no filter
+    from app.services.service_calls.queue import normalize_view
+    assert normalize_view({"owners": [u["worker"], "none", "x"]})["owners"] == [u["worker"], "none"]
+    # ---- (8) the search finds the customer by a tag / a «דף הבית» field / its domain
+    tag, field, host = "svttag" + _uuid.uuid4().hex[:6], "svtfield" + _uuid.uuid4().hex[:6], f"svt-{_uuid.uuid4().hex[:6]}.example"
+
+    async def mark(on: bool):
+        async with AsyncSessionLocal() as db:
+            co = await db.get(Company, uuid_of(env.cid))
+            pd = dict(co.portfolio_data or {})
+            if on:
+                pd["tags"] = [*(pd.get("tags") or []), tag]
+                pd["general"] = [*(pd.get("general") or []), {"label": "שרת", "value": field}]
+                db.add(Domain(url=host, company_id=co.id))
+            else:
+                pd["tags"] = [x for x in pd.get("tags") or [] if x != tag]
+                pd["general"] = [x for x in pd.get("general") or [] if x.get("value") != field]
+                await db.execute(delete(Domain).where(Domain.url == host))
+            co.portfolio_data = pd
+            await db.commit()
+        company_search.forget()
+    search = lambda q: sorted(r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": q, "state": ""}).json()["rows"]  # noqa: E731
+                              if r["docno"].startswith("SVT2600093"))
+    c.portal.call(mark, True)
+    try:
+        for q in (tag, field.upper(), host):
+            assert search(q) == ["SVT26000931", "SVT26000932", "SVT26000933"], q
+    finally:
+        c.portal.call(mark, False)
+    assert search(tag) == []
+    assert company_search.portfolio_text({"sections": [{"title": "רשת", "fields": [{"label": "IP", "value": "10.0.0.1"}],
+                                                        "contacts": [{"name": "רון", "email": "Ron@X.example"}]}]}).count("ron@x.example") == 1
+    # ---- (4) a reply that also went by e-mail is marked on its message
+    mails: list = []
+
+    async def fake_deliver(db, to, subject, html_body, reply_to, files, inline=None):
+        mails.append(to)
+    monkeypatch.setattr(notices, "_deliver_reply", fake_deliver)
+    monkeypatch.setattr(system_mail, "is_server", lambda cfg: True)
+
+    async def mailbox(db):
+        return "support@cloudapps.example"
+    monkeypatch.setattr(notices, "m2p_mailbox", mailbox)
+
+    async def tie():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000931"))).scalars().one()
+            e = Employee(company_id=uuid_of(env.cid), full_name="יעל סבב שני", email="yael2@customer.example")
+            db.add(e)
+            await db.flush()
+            t.employee_id = e.id
+            await db.commit()
+    c.portal.call(tie)
+    url = "/api/service-calls/tickets/SVT26000931/reply"
+    c.post(url, headers=h["worker"], json={"text": "בלי מייל"})
+    r = c.post(url, headers=h["worker"], json={"text": "גם במייל", "email": True}).json()
+    by_text = {m["text"]: m for m in r["messages"]}
+    assert by_text["גם במייל"]["mail"] == {"to": "yael2@customer.example", "state": "sent", "error": None} and by_text["בלי מייל"]["mail"] is None
+    assert mails == ["yael2@customer.example"]
+    # ---- (9–11) tasks: several people, sub-tasks with the task, the e-mail
+    T = "/api/service-calls/tasks"
+    sent: list = []
+
+    async def fake_send(db, to, subject, body):
+        sent.append((to, subject, body))
+        return True, None
+    monkeypatch.setattr(task_digest, "_send", fake_send)
+    body = {"title": "SVT משימה של כמה", "assignee_id": u["other"], "co_assignee_ids": [u["lead"], u["other"], u["lead"]],
+            "subtasks": [{"title": "SVT חלק א", "assignee_id": u["lead"]}, {"title": "SVT חלק ב", "co_assignee_ids": [u["worker"], u["other"]]},
+                         {"title": "  "}]}
+    k = c.post(T, headers=h["worker"], json=body).json()
+    assert [x["id"] for x in k["co_assignees"]] == [u["lead"]] and k["co_assignees"][0]["name"] and k["subtasks"] == 2
+    assert sent == []                                                                        # off by default
+    detail = c.get(f"{T}/{k['id']}", headers=h["worker"]).json()
+    subs = {s["title"]: s for s in detail["subtasks_list"]}
+    assert subs["SVT חלק א"]["assigned_id"] == u["lead"]
+    assert subs["SVT חלק ב"]["assigned_id"] == u["worker"] and [x["id"] for x in subs["SVT חלק ב"]["co_assignees"]] == [u["other"]]   # the first is the main one
+    assert any(x["id"] == k["id"] for x in c.get(T, headers=h["lead"], params={"scope": "mine"}).json()["items"])     # «שלי» for «עוד אחראי»
+    # all or nothing: a bad sub-task leaves no task behind
+    bad = c.post(T, headers=h["worker"], json={"title": "SVT לא תישמר", "subtasks": [{"title": "x", "assignee_id": str(_uuid.uuid4())}]})
+    assert bad.status_code == 422
+
+    async def count(title):
+        async with AsyncSessionLocal() as db:
+            return len((await db.execute(select(SvcTask).where(SvcTask.title == title))).scalars().all())
+    assert c.portal.call(count, "SVT לא תישמר") == 0
+    # «עוד אחראי» may act; the e-mail goes only to whom it was given now, never to who gave it
+    assert c.put(f"{T}/{k['id']}", headers=h["presencer"], json={"priority": "high"}).status_code == 403     # not his (yet)
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"mail": {"enabled": True, "nope": 1}}}}).status_code == 200
+    r = c.put(f"{T}/{k['id']}", headers=h["worker"], json={"co_assignee_ids": [u["lead"], u["worker"], u["presencer"]]}).json()
+    assert [x["id"] for x in r["co_assignees"]] == [u["lead"], u["worker"], u["presencer"]]
+    assert len(sent) == 1 and f"{PREFIX}_presencer" in sent[0][0] and "SVT משימה של כמה" in sent[0][1] + sent[0][2]
+    assert c.put(f"{T}/{k['id']}", headers=h["presencer"], json={"priority": "normal"}).status_code == 200      # «עוד אחראי» may act
+    c.post(T, headers=h["worker"], json={"title": "SVT לעצמי", "assignee_id": u["worker"], "subtasks": [{"title": "SVT לליד", "assignee_id": u["lead"]}]})
+    assert len(sent) == 2 and f"{PREFIX}_lead" in sent[1][0] and "SVT לליד" in sent[1][1]
+    r = c.put(f"{T}/{k['id']}", headers=h["worker"], json={"assignee_id": None}).json()                # the main one gone → the first «עוד»
+    assert r["assigned_id"] == u["lead"] and [x["id"] for x in r["co_assignees"]] == [u["worker"], u["presencer"]]
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"mail": {"enabled": False}}}})

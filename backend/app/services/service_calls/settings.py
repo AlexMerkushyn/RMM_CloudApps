@@ -357,6 +357,10 @@ TASK_ESCALATION_DEFAULTS = {"enabled": False, "hours": 4, "to": "manager", "reas
 #   nobody: `nobody` = «all» (everyone who works on tickets) or «manager» (the manager of the day); `days` — how long an unconfirmed one
 #   keeps popping up.
 TASK_REMINDER_DEFAULTS = {"nobody": "all", "days": 3}
+# - «מייל למי שקיבל משימה» (owner 2026-12-04, task_mail.py): an e-mail to every person a task was given to by someone else (the
+#   main one and «עוד אחראים», a new task, a change of who, a sub-task) — off by default (keep it off on dev); `recurring` — also the
+#   tasks a recurring task makes by itself.
+TASK_MAIL_DEFAULTS = {"enabled": False, "recurring": False}
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
@@ -386,7 +390,7 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
     tk = tk if isinstance(tk, dict) else {}
     out = {"auto": dict(TASK_AUTO_DEFAULTS), "sources": {k: dict(v) for k, v in TASK_SOURCE_DEFAULTS.items()},
            "features": dict(TASK_FEATURES), "statuses": dict(TASK_STATUSES), "digest": {**TASK_DIGEST_DEFAULTS, "days": list(TASK_DIGEST_DEFAULTS["days"])},
-           "escalation": dict(TASK_ESCALATION_DEFAULTS), "reminders": dict(TASK_REMINDER_DEFAULTS)}
+           "escalation": dict(TASK_ESCALATION_DEFAULTS), "reminders": dict(TASK_REMINDER_DEFAULTS), "mail": dict(TASK_MAIL_DEFAULTS)}
     ta = tk.get("auto") if isinstance(tk.get("auto"), dict) else {}
     for k, v in ta.items():
         if k in TASK_AUTO_DEFAULTS:
@@ -462,6 +466,10 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
             raise SettingsError("תזכורת — למי כשאין אחראי: לא מוכר")
     if "days" in rm:
         out["reminders"]["days"] = _task_int(rm["days"], 1, 30, "תזכורת — כמה ימים היא חוזרת עד «אישור»", strict, out["reminders"]["days"])
+    ml = tk.get("mail") if isinstance(tk.get("mail"), dict) else {}
+    for k in TASK_MAIL_DEFAULTS:
+        if k in ml:
+            out["mail"][k] = bool(ml[k])
     return out
 # urgency: the queue's «דחיפות» (owner 2026-11-25, urgency.py) — the waiting time's thresholds (hours since opened: from
 # `yellow_hours` yellow, from `red_hours` red, below — green) and whether SLA and VIP raise it. On always (it only shows).

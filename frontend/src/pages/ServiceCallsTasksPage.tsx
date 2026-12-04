@@ -261,7 +261,7 @@ const ServiceCallsTasksPage: React.FC = () => {
                 <Typography component="h1" sx={{ fontSize: 22, fontWeight: 700, flex: 1 }}>המשימות שלי</Typography></Box>}
             {toolbar}
             {data?.full ? <PeekLayout docno={peek} onClose={() => set('t', null)} onChanged={load}>{main}</PeekLayout> : main}
-            {form && <TaskFormDialog checklists={ft?.checklists !== false} templates={ft?.templates !== false} onClose={() => setForm(false)} onSaved={() => { setForm(false); load(); }} />}
+            {form && <TaskFormDialog checklists={ft?.checklists !== false} templates={ft?.templates !== false} subtasks={ft?.subtasks !== false} onClose={() => setForm(false)} onSaved={() => { setForm(false); load(); }} />}
             {openId && <TaskDetailDialog id={openId} closeCodes={data?.close_codes || {}} statuses={ft?.kanban ? statuses : undefined} onClose={() => set('open', null)}
                 onChanged={changed} onOpenTask={id => set('open', String(id))}
                 onOpenTicket={data?.full ? d => { const p = new URLSearchParams(params); p.delete('open'); p.set('t', d); setParams(p); } : undefined} />}

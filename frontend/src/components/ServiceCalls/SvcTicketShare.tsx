@@ -80,7 +80,7 @@ export const CalendarReminder: React.FC<{ t: SvcTicketCard; icon?: boolean }> = 
                             {DURATIONS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
                         </TextField>
                         <TextField select size="small" label="התראה" value={alarm} onChange={e => setAlarm(Number(e.target.value))} sx={{ flex: '1 1 140px' }}
-                            helperText="בקובץ ליומן; ב-Outlook באינטרנט — ההתראה הרגילה שלך">
+                            helperText="ב-Outlook במחשב; ב-Outlook באינטרנט — ההתראה הרגילה שלך">
                             {ALARMS.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
                         </TextField>
                     </Box>
@@ -91,12 +91,14 @@ export const CalendarReminder: React.FC<{ t: SvcTicketCard; icon?: boolean }> = 
                         </Box>
                     </Box>
                     <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
-                        «Outlook באינטרנט» פותח טופס אירוע חדש ממולא — לוחצים שם «שמירה». «קובץ ליומן» מוריד קובץ ‎.ics — פותחים אותו ו-Outlook במחשב מוסיף את האירוע עם ההתראה.
+                        «Outlook באינטרנט» פותח טופס אירוע חדש ממולא — לוחצים שם «שמירה». «Outlook במחשב» מוריד קובץ ‎.ics — Outlook במחשב פותח אותו כאירוע עם ההתראה, לוחצים «שמירה וסגירה».
                         הפורטל לא כותב ליומן בעצמו.</Typography>
+                    <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }} data-testid="svc-calendar-tip">
+                        כדי שהקובץ ייפתח ישר ב-Outlook בלי לחפש אותו בהורדות: פעם אחת, אחרי ההורדה ב-Chrome / Edge — לחיצה ימנית על הקובץ ברשימת ההורדות (ב-Edge: «…») ← «תמיד לפתוח קבצים מסוג זה».</Typography>
                 </DialogContent>
                 <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
                     <Button onClick={() => setOpen(false)} color="inherit">ביטול</Button>
-                    <Button variant="outlined" disabled={!valid} onClick={file} data-testid="svc-calendar-ics">קובץ ליומן (‎.ics)</Button>
+                    <Button variant="outlined" disabled={!valid} onClick={file} data-testid="svc-calendar-ics">Outlook במחשב (‎.ics)</Button>
                     <Button variant="contained" disabled={!valid} onClick={web} data-testid="svc-calendar-web">Outlook באינטרנט</Button>
                 </DialogActions>
             </Dialog>}
