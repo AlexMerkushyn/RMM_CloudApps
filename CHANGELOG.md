@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.58.0] - 2026-12-05
+
+- **Deploy:** backend first (migrations `b3d5f7h9j1l4` — data only, gives `portfolio.work_procedures_add` / `_delete` to every group with `portfolio.work_procedures: write`; `c4e6g8i0k2m5` — `svc_tasks.co_assignees`; `d5f7h9j1l3n6` — `svc_tickets.closed_by_id`, filled from the timeline, and `closed_at` of tickets closed only in Priority; then restart api / worker / beat / voice), then the frontend. New permission `service_calls.presence` — nobody has it until given (today's «מנהל תורן» keeps fixing presence for his day). «מייל למי שקיבל משימה» is off by default. After the deploy choose «מנהל תורן קבוע» and «מחליף» once in Settings → «קריאות שירות» → «מנהל תורן» (until then nothing changes: the manager is the one set for the day). `scripts/tls/` unchanged.
+
 ### Added
 - «קריאה כפולה» (owner 2026-12-04): the close code `duplicate` is now called «קריאה כפולה» («כפילות» before); with it the close window offers «מספר הקריאה המקורית (לא חובה)» — checked (a ticket of the portal, not this one), the closed ticket's event says «כפולה של …» and the original gets the event «קריאה כפולה נסגרה». Priority still gets «מבוטלת» (setting).
 - «שינוי נוכחות של אחרים» (owner 2026-12-04): new permission `service_calls.presence` — «התחלת יום», the availability, where today and «סיום יום» of another user with a reason (`manager.can_fix_presence`; today's «מנהל תורן» has it for his day, as before through `is_manager`); «לוח המנהל» → «הצוות»: «שינוי נוכחות…» on every row (also without a presence yet) and «שינוי נוכחות של עובד…» for anybody; the window got «התחלת יום». The dashboard returns `can_fix_presence`.
