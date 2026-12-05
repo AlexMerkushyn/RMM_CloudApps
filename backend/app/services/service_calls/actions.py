@@ -305,7 +305,7 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         if close_code not in cfg.CLOSE_CODES:
             raise ActionError(422, "בוחרים איך הקריאה נסגרה")
         original = await duplicate_original(db, t, duplicate_of) if close_code == "duplicate" else None
-        values.update(close_code=close_code, closed_at=datetime.now(timezone.utc))
+        values.update(close_code=close_code, closed_at=datetime.now(timezone.utc), closed_by_id=user.id)
     before = t.state
     await _bump(db, t, version, **values)
     await db.refresh(t)

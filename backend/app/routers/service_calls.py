@@ -123,6 +123,13 @@ async def put_settings(request: Request, body: dict = Body(...), db: AsyncSessio
         raise HTTPException(status_code=422, detail=str(e))
     row = await sync.get_or_create(db)
     before = {k: getattr(row, k) for k in changes}
+    if "options" in changes:          # «מנהל תורן קבוע» / «מחליף» (owner 2026-12-05): active portal users only
+        for k in ("user_id", "backup_id"):
+            uid = changes["options"]["duty"][k]
+            if uid and uid != ((cfg.normalize_options(row.options)["duty"]).get(k)):
+                u = await db.get(User, UUID(uid))
+                if u is None or not u.is_active:
+                    raise HTTPException(status_code=422, detail="מנהל תורן קבוע: המשתמש לא נמצא או לא פעיל")
     for k, v in changes.items():
         setattr(row, k, v)
     if "monitor_from" in changes and changes["monitor_from"] != before.get("monitor_from"):
@@ -228,6 +235,15 @@ async def _helper_names(db: AsyncSession, rows: list) -> None:
         r["helpers"] = [{"id": i, "name": names.get(i, "—")} for i in r.get("helper_ids") or []]
 
 
+async def _closer_names(db: AsyncSession, rows: list) -> None:
+    """Closed rows → + `closed_by` (the person's name) — one query for the page."""
+    ids = {r["closed_by_id"] for r in rows if r.get("closed_by_id")}
+    names = {str(u.id): (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_([UUID(i) for i in ids])))).scalars()} if ids else {}
+    for r in rows:
+        if "closed_at" in r:
+            r["closed_by"] = names.get(r["closed_by_id"] or "")
+
+
 def _wait_mark(t: SvcTicket) -> Optional[dict]:
     """«הייתה בהמתנה» (owner 2026-12-01): the portal returned the ticket from «ממתינה» to the pool — shown while it is still in the pool
     since that moment (any later move of the state ends it; the event stays in the timeline)."""
@@ -260,6 +276,9 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "tags": t.tags or [], "due_at": _iso(t.due_at),
         "prio_open": bool(t.prio_active and t.state in actions.CLOSED),   # closed here, still open in Priority (2026-11-25)
         "wait_returned": _wait_mark(t),
+        # «סגורות» (owner 2026-12-05): when and who — `closed_by` is filled by `_closer_names`; none = closed in Priority
+        **({"closed_at": _iso(t.closed_at or t.state_since), "closed_by_id": str(t.closed_by_id) if t.closed_by_id else None}
+           if (not t.prio_active or t.state in actions.CLOSED) else {}),
     }
 
 
@@ -314,6 +333,7 @@ QUEUE_SORTS = {
     "details": func.lower(func.coalesce(Company.name, SvcTicket.cust_des, SvcTicket.custname)),     # the column's first line is the customer
     "contact_name": func.lower(SvcTicket.contact_name), "state": None, "owner": None, "urgency": None,
     "sla": SvcTicket.sla_due_at, "started_at": SvcTicket.started_at,
+    "closed_at": func.coalesce(SvcTicket.closed_at, SvcTicket.state_since),         # «נסגרה» on «סגורות» (owner 2026-12-05)
 }
 
 
@@ -382,6 +402,8 @@ async def tickets(
             .where(and_(*conds)))
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
     urg = await _urgency_ctx(db)
+    if not active and sort is None:          # «סגורות»: the last closed first unless another column is chosen (owner 2026-12-05)
+        sort, direction = "closed_at", "desc"
     rows = (await db.execute(base.order_by(*_queue_order(sort, direction, owner_name, urg))
                              .offset(page * page_size).limit(page_size))).all()
     await _urgency_names(db, urg, [r[0] for r in rows])
@@ -391,6 +413,7 @@ async def tickets(
                                       .group_by(SvcTicket.state))).all())
     out_rows = [_row(*r, rules, urg) for r in rows]
     await _helper_names(db, out_rows)
+    await _closer_names(db, out_rows)
     return {"total": total, "page": page, "page_size": page_size, "rows": out_rows,
             "by_state": by_state, "states": cfg.STATES, "close_codes": cfg.CLOSE_CODES, "wait_reasons": cfg.WAIT_REASONS,
             "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
@@ -1551,8 +1574,12 @@ async def get_duty(db: AsyncSession = Depends(get_db), me: User = Depends(work_r
     today = routes.today_il()
     rows = (await db.execute(select(manager.SvcDuty).where(manager.SvcDuty.day >= today).order_by(manager.SvcDuty.day).limit(14))).scalars().all()
     names = await _names(db)
+    now_u, src = await manager.duty_info(db, today)          # the day's, the standing one or his «מחליף» (owner 2026-12-05)
+    st = await manager.standing(db)
     return {"today": today.isoformat(), "duty_self": bool(srow.duty_self), "can_set": user_can(me, "service_calls.assign", "write"),
             "is_manager": await manager.is_manager(db, me),
+            "now": {"user_id": str(now_u.id), "name": now_u.full_name or now_u.username, "source": src, "source_label": manager.DUTY_SOURCES[src]} if now_u else None,
+            "standing": {key: ({"user_id": st[k], "name": names.get(UUID(st[k]))} if st[k] else None) for key, k in (("main", "user_id"), ("backup", "backup_id"))},
             "days": [{"day": r.day.isoformat(), "user_id": str(r.user_id), "name": names.get(r.user_id), "set_by": r.set_by} for r in rows]}
 
 

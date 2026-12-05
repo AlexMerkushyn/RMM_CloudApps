@@ -60,19 +60,22 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
         return () => { alive = false; };
     }, []);
     if (!d) return null;
-    const today = d.days.find(x => x.day === d.today);
+    const today = d.days.find(x => x.day === d.today);      // set for today in «לוח המנהל»
+    const cur = d.now;                                       // or the standing one / his «מחליף» (owner 2026-12-05)
     const act = async (fn: () => Promise<SvcDuty>) => {
         try { setD(await fn()); onChange(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
     return (
         <Paper variant="outlined" sx={{ ...cardSx, px: 2, py: 1.5, mb: 2 }} data-testid="svc-duty">
             <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
-                <Box sx={{ width: 36, height: 36, borderRadius: '50%', bgcolor: today ? SVC.sky : '#FFF4D6', color: today ? 'primary.dark' : '#8A5A00', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                    {today ? today.name.trim().charAt(0) : '?'}
+                <Box sx={{ width: 36, height: 36, borderRadius: '50%', bgcolor: cur ? SVC.sky : '#FFF4D6', color: cur ? 'primary.dark' : '#8A5A00', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    {cur ? cur.name.trim().charAt(0) : '?'}
                 </Box>
                 <Box sx={{ flex: 1, minWidth: 200 }}>
                     <Typography sx={{ fontSize: 15, fontWeight: 600 }}>
-                        מנהל תורן היום: {today ? today.name : <Box component="span" sx={{ color: 'warning.dark' }}>לא הוגדר</Box>}
+                        מנהל תורן היום: {cur ? cur.name : <Box component="span" sx={{ color: 'warning.dark' }}>לא הוגדר</Box>}
+                        {cur && cur.source !== 'day' && <Chip size="small" label={cur.source === 'backup' ? `מחליף — ${d.standing.main?.name || 'הקבוע'} לא במשמרת` : 'קבוע'}
+                            data-testid="svc-duty-source" sx={{ ml: 1, height: 20, fontSize: 11.5, bgcolor: cur.source === 'backup' ? '#FFF4D6' : SVC.sky }} />}
                     </Typography>
                     {d.days.filter(x => x.day !== d.today).length > 0 && (
                         <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
@@ -80,7 +83,7 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
                         </Typography>
                     )}
                 </Box>
-                {d.duty_self && user && today?.user_id !== user.id && (
+                {d.duty_self && user && cur?.user_id !== user.id && (
 <Button variant="contained" size="small" data-testid="svc-duty-me" onClick={() => act(() => api.svcSetDuty(user.id))}>אני מנהל/ת תורן/ית היום</Button>
                 )}
                 {today && (d.can_set || today.user_id === user?.id) && <Button size="small" color="inherit" onClick={() => act(() => api.svcClearDuty())}>ביטול</Button>}

@@ -67,6 +67,8 @@ export interface SvcTicketRow {
     helpers?: { id: string; name: string }[];
     /** «הייתה בהמתנה» (owner 2026-12-01): the portal returned it from «ממתינה» to the pool — while it is still there since then */
     wait_returned?: SvcWaitReturned | null;
+    /** «סגורות» (owner 2026-12-05): when it was closed and who closed it — `closed_by` null = closed in Priority */
+    closed_at?: string | null; closed_by_id?: string | null; closed_by?: string | null;
 }
 export interface SvcWaitReturned { at: string; reason: string | null; reason_label: string | null; since: string | null; until: string | null; owner_id: string | null; owner: string | null; hours: number }
 /** «שליחת מייל ללקוח» in «המתנה» (owner 2026-12-01): for which reasons, ticked from the start, the default template, the contact's e-mail, why not */
@@ -120,7 +122,9 @@ export interface SvcOptions {
     tasks?: SvcTaskOptions; ai: { enabled: boolean; model: string }; notify: { enabled: boolean }; survey: { enabled: boolean; days: number; public_url: string };
     urgency?: { yellow_hours: number; red_hours: number; sla: boolean; vip: boolean };
     /** «ממתינה» (owner 2026-12-01): the automatic return to the pool after `hours`, and the «אין מענה מהלקוח» e-mail */
-    wait?: SvcWaitOptions }
+    wait?: SvcWaitOptions;
+    /** «מנהל תורן קבוע» and his «מחליף» while the standing one is not on shift (owner 2026-12-05) — a day set in «לוח המנהל» wins */
+    duty?: { user_id: string | null; backup_id: string | null } }
 export interface SvcWaitOptions { return: boolean; hours: number; mail: boolean; mail_reasons: string[]; mail_checked: boolean; template_id: number | null }
 /** the reply endpoints' answer: the card, and the e-mail's result when «שליחה כמייל ללקוח» was ticked */
 export type SvcReplyResult = SvcTicketCard & { mail?: { state: 'sent' | 'failed'; to?: string; error: string | null } };
@@ -150,7 +154,10 @@ export interface SvcQuote { id: number; notes?: string | null; step: string; ste
 /** the quote a lab job prepares by (owner 2026-11-23) */
 export interface SvcLabQuote { id: number; prio_number: string | null; description: string | null; step_label: string; pdf_state: string | null; pdf_label: string; pdf_error: string | null; pdf_blocked?: boolean; files: SvcFile[] }
 export interface SvcLab { id: number; notes?: string | null; step: string; open?: boolean; can_edit?: boolean; quote?: SvcLabQuote | null; step_label: string; step_since: string | null; device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null; complaint: string | null; how_arrived: string | null; received_by: string | null; received_at: string | null; part: string | null; part_eta: string | null; return_how: string | null; returned_to: string | null; returned_at: string | null; ticket?: SvcTicketBrief }
-export interface SvcDuty { today: string; duty_self: boolean; can_set: boolean; is_manager: boolean; days: { day: string; user_id: string; name: string; set_by: string | null }[] }
+export interface SvcDuty { today: string; duty_self: boolean; can_set: boolean; is_manager: boolean; days: { day: string; user_id: string; name: string; set_by: string | null }[];
+    /** today's manager and where from (owner 2026-12-05): `day` — set for today, `standing` — «מנהל תורן קבוע», `backup` — his «מחליף» */
+    now: { user_id: string; name: string; source: 'day' | 'standing' | 'backup'; source_label: string } | null;
+    standing: { main: { user_id: string; name: string } | null; backup: { user_id: string; name: string } | null } }
 export interface SvcDashboard {
     tiles: Record<string, number>; day: string; is_manager: boolean; can_fix_presence: boolean; duty: { user_id: string; name: string } | null;
     technicians: { user_id: string; name: string; open: number; states: Record<string, number>; today_min: number; running: string | null }[];
@@ -173,9 +180,21 @@ export interface SvcPresenceIn { shift?: 'start' | 'end'; status?: string; place
 export interface SvcPresenceEvent { at: string; kind: string; before: string | null; after: string | null; source: string; by: string | null; reason: string | null }
 export interface SvcTv {
     tiles: Record<string, number>; day: string; at: string; duty: string | null;
+    /** where today's manager comes from (owner 2026-12-05): set for the day / «מנהל תורן קבוע» / his «מחליף» */
+    duty_source?: 'day' | 'standing' | 'backup' | null;
     queue: { docno: string; company: string | null; details: string; vip: boolean; age_min: number | null }[];
-    team: { name: string; status: string | null; status_label: string; place_label: string | null; since: string | null; on_shift: boolean; onsite_long: boolean; open: number; running: string | null }[];
+    team: SvcTvMember[];
+    /** the redesign (owner 2026-12-05): every open ticket — what needs someone first — the screen pages through them */
+    tickets: SvcTvTicket[];
+    states: Record<string, number>; state_labels: Record<string, string>;
+    today: { opened: number; closed: number }; week: { day: string; opened: number; closed: number }[];
+    visits: { technician: string | null; company: string | null; docno: string; window: string | null; order: number | null; status: 'planned' | 'arrived' | 'done' }[];
 }
+export interface SvcTvMember { name: string; status: string | null; status_label: string; place_label: string | null; since: string | null; on_shift: boolean; onsite_long: boolean; open: number; running: string | null }
+export interface SvcTvTicket { docno: string; company: string | null; details: string; vip: boolean; state: string; state_label: string; owner: string | null;
+    age_min: number | null; sla: 'breached' | 'risk' | 'ok' | null; replied: boolean; new: boolean;
+    /** nobody took it, of the last 30 days (like the «בלי מטפל» tile) */
+    free?: boolean }
 export interface SvcTaskRow { id: number; title: string; assignee: string | null; mine: boolean; due_at: string | null; required: boolean; done_at: string | null; done_by: string | null; late: boolean;
     kind?: string; kind_label?: string; description?: string | null; outcome?: string | null; outcome_label?: string; resolution?: string | null; assignee_how?: string;
     assignee_id?: string | null; assigned_id?: string | null; priority?: 'normal' | 'high'; status?: SvcTaskStatus; parent_id?: number | null;

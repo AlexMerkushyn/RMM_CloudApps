@@ -1,6 +1,6 @@
 """
 «מנהל תורן» and the manager's tools (CONCEPT.md §12, stage 2b). The manager changes daily and may be any portal user (owner
-2026-11-20): on their day the server lets them do what `service_calls.assign` allows — assign a ticket to anyone, plan trips
+2026-11-20); a standing one with a «מחליף» is set in the module settings (owner 2026-12-05, `duty_info`): on their day the server lets them do what `service_calls.assign` allows — assign a ticket to anyone, plan trips
 for others — without the permission being given to their group. A day's manager is set by someone with
 `service_calls.assign`, or by the person themselves («אני מנהל/ת תורן/ית היום») while `svc_settings.duty_self` is on.
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_calls import SvcDuty, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcSettings, SvcTicket, SvcTimeEntry, SvcVisit
@@ -22,17 +22,54 @@ OPEN_STATES = ("unassigned", "assigned", "in_progress", "waiting", "onsite", "qu
 UNASSIGNED_DAYS = 30      # «בלי מטפל» counts / lists only tickets opened in the last month (= the bell)
 
 
+DUTY_SOURCES = {"day": "נקבע ליום הזה", "standing": "מנהל תורן קבוע", "backup": "מחליף — המנהל הקבוע לא במשמרת"}
+
+
+async def standing(db: AsyncSession) -> dict:
+    """`options.duty` (owner 2026-12-05): {"user_id", "backup_id"} — the standing manager and his «מחליף»."""
+    srow = await db.get(SvcSettings, 1)
+    return cfg.normalize_options(srow.options if srow else None)["duty"]
+
+
+async def _active(db: AsyncSession, uid: Optional[str]) -> Optional[User]:
+    from uuid import UUID
+    u = await db.get(User, UUID(uid)) if uid else None
+    return u if u is not None and u.is_active else None
+
+
+async def duty_info(db: AsyncSession, day: Optional[date] = None) -> tuple[Optional[User], Optional[str]]:
+    """The manager of `day` and where he comes from (`DUTY_SOURCES`): the one set for the day (`svc_duty`) always wins; else the
+    standing «מנהל תורן קבוע» — and today, while he is not on shift (no «התחלת יום» today / after «סיום יום»), his «מחליף» when one
+    is set (owner 2026-12-05: «он постоянно начальник смены и только когда его нет — кто-то другой»). Future days: the standing one."""
+    day = day or today_il()
+    row = await db.get(SvcDuty, day)
+    if row is not None:
+        u = await db.get(User, row.user_id)
+        if u is not None:
+            return u, "day"
+    st = await standing(db)
+    main = await _active(db, st["user_id"])
+    if main is None:
+        return None, None
+    backup = await _active(db, st["backup_id"]) if day == today_il() else None
+    if backup is not None:
+        from app.models.service_calls import SvcPresence
+        from app.services.service_calls import presence
+        if not presence.on_shift(await db.get(SvcPresence, main.id)):
+            return backup, "backup"
+    return main, "standing"
+
+
 async def duty_of(db: AsyncSession, day: Optional[date] = None) -> Optional[User]:
-    row = await db.get(SvcDuty, day or today_il())
-    return await db.get(User, row.user_id) if row else None
+    return (await duty_info(db, day))[0]
 
 
 async def is_manager(db: AsyncSession, user: User) -> bool:
     from app.dependencies import user_can
     if user_can(user, "service_calls.assign", "write"):
         return True
-    row = await db.get(SvcDuty, today_il())
-    return bool(row and row.user_id == user.id)
+    duty = await duty_of(db)
+    return bool(duty and duty.id == user.id)
 
 
 async def can_fix_presence(db: AsyncSession, user: User) -> bool:
@@ -231,11 +268,37 @@ async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
 
 
 TV_QUEUE = 12
+TV_TICKETS = 60           # the open tickets the screen pages through (owner 2026-12-05)
+TV_SCAN = 400             # how many open tickets are looked at to choose them
+TV_NEW_MIN = 15           # «חדשה» on the screen: opened in the last minutes
+TV_WEEK = 7
+
+
+def _tv_free(t: SvcTicket, now: datetime) -> bool:
+    """Nobody took it — of the last `UNASSIGNED_DAYS`, like the «בלי מטפל» tile and the bell."""
+    return t.owner_id is None and t.state == "unassigned" and bool(t.started_at and t.started_at >= now - timedelta(days=UNASSIGNED_DAYS))
+
+
+def _tv_rank(t: SvcTicket, s: Optional[dict], now: datetime) -> int:
+    """The screen's order: VIP nobody took, an open SLA breach, nobody took, the customer answered, the rest."""
+    free = _tv_free(t, now)
+    if free and t.vip:
+        return 0
+    if s and s.get("open_breach"):
+        return 1
+    if free:
+        return 2
+    if t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at):
+        return 3
+    return 4
 
 
 async def tv(db: AsyncSession, now: Optional[datetime] = None) -> dict:
-    """«מסך טלוויזיה» (CONCEPT.md §13, screen 01): numbers, the tickets nobody took and who is available — read-only, never a
-    contact's name / phone / e-mail, never a note; our copy only."""
+    """«מסך טלוויזיה» (CONCEPT.md §13, screen 01; redesign owner 2026-12-05): the numbers, every open ticket (what needs someone
+    first), who is on shift, today's trips, today / the week, the open ones by state — read-only, never a contact's name / phone /
+    e-mail / address, never a note; our copy only."""
+    from app.models.company import Company
+    from app.services.service_calls import sla
     now = now or datetime.now(timezone.utc)
     d = await dashboard(db, now)
     fresh = SvcTicket.started_at >= now - timedelta(days=UNASSIGNED_DAYS)
@@ -244,9 +307,48 @@ async def tv(db: AsyncSession, now: Optional[datetime] = None) -> dict:
              for t in (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None),
                                                                 SvcTicket.state == "unassigned", fresh)
                                         .order_by(SvcTicket.vip.desc(), SvcTicket.started_at).limit(TV_QUEUE))).scalars().all()]
+    names = {u.id: (u.full_name or u.username) for u in (await db.execute(select(User).where(User.is_active.is_(True)))).scalars()}
+    act = and_(SvcTicket.prio_active.is_(True), SvcTicket.state.in_(OPEN_STATES))
+    open_rows = (await db.execute(select(SvcTicket, Company.name).outerjoin(Company, Company.id == SvcTicket.company_id).where(act)
+                                  .order_by(SvcTicket.started_at.desc().nullslast()).limit(TV_SCAN))).all()
+    def order(x) -> tuple:           # the urgent ones — who waits longest first; the rest — the newest first
+        r, at = _tv_rank(x[0], x[2], now), (x[0].started_at or now).timestamp()
+        return r, at if r < 4 else -at
+    ranked = sorted(((t, co, sla.brief(t.sla_status)) for t, co in open_rows), key=order)
+    tickets = [{"docno": t.docno, "company": co or t.cust_des, "details": (t.details or "")[:90], "vip": t.vip, "state": t.state,
+                "state_label": cfg.label_of(t), "owner": names.get(t.owner_id) if t.owner_id else None,
+                "age_min": int((now - t.started_at).total_seconds() // 60) if t.started_at else None,
+                "sla": ("breached" if s.get("open_breach") else "risk" if (s.get("pct") or 0) >= 80 else "ok") if s and not s.get("done") else None,
+                "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
+                "new": bool(t.started_at and t.started_at >= now - timedelta(minutes=TV_NEW_MIN)), "free": _tv_free(t, now)}
+               for t, co, s in ranked[:TV_TICKETS]]
+    states = {s: n for s, n in (await db.execute(select(SvcTicket.state, func.count()).where(act).group_by(SvcTicket.state))).all()}
+    # today and the week: opened (STARTDATE) and closed (the closing moment) per local day
+    day0 = today_il() - timedelta(days=TV_WEEK - 1)
+    start = datetime.combine(day0, datetime.min.time(), cfg.TZ)
+    local = lambda col: func.date(func.timezone(str(cfg.TZ), col))       # noqa: E731
+    closed_at = func.coalesce(SvcTicket.closed_at, SvcTicket.state_since)
+    closed_cond = or_(SvcTicket.prio_active.is_(False), SvcTicket.state.in_(("closed", "final", "cancelled")))
+    opened = dict((await db.execute(select(local(SvcTicket.started_at), func.count()).where(SvcTicket.started_at >= start)
+                                    .group_by(text("1")))).all())
+    closed = dict((await db.execute(select(local(closed_at), func.count()).where(closed_cond, closed_at >= start)
+                                    .group_by(text("1")))).all())
+    week = [{"day": (day0 + timedelta(days=i)).isoformat(), "opened": opened.get(day0 + timedelta(days=i), 0),
+             "closed": closed.get(day0 + timedelta(days=i), 0)} for i in range(TV_WEEK)]
+    # today's trips («יציאות לשטח»): who goes to which customer and whether he arrived — never the address or the contact
+    visits = [{"technician": names.get(v.technician_id) if v.technician_id else None, "company": co or t.cust_des, "docno": t.docno,
+               "window": (v.window or "")[:40] or None, "order": v.order_no, "status": "done" if v.status == "done" or v.left_at else
+               "arrived" if v.arrived_at else "planned"}
+              for v, t, co in (await db.execute(select(SvcVisit, SvcTicket, Company.name).join(SvcTicket, SvcTicket.id == SvcVisit.ticket_id)
+                                                .outerjoin(Company, Company.id == SvcTicket.company_id)
+                                                .where(SvcVisit.trip_date == today_il(), SvcVisit.status.in_(("planned", "done")))
+                                                .order_by(SvcVisit.technician_id, SvcVisit.order_no.nullslast(), SvcVisit.id).limit(40))).all()]
     work = {x["user_id"]: x for x in d["technicians"]}
     team = [{"name": p["name"], "status": p["status"], "status_label": p["status_label"], "place_label": p["place_label"],
              "since": p["since"], "on_shift": p["on_shift"], "onsite_long": p["onsite_long"],
              "open": work.get(p["user_id"], {}).get("open", 0), "running": work.get(p["user_id"], {}).get("running")} for p in d["presence"]]
-    return {"tiles": d["tiles"], "queue": queue, "team": team, "duty": d["duty"]["name"] if d["duty"] else None,
+    duty, src = await duty_info(db)
+    return {"tiles": d["tiles"], "queue": queue, "tickets": tickets, "states": states, "state_labels": cfg.STATES,
+            "today": {"opened": week[-1]["opened"], "closed": week[-1]["closed"]}, "week": week, "visits": visits,
+            "team": team, "duty": d["duty"]["name"] if d["duty"] else None, "duty_source": src,
             "at": now.isoformat(), "day": d["day"]}

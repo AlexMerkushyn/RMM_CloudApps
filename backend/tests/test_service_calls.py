@@ -4717,3 +4717,117 @@ def test_owner_2026_12_04_second_round(env, monkeypatch):
     r = c.put(f"{T}/{k['id']}", headers=h["worker"], json={"assignee_id": None}).json()                # the main one gone → the first «עוד»
     assert r["assigned_id"] == u["lead"] and [x["id"] for x in r["co_assignees"]] == [u["worker"], u["presencer"]]
     c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"tasks": {"mail": {"enabled": False}}}})
+
+
+def test_owner_2026_12_05_standing_duty_closed_tv(env, monkeypatch):
+    """Owner 2026-12-05: (1) «מנהל תורן קבוע» with a «מחליף» while he is not on shift — a day set in «לוח המנהל» wins; (2) «סגורות»
+    shows when and who closed (a person / «Priority»), the last closed first; (3) «מסך טלוויזיה»: every open ticket (what needs
+    someone first), the open ones by state, today / the week, today's trips — never a contact."""
+    import copy
+    from app.models.service_calls import SvcDuty, SvcPresence
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    today = routes.today_il()
+
+    async def stash():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SvcDuty, today)
+            saved = (row.user_id, row.set_by) if row else None
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            srow = await db.get(SvcSettings, 1)
+            opts = copy.deepcopy(srow.options)
+            pres = {}
+            for k in ("worker", "other"):
+                p = await db.get(SvcPresence, uuid_of(u[k]))
+                pres[k] = (p.shift_started_at, p.shift_ended_at, p.status, p.place) if p else None
+                if p is not None:
+                    p.shift_started_at = p.shift_ended_at = p.status = p.place = None
+            await db.commit()
+            return saved, opts, pres
+
+    async def restore(saved, opts, pres):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            if saved:
+                db.add(SvcDuty(day=today, user_id=saved[0], set_by=saved[1]))
+            (await db.get(SvcSettings, 1)).options = opts
+            for k, v in pres.items():
+                p = await db.get(SvcPresence, uuid_of(u[k]))
+                if p is not None:
+                    p.shift_started_at, p.shift_ended_at, p.status, p.place = v if v else (None, None, None, None)
+            await db.commit()
+    saved = c.portal.call(stash)
+    try:
+        # ---- (1) the standing manager and his «מחליף»
+        opts = c.get("/api/service-calls/settings", headers=h["admin"]).json()["options"]
+        assert opts["duty"] == {"user_id": None, "backup_id": None}
+        put = lambda duty: c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {**opts, "duty": duty}})   # noqa: E731
+        assert put({"user_id": "nope", "backup_id": None}).status_code == 422
+        assert put({"user_id": u["worker"], "backup_id": u["worker"]}).status_code == 422
+        assert put({"user_id": None, "backup_id": u["other"]}).status_code == 422
+        assert put({"user_id": "00000000-0000-0000-0000-000000000001", "backup_id": None}).status_code == 422     # no such user
+        assert c.put("/api/service-calls/settings", headers=h["worker"], json={"options": {**opts, "duty": {"user_id": u["worker"]}}}).status_code == 403
+        assert put({"user_id": u["worker"], "backup_id": None}).json()["options"]["duty"] == {"user_id": u["worker"], "backup_id": None}
+        d = c.get("/api/service-calls/duty", headers=h["worker"]).json()
+        assert d["now"]["user_id"] == u["worker"] and d["now"]["source"] == "standing" and d["is_manager"]     # no «מחליף» — always him
+        assert d["standing"]["main"]["user_id"] == u["worker"] and d["standing"]["backup"] is None
+        assert put({"user_id": u["worker"], "backup_id": u["other"]}).status_code == 200
+        d = c.get("/api/service-calls/duty", headers=h["other"]).json()
+        assert d["now"]["user_id"] == u["other"] and d["now"]["source"] == "backup" and d["is_manager"]        # the standing one is not on shift
+        assert not c.get("/api/service-calls/duty", headers=h["worker"]).json()["is_manager"]
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "start"}).status_code == 200
+        d = c.get("/api/service-calls/duty", headers=h["worker"]).json()
+        assert d["now"]["user_id"] == u["worker"] and d["now"]["source"] == "standing" and d["is_manager"]
+        assert not c.get("/api/service-calls/duty", headers=h["other"]).json()["is_manager"]
+        assert c.get("/api/service-calls/dashboard", headers=h["lead"]).json()["duty"]["user_id"] == u["worker"]
+        # a day set in «לוח המנהל» wins; «ביטול» brings the standing one back
+        d = c.put("/api/service-calls/duty", headers=h["lead"], json={"user_id": u["other"]}).json()
+        assert d["now"]["user_id"] == u["other"] and d["now"]["source"] == "day"
+        assert c.get("/api/service-calls/tv", headers=h["tv"]).json()["duty_source"] == "day"
+        d = c.delete("/api/service-calls/duty", headers=h["lead"]).json()
+        assert d["now"]["user_id"] == u["worker"] and d["now"]["source"] == "standing"
+        # «סיום יום» → the «מחליף» again
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"status": "done"}).status_code == 200
+        assert c.get("/api/service-calls/duty", headers=h["lead"]).json()["now"]["source"] == "backup"
+
+        # ---- (2) «סגורות»: when and who
+        now = datetime.now(timezone.utc)
+        fake = FakeClient()
+        for dn in ("SVT26000951", "SVT26000952", "SVT26000953"):
+            fake.put(dn, STARTDATE=_t(now - timedelta(minutes=30)), STATUSDATE=_t(now - timedelta(minutes=30)), DETAILS="סגירה " + dn[-1],
+                     NAME="דנה כהן", PHONENUM="050-7654321", CUSTNAME="SVT001")
+        c.portal.call(_run, "full", fake, now)
+        card = c.get("/api/service-calls/tickets/SVT26000951", headers=h["worker"]).json()
+        card = c.post("/api/service-calls/tickets/SVT26000951/take", headers=h["worker"], json={"version": card["version"]}).json()
+        assert c.post("/api/service-calls/tickets/SVT26000951/state", headers=h["worker"],
+                      json={"version": card["version"], "state": "closed", "close_code": "solved"}).status_code == 200
+        later = now + timedelta(minutes=2)
+        fake.put("SVT26000952", CALLSTATUSCODE="נסגרה", ACTIVEFLAG="N", STATUSDATE=_t(later - timedelta(minutes=1)))
+        assert c.portal.call(_run, "delta", fake, later)[0]["ok"]
+        t52 = c.portal.call(_ticket, "SVT26000952")[0]
+        assert t52.closed_at is not None and t52.closed_by_id is None                     # the sync keeps the moment it closed in Priority
+        rows = [r for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"active": False, "q": "SVT2600095"}).json()["rows"]]
+        assert [r["docno"] for r in rows] == ["SVT26000952", "SVT26000951"]                 # the last closed first
+        p, me = rows
+        assert me["closed_by_id"] == u["worker"] and me["closed_by"] and me["closed_at"]
+        assert p["closed_by_id"] is None and p["closed_by"] is None and p["closed_at"].startswith(later.isoformat()[:16])   # «Priority»
+        assert "closed_at" not in c.get("/api/service-calls/tickets", headers=h["worker"], params={"q": "SVT26000953"}).json()["rows"][0]
+        asc = c.get("/api/service-calls/tickets", headers=h["worker"], params={"active": False, "q": "SVT2600095", "sort": "closed_at", "dir": "asc"}).json()["rows"]
+        assert [r["docno"] for r in asc] == ["SVT26000951", "SVT26000952"]
+
+        # ---- (3) «מסך טלוויזיה»
+        tv = c.get("/api/service-calls/tv", headers=h["tv"]).json()
+        assert {"tickets", "states", "state_labels", "today", "week", "visits", "duty_source"} <= set(tv)
+        assert len(tv["week"]) == 7 and tv["week"][-1]["day"] == today.isoformat() and tv["today"]["closed"] >= 2 and tv["today"]["opened"] >= 3
+        row = [t for t in tv["tickets"] if t["docno"] == "SVT26000953"][0]
+        assert row["free"] and row["owner"] is None and row["state"] == "unassigned" and row["new"] is False and row["age_min"] >= 29
+        assert set(row) == {"docno", "company", "details", "vip", "state", "state_label", "owner", "age_min", "sla", "replied", "new", "free"}
+        assert not any(t["docno"] in ("SVT26000951", "SVT26000952") for t in tv["tickets"])        # closed ones are not there
+        assert tv["states"].get("unassigned", 0) >= 1 and tv["state_labels"]["unassigned"] == "ממתינה להקצאה"
+        assert "דנה כהן" not in str(tv) and "050-7654321" not in str(tv)
+        ranks = [0 if t["free"] and t["vip"] else 1 if t["sla"] == "breached" else 2 if t["free"] else 3 if t["replied"] else 4 for t in tv["tickets"]]
+        assert ranks == sorted(ranks)                                                          # what needs someone first
+    finally:
+        c.portal.call(restore, *saved)

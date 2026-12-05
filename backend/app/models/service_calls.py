@@ -90,6 +90,8 @@ class SvcTicket(Base):
     wait_note = Column(Text, nullable=True)                   # the description / reason typed with «המתנה» (owner 2026-11-28)
     close_code = Column(String(32), nullable=True)           # settings.CLOSE_CODES
     closed_at = Column(DateTime(timezone=True), nullable=True)
+    # who closed it in the portal (owner 2026-12-05, the «סגורות» column); NULL — closed in Priority (migration d5f7h9j1l3n6)
+    closed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     body_read_at = Column(DateTime(timezone=True), nullable=True)       # the last read of DOCTEXT_Q_2_SUBFORM
     last_customer_at = Column(DateTime(timezone=True), nullable=True)   # a new message not from a technician
     last_tech_at = Column(DateTime(timezone=True), nullable=True)       # the last thing a technician did in the portal

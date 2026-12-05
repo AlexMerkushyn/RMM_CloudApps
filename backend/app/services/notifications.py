@@ -382,11 +382,11 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     # the manager of the day (stage 2b): tickets nobody took for `unassigned_alert_min`; with no manager today — those with
     # «שיבוץ וניהול», plus a reminder to set one during working hours
     from app.dependencies import user_can as _can
-    from app.models.service_calls import SvcDuty
-    duty = await db.get(SvcDuty, today)
+    from app.services.service_calls.manager import duty_of as _duty_of
+    duty = await _duty_of(db, today)          # the day's, else the standing one / his «מחליף» (owner 2026-12-05)
     holder = _can(user, "service_calls.assign", "write")
     from app.services.service_calls import rules as svc_rules_u
-    if auto["unassigned_long"] and ((duty and duty.user_id == user.id) or (duty is None and holder)):
+    if auto["unassigned_long"] and ((duty and duty.id == user.id) or (duty is None and holder)):
         mins = (srow.unassigned_alert_min if srow else 60) or 60
         n, oldest = (await db.execute(select(func.count(), func.min(SvcTicket.started_at)).where(
             SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned",
@@ -395,7 +395,7 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:unassigned:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
                         "title": f"{n} קריאות בלי מטפל יותר מ-{mins} דקות", "text": "לשבץ מ«לוח המנהל»",
                         "link": "/service-calls/dashboard", "at": oldest.isoformat() if oldest else None})
-    if (duty and duty.user_id == user.id) or (duty is None and holder):          # open breaches of SLA — the manager of the day
+    if (duty and duty.id == user.id) or (duty is None and holder):          # open breaches of SLA — the manager of the day
         from app.services.service_calls import sla as svc_sla
         n = (await db.execute(select(func.count()).where(SvcTicket.prio_active.is_(True), svc_sla.queue_cond("breached")))).scalar() or 0
         if n:
@@ -423,7 +423,7 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
                                           SvcTransfer.decided_at >= now - timedelta(days=1)))).all():
         out.append({"key": f"svc:trno:{tr.id}", "kind": "service_calls", "severity": "warn", "title": f"ההעברה נדחתה: {t.docno}",
                     "text": f"{tr.decided_by or ''}: {(tr.answer or '')[:80]}".strip(": "), "link": f"/service-calls?t={t.docno}", "at": tr.decided_at.isoformat()})
-    if (duty and duty.user_id == user.id) or (duty is None and holder):
+    if (duty and duty.id == user.id) or (duty is None and holder):
         for tr, t in (await db.execute(select(SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTransfer.ticket_id)
                                        .where(SvcTransfer.state == "pending", SvcTransfer.created_at <= now - timedelta(minutes=tmin)))).all():
             who = {u.id: (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_([x for x in (tr.from_id, tr.to_id) if x])))).scalars()}
@@ -433,7 +433,7 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     from app.models.service_calls import SvcPresence
     from app.services.service_calls import presence as svc_presence
     omin = (srow.onsite_alert_min if srow else 180) or 180
-    is_mgr = (duty and duty.user_id == user.id) or (duty is None and holder)
+    is_mgr = (duty and duty.id == user.id) or (duty is None and holder)
     for p in (await db.execute(select(SvcPresence).where(SvcPresence.status == "onsite", SvcPresence.status_since <= now - timedelta(minutes=omin),
                                                          *([] if is_mgr else [SvcPresence.user_id == user.id])))).scalars().all():
         if not svc_presence.on_shift(p, now):

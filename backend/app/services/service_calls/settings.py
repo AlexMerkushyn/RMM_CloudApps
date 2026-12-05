@@ -10,6 +10,7 @@ Settings of «קריאות שירות» (svc_settings, one row) — every rule i
 from __future__ import annotations
 
 import re
+import uuid as _uuid
 from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -476,6 +477,9 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
 DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
                    "survey": {"enabled": False, "days": 14, "public_url": ""},
                    "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True},
+                   # «מנהל תורן קבוע» (owner 2026-12-05): the manager of every day nobody else was set for (`svc_duty` wins);
+                   # `backup_id` — «מחליף» while the standing one is not on shift today (no «התחלת יום» / after «סיום יום»)
+                   "duty": {"user_id": None, "backup_id": None},
                    "tasks": normalize_tasks({}),
                    # «ממתינה» (owner 2026-12-01): `return` — a ticket waiting more than `hours` (counted from its own date when it has a
                    # later one) goes back to «ממתינה להקצאה» by itself with a mark, and the manager of the day gets a pop-up
@@ -491,6 +495,7 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
     out = {k: dict(v) for k, v in DEFAULT_OPTIONS.items()}
     out["tasks"] = normalize_tasks(raw.get("tasks"), strict)
     out["wait"] = normalize_wait(raw.get("wait"), strict)
+    out["duty"] = normalize_duty(raw.get("duty"), strict)
     ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
     if "enabled" in ai:
         out["ai"]["enabled"] = bool(ai["enabled"])
@@ -545,6 +550,30 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
         raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
     if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:
         raise SettingsError("הסקר נשלח עם «עדכון ללקוח» — מפעילים קודם את «עדכון ללקוח»")
+    return out
+
+
+def normalize_duty(raw: Any, strict: bool = False) -> dict:
+    """`options.duty` (owner 2026-12-05): the standing «מנהל תורן» and his «מחליף» — user ids (the users are checked by the router)."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULT_OPTIONS["duty"])
+    for k in ("user_id", "backup_id"):
+        v = raw.get(k)
+        if v in (None, ""):
+            continue
+        try:
+            out[k] = str(_uuid.UUID(str(v)))
+        except ValueError:
+            if strict:
+                raise SettingsError("מנהל תורן קבוע: משתמש לא מוכר")
+    if out["backup_id"] and out["backup_id"] == out["user_id"]:
+        if strict:
+            raise SettingsError("המחליף צריך להיות מישהו אחר מהמנהל הקבוע")
+        out["backup_id"] = None
+    if out["backup_id"] and not out["user_id"]:
+        if strict:
+            raise SettingsError("מחליף — רק כשיש מנהל תורן קבוע")
+        out["backup_id"] = None
     return out
 
 

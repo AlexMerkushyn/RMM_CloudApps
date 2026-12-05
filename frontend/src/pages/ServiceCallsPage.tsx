@@ -251,6 +251,17 @@ const ServiceCallsPage: React.FC = () => {
                 <Typography sx={{ fontSize: 13 }}>{day(p.row.started_at)}</Typography>
                 <Typography sx={{ fontSize: 11.5, color: SVC.hint }}>{time(p.row.started_at)}</Typography>
             </Box>) },
+        // «סגורות» only (owner 2026-12-05): when it was closed and who closed it — none = closed in Priority
+        { field: 'closed_at', headerName: 'נסגרה', width: 96, renderCell: p => (
+            <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', height: '100%', lineHeight: 1.3 }} data-testid="svc-row-closed-at">
+                <Typography sx={{ fontSize: 13 }}>{day(p.row.closed_at)}</Typography>
+                <Typography sx={{ fontSize: 11.5, color: SVC.hint }}>{time(p.row.closed_at)}</Typography>
+            </Box>) },
+        { field: 'closed_by', headerName: 'נסגרה ע״י', width: compact ? 110 : 140, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', alignItems: 'center', height: '100%', minWidth: 0 }} data-testid="svc-row-closed-by">
+                {p.row.closed_by ? <Typography noWrap sx={{ fontSize: 13 }}>{p.row.closed_by}</Typography>
+                    : <Tooltip describeChild title="הקריאה נסגרה ב-Priority ולא בפורטל"><Typography noWrap sx={{ fontSize: 13, color: SVC.hint }}>Priority</Typography></Tooltip>}
+            </Box>) },
     ], [canWrite, canUrgency, take, compact, load]);
 
     const total = data ? Object.values(data.by_state).reduce((a, b) => a + b, 0) : 0;
@@ -294,7 +305,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', p: 1.5 }}>
                     <TextField size="small" placeholder="חיפוש: מספר, לקוח, נושא, איש קשר, טלפון, דומיין, תגית" value={q} onChange={e => setQ(e.target.value)} sx={{ flex: 1, minWidth: 220, maxWidth: 440, '& .MuiInputBase-root': { height: 36 } }}
                         InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} inputProps={{ 'data-testid': 'svc-search' }} />
-                    <ToggleButtonGroup size="small" exclusive value={active ? 'open' : 'closed'} onChange={(_, v) => { if (!v) return; setActive(v === 'open'); setState(v === 'open' ? DEFAULT_STATE : ''); }} sx={{ height: 36 }}>
+                    <ToggleButtonGroup size="small" exclusive value={active ? 'open' : 'closed'} onChange={(_, v) => { if (!v) return; setActive(v === 'open'); setState(v === 'open' ? DEFAULT_STATE : ''); if (sort[0]?.field === 'closed_at') setSort([]); }} sx={{ height: 36 }}>
                         <ToggleButton value="open">פתוחות</ToggleButton>
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
@@ -337,7 +348,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Box sx={{ height: { xs: 560, md: 'calc(100vh - 330px)' }, minHeight: 420, borderTop: 1, borderColor: SVC.border }}
                     onMouseEnter={() => { overGrid.current = true; }} onMouseLeave={leaveGrid}>
                     <DataGrid rows={data?.rows || []} columns={columns} getRowId={r => r.docno} loading={loading} rowCount={data?.total || 0}
-                        columnVisibilityModel={compact ? { contact_name: false, started_at: false } : {}}
+                        columnVisibilityModel={{ ...(compact ? { contact_name: false, started_at: false } : {}), ...(active ? { closed_at: false, closed_by: false } : {}) }}
                         sortingMode="server" sortModel={sort} onSortModelChange={m => setSort(m.slice(0, 1))} sortingOrder={['asc', 'desc', null]}
                         paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100]}
                         checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
