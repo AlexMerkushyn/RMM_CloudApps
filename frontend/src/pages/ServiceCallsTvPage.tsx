@@ -26,7 +26,7 @@ const ServiceCallsTvPage: React.FC = () => {
     const [failed, setFailed] = useState(false);
     const [now, setNow] = useState(() => new Date());
     const [idle, setIdle] = useState(false);
-    const idleTimer = useRef<number>();
+    const idleTimer = useRef<number | undefined>(undefined);
     const load = useCallback(() => { api.svcTv().then(x => { setD(x); setFailed(false); }).catch(() => setFailed(true)); }, []);
     useEffect(() => {
         load();
