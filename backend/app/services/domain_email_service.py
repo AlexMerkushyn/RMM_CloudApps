@@ -146,12 +146,15 @@ def _build_message(p: SmtpParams, to: list[str], subject: str, html_body: str,
     msg.attach(related)
     for a in attachments or []:
         maintype, _, subtype = a.mime_type.partition("/")
-        if maintype == "image":
+        if maintype == "image" and a.content_id:          # a picture the HTML shows (`cid:`) — inline
             part = MIMEImage(a.content, _subtype=subtype)
-            if a.content_id:
-                part.add_header("Content-ID", f"<{a.content_id}>")
+            part.add_header("Content-ID", f"<{a.content_id}>")
             part.add_header("Content-Disposition", "inline", filename=a.filename)
             related.attach(part)
+        elif maintype == "image":                           # a picture someone attached (2026-12-04) — a normal attachment
+            part = MIMEImage(a.content, _subtype=subtype)
+            part.add_header("Content-Disposition", "attachment", filename=a.filename)
+            msg.attach(part)
         else:
             part = MIMEApplication(a.content, _subtype=subtype or "octet-stream")
             part.add_header("Content-Disposition", "attachment", filename=a.filename)

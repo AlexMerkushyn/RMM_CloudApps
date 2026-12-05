@@ -129,6 +129,7 @@ async def run(db: AsyncSession, now: Optional[datetime] = None, only: Optional[l
     if only is not None:
         q = q.where(SvcTaskRecurrence.id.in_(only or [-1]))
     made = 0
+    new: list = []
     for r in (await db.execute(q)).scalars().all():
         key = f"rec:{r.id}:{r.next_at.astimezone(cfg.TZ).date().isoformat()}"
         if not (await db.execute(select(SvcTask.id).where(SvcTask.source_key == key))).first():
@@ -140,7 +141,11 @@ async def run(db: AsyncSession, now: Optional[datetime] = None, only: Optional[l
             if not k.assignee_id:
                 k.follow = "manager"            # nobody chosen (or he left) — the manager of the day
             made += 1
+            new.append(k)
         r.last_at = r.next_at
         r.next_at = next_time(r, now)
     await db.commit()
+    for k in new:                               # «מייל למי שקיבל משימה» only with `options.tasks.mail.recurring`
+        if k.assignee_id:
+            await tasks.notify(db, k, [k.assignee_id], None)
     return made

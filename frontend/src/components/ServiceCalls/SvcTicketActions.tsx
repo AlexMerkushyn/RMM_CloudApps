@@ -53,6 +53,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const [waitNote, setWaitNote] = useState('');  // «תיאור / סיבה» (owner 2026-11-28) — goes with the task «ממתינה»
     const [waitMail, setWaitMail] = useState<WaitMail>(NO_MAIL);   // «שליחת מייל ללקוח» (owner 2026-12-01) — the «תיאור» is the e-mail
     const [code, setCode] = useState('solved');
+    const [dupOf, setDupOf] = useState('');       // «קריאה כפולה» — the original's number (optional, owner 2026-12-04)
     const [override, setOverride] = useState('');
     const [checked, setChecked] = useState('');
     const [nextStep, setNextStep] = useState('');
@@ -67,7 +68,7 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
     const closedState = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
     const openReq = t.tasks.find(k => k.required && !k.done_at);       // blocks «נסגרה» — except the manager of the day, with a reason
     const open = (f: Form) => {
-        setMenu(null); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote(''); setRemind(false); setWaitMode('by'); setHelpersPick((t.helpers || []).map(x => x.id));
+        setMenu(null); setDupOf(''); setTo(''); setNote(''); setChecked(''); setNextStep(''); setDue(''); setOverride(''); setUntil(''); setWaitNote(''); setRemind(false); setWaitMode('by'); setHelpersPick((t.helpers || []).map(x => x.id));
         if (f === 'waiting') pickReason('customer' in t.wait_reasons ? 'customer' : Object.keys(t.wait_reasons)[0] || 'customer', '');
         if (f === 'closed') setCode('solved' in t.close_codes ? 'solved' : Object.keys(t.close_codes)[0] || 'solved');
         setForm(f);
@@ -199,10 +200,13 @@ export const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCa
             <SvcActionDialog open={form === 'closed'} title={t.mine ? 'סגירת הקריאה' : 'סגירה למרות משימת חובה'} docno={t.docno} confirm="סגירת הקריאה" tone="success" busy={busy} testid="svc-close-dialog"
                 description="הקריאה עוברת ל«נסגרה» והטיימר נעצר; ל-Priority נשלח «סוג קריאה» לפי «איך נסגרה»."
                 disabled={!!openReq && (!t.can_assign || !override.trim())} onClose={() => setForm('')}
-                onConfirm={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'closed', close_code: code, override_reason: openReq ? override : undefined }), 'נסגרה')}>
+                onConfirm={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'closed', close_code: code, duplicate_of: code === 'duplicate' && dupOf.trim() ? dupOf.trim() : undefined, override_reason: openReq ? override : undefined }), 'נסגרה')}>
                 <TextField select size="small" label="איך נסגרה" value={code} onChange={e => setCode(e.target.value)}>
                     {Object.entries(t.close_codes).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
                 </TextField>
+                {code === 'duplicate' && <TextField size="small" label="מספר הקריאה המקורית (לא חובה)" value={dupOf} onChange={e => setDupOf(e.target.value.toUpperCase())}
+                    placeholder="SC26001234" helperText="הלקוח פתח את אותה קריאה כמה פעמים — כאן נסגרת הכפולה, והטיפול ממשיך בקריאה המקורית. בשתיהן נרשם קישור לשנייה."
+                    inputProps={{ dir: 'ltr', maxLength: 20, 'data-testid': 'svc-close-duplicate-of' }} />}
                 {openReq && t.can_assign && <TextField size="small" label={`סגירה למרות «${openReq.title.slice(0, 40)}» — סיבה`} value={override} required
                     onChange={e => setOverride(e.target.value)} inputProps={{ maxLength: 500, 'data-testid': 'svc-close-override-reason' }} />}
                 {openReq && !t.can_assign && <Typography sx={{ fontSize: 13, color: 'warning.dark' }}>יש משימת חובה פתוחה — סוגרים אותה קודם, או המנהל התורן סוגר עם סיבה.</Typography>}

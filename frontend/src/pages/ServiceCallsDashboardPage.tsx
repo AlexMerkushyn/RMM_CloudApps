@@ -18,7 +18,7 @@ import { api } from '../api/client';
 import type { SvcDashboard, SvcDuty } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
-import { PresenceFixMenu } from '../components/ServiceCalls/SvcPresence';
+import { PresenceFixAny, PresenceFixMenu } from '../components/ServiceCalls/SvcPresence';
 import { PeekLayout } from '../components/ServiceCalls/SvcTicketPeek';
 import { IncidentsPanel } from '../components/ServiceCalls/SvcIncidents';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
@@ -60,19 +60,22 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
         return () => { alive = false; };
     }, []);
     if (!d) return null;
-    const today = d.days.find(x => x.day === d.today);
+    const today = d.days.find(x => x.day === d.today);      // set for today in «לוח המנהל»
+    const cur = d.now;                                       // or the standing one / his «מחליף» (owner 2026-12-05)
     const act = async (fn: () => Promise<SvcDuty>) => {
         try { setD(await fn()); onChange(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
     return (
         <Paper variant="outlined" sx={{ ...cardSx, px: 2, py: 1.5, mb: 2 }} data-testid="svc-duty">
             <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
-                <Box sx={{ width: 36, height: 36, borderRadius: '50%', bgcolor: today ? SVC.sky : '#FFF4D6', color: today ? 'primary.dark' : '#8A5A00', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                    {today ? today.name.trim().charAt(0) : '?'}
+                <Box sx={{ width: 36, height: 36, borderRadius: '50%', bgcolor: cur ? SVC.sky : '#FFF4D6', color: cur ? 'primary.dark' : '#8A5A00', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    {cur ? cur.name.trim().charAt(0) : '?'}
                 </Box>
                 <Box sx={{ flex: 1, minWidth: 200 }}>
                     <Typography sx={{ fontSize: 15, fontWeight: 600 }}>
-                        מנהל תורן היום: {today ? today.name : <Box component="span" sx={{ color: 'warning.dark' }}>לא הוגדר</Box>}
+                        מנהל תורן היום: {cur ? cur.name : <Box component="span" sx={{ color: 'warning.dark' }}>לא הוגדר</Box>}
+                        {cur && cur.source !== 'day' && <Chip size="small" label={cur.source === 'backup' ? `מחליף — ${d.standing.main?.name || 'הקבוע'} לא במשמרת` : 'קבוע'}
+                            data-testid="svc-duty-source" sx={{ ml: 1, height: 20, fontSize: 11.5, bgcolor: cur.source === 'backup' ? '#FFF4D6' : SVC.sky }} />}
                     </Typography>
                     {d.days.filter(x => x.day !== d.today).length > 0 && (
                         <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
@@ -80,7 +83,7 @@ const DutyBox: React.FC<{ onChange: () => void }> = ({ onChange }) => {
                         </Typography>
                     )}
                 </Box>
-                {d.duty_self && user && today?.user_id !== user.id && (
+                {d.duty_self && user && cur?.user_id !== user.id && (
 <Button variant="contained" size="small" data-testid="svc-duty-me" onClick={() => act(() => api.svcSetDuty(user.id))}>אני מנהל/ת תורן/ית היום</Button>
                 )}
                 {today && (d.can_set || today.user_id === user?.id) && <Button size="small" color="inherit" onClick={() => act(() => api.svcClearDuty())}>ביטול</Button>}
@@ -179,14 +182,17 @@ const ServiceCallsDashboardPage: React.FC = () => {
                     </Paper>
                     <Box sx={{ display: 'grid', gap: 2 }}>
                         <Paper variant="outlined" sx={{ ...cardSx, p: 2 }} data-testid="svc-team">
-                            <Typography sx={{ fontSize: 16, fontWeight: 600, mb: 1 }}>הצוות</Typography>
+                            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 1 }}>
+                                <Typography sx={{ fontSize: 16, fontWeight: 600 }}>הצוות</Typography>
+                                {data.can_fix_presence && <PresenceFixAny onChange={load} />}
+                            </Box>
                             <Box data-testid="svc-presence-panel">
                                 {team.length === 0 && <Typography variant="body2" color="text.secondary">אף אחד עוד לא התחיל יום, ואין קריאות פתוחות אצל טכנאים.</Typography>}
                                 {team.map((m, i) => {
                                     const parts = LOAD.map(([k, , c]) => ({ k, c, n: k === 'waiting' ? Object.entries(m.states).filter(([st]) => st !== 'assigned' && st !== 'in_progress').reduce((a, [, n]) => a + n, 0) : m.states[k] || 0 }));
                                     const sub = m.running ? `טיימר · ${m.running}` : m.pr?.on_shift ? [m.pr.status_label, m.pr.place_label].filter(Boolean).join(' · ') : m.pr ? m.pr.status_label : 'לא התחיל/ה יום';
                                     return (
-                                        <Box key={m.id} sx={{ display: 'grid', gridTemplateColumns: `minmax(120px, 1.3fr) 28px minmax(70px, 1.5fr) 40px${data.is_manager ? ' 30px' : ''}`, gap: 1.25, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
+                                        <Box key={m.id} sx={{ display: 'grid', gridTemplateColumns: `minmax(120px, 1.3fr) 28px minmax(70px, 1.5fr) 40px${data.can_fix_presence ? ' 30px' : ''}`, gap: 1.25, alignItems: 'center', py: 1, borderTop: i ? 1 : 0, borderColor: SVC.rowLine }}>
                                             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}>
                                                 <Tooltip title={m.pr ? (m.pr.connection === 'online' ? 'הפורטל פתוח עכשיו' : m.pr.connection === 'idle' ? 'הפורטל לא פעיל כרגע' : 'הפורטל סגור') : 'לא התחיל/ה יום'}>
                                                     <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: PRESENCE_DOT[m.pr?.connection || 'offline'], flexShrink: 0 }} />
@@ -205,7 +211,7 @@ const ServiceCallsDashboardPage: React.FC = () => {
                                                 </Box>
                                             </Tooltip>
                                             <Typography sx={{ fontSize: 13, color: 'text.secondary', textAlign: 'left' }}>{hm(m.today)}</Typography>
-                                            {data.is_manager && (m.pr ? <PresenceFixMenu who={m.pr} onChange={load} /> : <Box />)}
+                                            {data.can_fix_presence && <PresenceFixMenu who={{ user_id: m.id, name: m.name, on_shift: !!m.pr?.on_shift }} onChange={load} />}
                                         </Box>
                                     );
                                 })}

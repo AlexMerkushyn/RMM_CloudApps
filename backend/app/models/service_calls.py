@@ -12,7 +12,7 @@ svc_technicians  a portal user ↔ their Priority login (TECHNICIANLOGIN); every
 svc_outbox       the writes to Priority (status + technician), one row per action, idempotent, visible as ממתין / נכשל
 """
 from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, UniqueConstraint, func, text
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 
 from app.models.base import Base
 
@@ -90,6 +90,8 @@ class SvcTicket(Base):
     wait_note = Column(Text, nullable=True)                   # the description / reason typed with «המתנה» (owner 2026-11-28)
     close_code = Column(String(32), nullable=True)           # settings.CLOSE_CODES
     closed_at = Column(DateTime(timezone=True), nullable=True)
+    # who closed it in the portal (owner 2026-12-05, the «סגורות» column); NULL — closed in Priority (migration d5f7h9j1l3n6)
+    closed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     body_read_at = Column(DateTime(timezone=True), nullable=True)       # the last read of DOCTEXT_Q_2_SUBFORM
     last_customer_at = Column(DateTime(timezone=True), nullable=True)   # a new message not from a technician
     last_tech_at = Column(DateTime(timezone=True), nullable=True)       # the last thing a technician did in the portal
@@ -348,6 +350,8 @@ class SvcTask(Base):
     last_activity_at = Column(DateTime(timezone=True), nullable=True)
     # «מועד קבוע מראש» (owner 2026-11-28, migration y3c5e7g9i1k4): 'by' — done by `due_at`; 'at' — done AT `due_at` exactly
     due_mode = Column(String(4), nullable=False, default="by", server_default="by")
+    # «עוד אחראים» (owner 2026-12-04, migration c4e6g8i0k2m5): more people the task is also theirs — `assignee_id` stays the main one
+    co_assignees = Column(ARRAY(UUID(as_uuid=True)), nullable=False, default=list, server_default="{}")
 
 
 class SvcTaskNote(Base):

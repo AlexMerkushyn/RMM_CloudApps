@@ -46,8 +46,32 @@ def normalize_view(q: Optional[dict]) -> dict:
     for k in VIEW_BOOLS:
         if k in q and q[k] is not None:
             out[k] = bool(q[k])
+    owners = owner_list(q.get("owners"))
+    if owners:
+        out["owners"] = owners
     out.setdefault("active", True)
     return out
+
+
+OWNERS_MAX = 20
+NO_OWNER = "none"          # «ללא מטפל» in the owners' filter
+
+
+def owner_list(v) -> list[str]:
+    """The queue's «מטפל» filter (owner 2026-12-04, several people): user ids and `NO_OWNER`, from a list or «a,b,c»."""
+    import uuid as _uuid
+    raw = v.split(",") if isinstance(v, str) else v if isinstance(v, list) else []
+    out: list[str] = []
+    for x in raw:
+        x = str(x or "").strip().lower()
+        if x != NO_OWNER:
+            try:
+                x = str(_uuid.UUID(x))
+            except ValueError:
+                continue
+        if x not in out:
+            out.append(x)
+    return out[:OWNERS_MAX]
 
 
 def can_share(user: User) -> bool:

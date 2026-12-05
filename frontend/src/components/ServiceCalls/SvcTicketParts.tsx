@@ -5,7 +5,7 @@
 import React, { useState } from 'react';
 import { TextLink } from './SvcDocLink';
 import { Alert, Box, Button, Chip, Collapse, Tooltip, Typography } from '@mui/material';
-import { AttachFile as AttachIcon, ExpandLess as LessIcon, ExpandMore as ExpandIcon } from '@mui/icons-material';
+import { AttachFile as AttachIcon, ExpandLess as LessIcon, ExpandMore as ExpandIcon, MailOutline as MailIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcMessage, SvcTicketCard } from '../../types/serviceCalls';
@@ -133,6 +133,10 @@ export const MessageList: React.FC<{ items: SvcMessage[]; empty: string; chat?: 
                                 <Typography component="span" title={SOURCE[m.source] || undefined} sx={{ fontSize: 12.5, color: SVC.hint, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
                                     {st.label}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
                                 {m.send_state && <Chip size="small" label={m.send_state} title={m.send_state === 'נשלח' ? 'התשובה הגיעה ל-Priority' : m.send_state === 'ממתין' ? 'התשובה עוד לא נשלחה ל-Priority' : 'השליחה ל-Priority לא עברה — הסיבה מתחת'} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} sx={{ height: 20, alignSelf: 'center', flexShrink: 0 }} />}
+                                {m.mail && <Tooltip describeChild title={m.mail.state === 'sent' ? `נשלחה גם במייל אל ${m.mail.to || 'הלקוח'}` : `המייל אל ${m.mail.to || 'הלקוח'} לא נשלח${m.mail.error ? `: ${m.mail.error}` : ''} — התשובה עצמה נשמרה`}>
+                                    <Chip size="small" variant="outlined" icon={<MailIcon />} label={m.mail.state === 'sent' ? 'גם במייל' : 'המייל נכשל'} color={m.mail.state === 'sent' ? 'primary' : 'error'}
+                                        data-testid="svc-msg-mail" sx={{ height: 20, alignSelf: 'center', flexShrink: 0, '& .MuiChip-icon': { fontSize: 14 } }} />
+                                </Tooltip>}
                                 <Typography component="span" sx={{ ml: 'auto', pl: 1, fontSize: 12, color: SVC.hint, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', flexShrink: 0 }}>{dt(m.at)}</Typography>
                             </Box>
                             {m.text && <Typography sx={{ fontSize: 14, lineHeight: 1.55, color: '#37474F', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>}

@@ -53,7 +53,9 @@ from app.services.mail2priority.priority_client import (
 )
 from app.services.mail2priority.auto_reply import AutoReplyConfig, SmtpConfig, build_message, skip_reason, smtp_error_text, take_reply_slot, DEFAULT_DAILY_LIMIT
 from app.services.mail2priority.auto_reply import send as smtp_send
-from app.services.mail2priority.body_extractor import TZ, extract_body_text, format_ticket_entry, received_at
+from app.services.mail2priority.body_extractor import (
+    TZ, extract_body_text, extract_thread_text, format_ticket_entry, received_at, with_thread,
+)
 from app.services.mail2priority.ignore import is_ignored, thread_ids
 
 logger = logging.getLogger(__name__)
@@ -176,12 +178,16 @@ def collect_attachments(
     return result
 
 
-def build_ticket_text(msg: MailMessage, subject: str, contact_name: str) -> str:
+def build_ticket_text(msg: MailMessage, subject: str, contact_name: str, thread: bool = False) -> str:
     """
     Ticket log entry in the portal format:
     ---- Contact name DD/MM/YYYY HH:MM:SS ---- / email body without quotes and signature / ____
+    `thread` (a new ticket, owner 2026-12-04): the quoted earlier correspondence goes under the new text — a reply to an existing
+    ticket stays the new text only (the earlier messages are in the ticket already).
     """
     body = extract_body_text(msg.html, msg.text, subject)
+    if thread:
+        body = with_thread(body, extract_thread_text(msg.html, msg.text, subject))
     return format_ticket_entry(contact_name, received_at(msg.obj, msg.date), body)
 
 
@@ -434,7 +440,7 @@ class MessageProcessor:
                 self._save(rec, create_attempted_at=datetime.now(timezone.utc).replace(tzinfo=None))
             html_text = (
                 format_ticket_entry(contact.name, received_at(msg.obj, msg.date), form_ticket_body(form))
-                if form else build_ticket_text(msg, subject, contact.name)
+                if form else build_ticket_text(msg, subject, contact.name, thread=True)
             )
             docno = self.client.create_ticket(TicketPayload(
                 contact=contact, subject=ticket_subject, html_text=html_text,

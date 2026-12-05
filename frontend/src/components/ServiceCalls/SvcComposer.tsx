@@ -9,10 +9,12 @@
  * address; the customer's answer comes back through Mail2Priority (backend notices.reply_mail). Owner 2026-11-28: the confirm shows the
  * sender's «חתימה למיילים» (from «הפרופיל שלי») that closes the e-mail, and «תבנית» is always there for a reply (the templates of
  * «הגדרות» → «תבניות»; none yet → a hint where to add them).
+ * What is not sent yet stays with the ticket — the side panel's «דף מלא» opens the page with the same text, mentions, files and tab
+ * (owner 2026-12-04, `svcTicketDraft.ts`).
  * Who may: a reply — only the ticket's owner while it is open in Priority (otherwise a grey line says why, with «קח אליי» when nobody has
  * it); a note — everyone who works on tickets.
  */
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
     Box, Button, ButtonBase, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, InputBase, Menu, MenuItem, TextField, Tooltip, Typography,
 } from '@mui/material';
@@ -27,6 +29,7 @@ import { INTERNAL_ACCEPT, REPLY_ACCEPT, REPLY_MAX_FILES, REPLY_MAX_MB } from './
 import { localInput } from './svcTicketUtil';
 import { SVC, V3 } from './svcStyle';
 import type { ComposeMode } from './useSvcTicket';
+import { readDraft, saveDraft } from './svcTicketDraft';
 
 type Mention = { user_id: string; name: string; kind: 'info' | 'answer'; due: string };
 
@@ -37,16 +40,19 @@ const HINT: Record<ComposeMode, string> = {
 
 export const TicketComposer: React.FC<{ t: SvcTicketCard; mode: ComposeMode; onMode: (m: ComposeMode) => void; onCard: (c: SvcTicketCard) => void; onSent?: (m: ComposeMode) => void; footer?: boolean }> = ({ t, mode, onMode, onCard, onSent, footer }) => {
     const { enqueueSnackbar } = useSnackbar();
-    const [text, setText] = useState<Record<ComposeMode, string>>({ reply: '', note: '' });
-    const [ms, setMs] = useState<Mention[]>([]);
+    // the draft moves with the ticket between the side panel and «דף מלא» (owner 2026-12-04, svcTicketDraft.ts)
+    const [text, setText] = useState<Record<ComposeMode, string>>(() => readDraft(t.docno).text);
+    const [ms, setMs] = useState<Mention[]>(() => readDraft(t.docno).ms);
     const [people, setPeople] = useState<{ id: string; name: string }[] | null>(null);
     const [at, setAt] = useState<HTMLElement | null>(null);
     const [busy, setBusy] = useState(false);
-    const [files, setFiles] = useState<File[]>([]);          // attached to the reply → the ticket's attachments in Priority (owner 2026-11-25)
-    const [byMail, setByMail] = useState(false);            // «שליחה כמייל ללקוח» (owner 2026-11-28) — asked again with the address
+    const [files, setFiles] = useState<File[]>(() => readDraft(t.docno).files);   // attached to the reply → the ticket's attachments in Priority (owner 2026-11-25)
+    const [byMail, setByMail] = useState(() => readDraft(t.docno).byMail);         // «שליחה כמייל ללקוח» (owner 2026-11-28) — asked again with the address
     const [confirm, setConfirm] = useState(false);
     const [sigHtml, setSigHtml] = useState<string | null>(null);   // the confirm's preview of «חתימה למיילים» ('' = none)
     const pick = useRef<HTMLInputElement>(null);
+    const docno = t.docno;
+    useEffect(() => { saveDraft(docno, { text, ms, files, byMail }); }, [docno, text, ms, files, byMail]);
     if (!t.can_work) return null;
     const closed = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
     const canReply = t.mine && t.prio_active;

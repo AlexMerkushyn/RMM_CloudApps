@@ -361,9 +361,43 @@ export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     );
 };
 
+/** «מנהל תורן קבוע» (owner 2026-12-05): the manager of every day nobody else was set for in «לוח המנהל»; his «מחליף» takes over
+ *  while the standing one is not on shift today (no «התחלת יום» yet / after «סיום יום»). The server: `manager.duty_info`. */
+const StandingDuty: React.FC<{ s: SvcSettings; people: { id: string; name: string }[]; canWrite: boolean; save: (b: SvcSettingsIn) => Promise<boolean> }> = ({ s, people, canWrite, save }) => {
+    const d = s.options.duty || { user_id: null, backup_id: null };
+    const put = (next: Partial<typeof d>) => {
+        const v = { ...d, ...next };
+        if (!v.user_id) v.backup_id = null;
+        return save({ options: { ...s.options, duty: v } });
+    };
+    const pick = (label: string, value: string | null, onPick: (v: string | null) => void, testid: string, skip?: string | null, disabled?: boolean) => (
+        <TextField select size="small" label={label} value={value || ''} disabled={!canWrite || disabled} onChange={e => onPick(e.target.value || null)}
+            sx={{ minWidth: 220 }} inputProps={{ 'data-testid': testid }}>
+            <MenuItem value=""><em>ללא</em></MenuItem>
+            {people.filter(p => p.id !== skip).map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
+            {value && !people.some(p => p.id === value) && <MenuItem value={value}>(משתמש לא פעיל)</MenuItem>}
+        </TextField>
+    );
+    return (
+        <Box sx={{ border: 1, borderColor: SVC.border, borderRadius: 2, p: 1.5, mb: 1.5 }} data-testid="svc-duty-standing">
+            <Typography sx={{ fontWeight: 600, fontSize: 14, mb: 0.5 }}>מנהל תורן קבוע</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                מי שהוא מנהל התורן בכל יום שלא נקבע לו מישהו אחר ב«לוח המנהל». «מחליף» — מנהל התורן כשהקבוע לא במשמרת היום (עוד לא לחץ «התחלת יום» או כבר «סיום יום»).
+                מי שנקבע ליום מסוים ב«לוח המנהל» תמיד קודם.
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+                {pick('מנהל תורן קבוע', d.user_id, v => put({ user_id: v, backup_id: v && v === d.backup_id ? null : d.backup_id }), 'svc-duty-standing-main')}
+                {pick('מחליף כשהקבוע לא במשמרת', d.backup_id, v => put({ backup_id: v }), 'svc-duty-standing-backup', d.user_id, !d.user_id)}
+            </Box>
+        </Box>
+    );
+};
+
 /** «מנהל תורן»: may anyone declare themselves today's manager; when a ticket without an owner reaches the manager */
 export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { s, save } = useSvcSettings();
+    const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
+    useEffect(() => { api.svcPeople().then(setPeople).catch(() => undefined); }, []);
     const [mins, setMins] = useState<string | null>(null);
     const [onsite, setOnsite] = useState<string | null>(null);
     const [late, setLate] = useState<string | null>(null);
@@ -374,9 +408,10 @@ export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     return (
         <Panel title="מנהל תורן" testid="svc-duty-settings">
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                המנהל משתנה מיום ליום ויכול להיות כל משתמש בפורטל. ביום שלו הוא יכול לשבץ קריאות לכל אחד ולתכנן יציאות לאחרים, ומקבל בפעמון את הקריאות שאף אחד לא לקח.
-                בלי מנהל תורן — את ההתראות מקבל כל מי שיש לו «שיבוץ וניהול». את המנהל קובעים ב«לוח המנהל».
+                המנהל יכול להיות כל משתמש בפורטל — קבוע (כאן), או ליום מסוים ב«לוח המנהל». ביום שלו הוא יכול לשבץ קריאות לכל אחד ולתכנן יציאות לאחרים, ומקבל בפעמון את הקריאות שאף אחד לא לקח.
+                בלי מנהל תורן — את ההתראות מקבל כל מי שיש לו «שיבוץ וניהול».
             </Typography>
+            <StandingDuty s={s} people={people} canWrite={canWrite} save={save} />
             <FormControlLabel disabled={!canWrite} title="כשדולק — כל מי שעובד על קריאות יכול לקבוע את עצמו מנהל תורן להיום ב«לוח המנהל»" control={<Switch checked={s.duty_self} onChange={e => save({ duty_self: e.target.checked })} />}
                 label="כל מי שעובד על קריאות יכול ללחוץ «אני מנהל/ת תורן/ית היום»" />
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1.5, flexWrap: 'wrap' }}>
@@ -981,6 +1016,24 @@ const TaskEscalationPanel: React.FC<TaskPartProps> = ({ tk, put, people, canWrit
     );
 };
 
+/** «מייל למי שקיבל משימה» (owner 2026-12-04; backend task_mail.py) — off by default */
+const TaskMailPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
+    const ml = tk.mail || { enabled: false, recurring: false };
+    const setMl = (part: Partial<NonNullable<SvcTaskOptions['mail']>>) => put({ mail: { ...ml, ...part } });
+    return (
+        <Panel title="מייל למי שקיבל משימה" testid="svc-task-mail" actions={
+            <FormControlLabel disabled={!canWrite} data-testid="svc-task-mail-enabled" label={ml.enabled ? 'פעיל' : 'כבוי'}
+                control={<Switch checked={ml.enabled} onChange={e => setMl({ enabled: e.target.checked })} />} />}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                כשמישהו מוסר משימה לעובד — משימה חדשה, שינוי «למי», «עוד אחראים» או תת-משימה — העובד מקבל מייל עם המשימה, הקריאה / הלקוח, המועד וקישור.
+                לא נשלח למי שמסר את המשימה לעצמו. דרך שרת הדואר היוצא של המערכת.
+            </Typography>
+            <FormControlLabel disabled={!canWrite || !ml.enabled} data-testid="svc-task-mail-recurring" label="גם משימות שנוצרות ממשימה חוזרת"
+                control={<Switch size="small" checked={ml.recurring} onChange={e => setMl({ recurring: e.target.checked })} />} />
+        </Panel>
+    );
+};
+
 /** «תזכורת בתאריך ובשעה» (owner 2026-11-28, 3rd round; backend task_reminders.py): who gets the pop-up of a task / ticket with nobody,
  *  how many days an unconfirmed one keeps popping up. The switch itself is in «חלקי המודול». */
 const TaskRemindersPanel: React.FC<TaskPartProps> = ({ tk, put, canWrite }) => {
@@ -1042,6 +1095,7 @@ export const SvcTasksPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
             <TaskRemindersPanel {...part} />
             <TaskDigestPanel {...part} />
             <TaskEscalationPanel {...part} />
+            <TaskMailPanel {...part} />
             <TaskTemplatesPanel key={String(tk.features.templates)} canWrite={canWrite} />
         </Box>
     );

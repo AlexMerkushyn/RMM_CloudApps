@@ -3,7 +3,7 @@ from datetime import datetime
 from email.message import EmailMessage
 
 from app.services.mail2priority.body_extractor import (
-    TZ, extract_body_text, format_ticket_entry, priority_escape, received_at,
+    TZ, extract_body_text, extract_thread_text, format_ticket_entry, priority_escape, received_at, with_thread,
 )
 
 # Gmail reply quoting an Outlook email with a signature (based on ticket SC26000043)
@@ -92,3 +92,18 @@ def test_received_at_prefers_top_received_header():
     m["Received"] = "from client by mx; Mon, 20 Jul 2026 06:50:00 +0000"
     m["Date"] = "Mon, 20 Jul 2026 09:40:00 +0300"
     assert received_at(m).strftime("%d/%m/%Y %H:%M:%S") == "20/07/2026 09:55:58"
+
+
+def test_thread_text_of_a_new_ticket():
+    """owner 2026-12-04: the quoted correspondence under the new text — Gmail, Outlook desktop / web, plain text; none for a forward."""
+    g = extract_thread_text(GMAIL_REPLY, None)
+    assert g.startswith("ה׳, 24 בספט׳ 2026, 21:24 Alex Tester") and "השב למייל" in g and "From: Alex Tester" in g
+    assert extract_thread_text(OUTLOOK_REPLY, None) == "From: Support <support@cloudapps.co.il>\nSent: Monday\nold quoted text"
+    assert extract_thread_text(OUTLOOK_WEB, None) == "From: Support\nquoted"
+    plain = extract_thread_text(None, "Ok\n\nOn Mon, Tech <t@x.com> wrote:\n> one\n>> two\n> ____________________\n> end")
+    assert plain == "On Mon, Tech <t@x.com> wrote:\none\ntwo\n———\nend"
+    assert extract_thread_text(None, "no quote here") == ""
+    assert extract_thread_text(GMAIL_REPLY, None, "Fwd: printer") == ""
+    assert extract_thread_text(None, "x\nFrom: a\n" + "y\n" * 30000).endswith("(ההתכתבות קוצרה)")
+    assert with_thread("new", "") == "new"
+    assert with_thread("new", "old") == "new\n\n——— ההתכתבות הקודמת (מתוך המייל) ———\nold"

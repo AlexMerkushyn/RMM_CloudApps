@@ -76,7 +76,7 @@ class FakeClient:
 ALEX = Contact(83164, "אלכס בודק", "alex.tester@example.com", "11599", "Test Co", "054-123456")
 
 
-def make_msg(subject, sender="alex.tester@example.com", uid="1", attachment=False, msgid="<m1@test>"):
+def make_msg(subject, sender="alex.tester@example.com", uid="1", attachment=False, msgid="<m1@test>", body="Hello, printer is broken"):
     m = EmailMessage()
     m["From"] = f"Alex <{sender}>"
     m["To"] = "support@cloudapps.co.il"
@@ -85,7 +85,7 @@ def make_msg(subject, sender="alex.tester@example.com", uid="1", attachment=Fals
     m["In-Reply-To"] = "<parent@test>"
     m["References"] = "<root@test> <parent@test>"
     m["Date"] = "Thu, 24 Sep 2026 10:00:00 +0300"
-    m.set_content("Hello, printer is broken")
+    m.set_content(body)
     if attachment:
         m.add_attachment(b"PDFDATA", maintype="application", subtype="pdf", filename="scan.pdf")
     msg = MailMessage.from_bytes(m.as_bytes())
@@ -342,3 +342,30 @@ def test_pass_fetches_full_messages_a_few_at_a_time(db, monkeypatch):
     result = mw.run_worker_sync(snap, db)
     assert done == uids and result["processed"] == 25
     assert Box.calls == [10, 10, 5]
+
+
+THREAD_BODY = ("Still not printing\n\nOn Tue, 1 Dec 2026 at 09:00, Dudi <dudi@cloudapps.co.il> wrote:\n"
+               "> Hi Alex, did you restart the printer?\n> ________________________________\n"
+               "> From: Alex <alex.tester@example.com>\n> The printer on floor 3 is broken\n")
+
+
+def test_new_ticket_carries_the_earlier_correspondence(db):
+    """owner 2026-12-04: an e-mail that opens a ticket (a reply to a technician's e-mail from Outlook, or a second e-mail after the
+    first was not recognised) brings the whole quoted conversation into the ticket, not only the last message."""
+    client = FakeClient([ALEX])
+    outcome, _, rec = run(db, client, make_msg("RE: Printer", body=THREAD_BODY))
+    assert outcome == OK and rec.action == "ticket_created"
+    text = client.created[0].html_text
+    assert "Still not printing" in text
+    assert "ההתכתבות הקודמת (מתוך המייל)" in text
+    assert "did you restart the printer?" in text and "The printer on floor 3 is broken" in text
+    assert "_" * 30 not in text.replace("_" * 27, "")       # Outlook's separator never looks like an entry's border
+    assert text.index("Still not printing") < text.index("ההתכתבות הקודמת")
+
+
+def test_reply_to_ticket_keeps_only_the_new_text(db):
+    client = FakeClient([ALEX], existing_tickets={"SC26000999"})
+    outcome, _, _ = run(db, client, make_msg("RE: [SC26000999] Printer", body=THREAD_BODY))
+    assert outcome == OK
+    text = client.appended[0][1]
+    assert "Still not printing" in text and "did you restart" not in text and "ההתכתבות הקודמת" not in text

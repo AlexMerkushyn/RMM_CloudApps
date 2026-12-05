@@ -295,6 +295,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             _event(db, t, "call_type", {"before": t.call_type, "after": f["call_type"]}, now)
         # the portal's state follows «סוג קריאה» first, then the status (settings.follow_priority, owner 2026-11-23)
         moved = False
+        was_closed = (not t.prio_active) or t.state in ("closed", "final", "cancelled")
         nxt = cfg.follow_priority(t, f, rules, status_map)
         if nxt is not None and (nxt[0] != t.state or (nxt[0] == "waiting" and nxt[1] and nxt[1] != t.wait_reason)):
             new_state, reason = nxt
@@ -320,6 +321,8 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             counts["closed"] += 1
         elif not t.prio_active and f["prio_active"]:
             _event(db, t, "reopened", {"status": f["prio_status"]}, now)
+        if not was_closed and (not f["prio_active"] or t.state in ("closed", "final", "cancelled")):
+            t.closed_at, t.closed_by_id = now, None    # closed in Priority, not here: «סגורות» shows this moment and «Priority» (owner 2026-12-05)
         helpers_changed = list(f["prio_technicians"] or []) != list(t.prio_technicians or [])
         for k, v in f.items():
             setattr(t, k, v)

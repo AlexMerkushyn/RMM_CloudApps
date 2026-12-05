@@ -24,6 +24,7 @@ import { AssistPanel } from '../components/ServiceCalls/SvcAssist';
 import { NoticePanel } from '../components/ServiceCalls/SvcNotice';
 import { SvcModuleNav } from '../components/ServiceCalls/SvcModuleNav';
 import { PriorityRefreshButton, TicketBadges, TicketDetailsGrid, TicketMeta, TicketTabs, TicketWork } from '../components/ServiceCalls/SvcTicketView';
+import { CalendarReminder, CopyTicketLink } from '../components/ServiceCalls/SvcTicketShare';
 import { useSvcTicket, useTabAndMode } from '../components/ServiceCalls/useSvcTicket';
 import { TicketComposer } from '../components/ServiceCalls/SvcComposer';
 import { ContactComputers } from '../components/ServiceCalls/SvcDevices';
@@ -60,7 +61,7 @@ const ServiceCallPage: React.FC = () => {
     const { user } = useAuth();
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
     const { t, err, reload, onCard, fast } = useSvcTicket(docno);       // reads itself again (owner 2026-11-23)
-    const tm = useTabAndMode();
+    const tm = useTabAndMode(docno);
     const ready = t && t.docno === docno;
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-card">
@@ -73,6 +74,8 @@ const ServiceCallPage: React.FC = () => {
                         <Box sx={{ flex: 1 }} />
                         <Button size="small" color="inherit" startIcon={<RefreshIcon />} onClick={reload} sx={{ color: 'text.secondary' }}>רענון</Button>
                         <PriorityRefreshButton docno={t.docno} onQueued={fast} />
+                        <CopyTicketLink docno={t.docno} />
+                        <CalendarReminder t={t} />
                     </Box>
                     <Typography component="h2" sx={{ fontSize: 22, fontWeight: 600, mt: 1, lineHeight: 1.35 }}>{t.details || '—'}</Typography>
                     <TicketMeta t={t} onReload={reload} full />
@@ -83,7 +86,7 @@ const ServiceCallPage: React.FC = () => {
                         <RoutePanels t={t} reload={reload} />
                         <Paper variant="outlined" sx={{ ...cardSx, mb: 2, overflow: 'clip' }}>
                             <TicketTabs t={t} onCard={onCard} reload={reload} tab={tm.tab} onTab={tm.onTab} />
-                            {t.can_work && <Box sx={{ px: { xs: 1.5, md: 2 }, pb: 2 }}><TicketComposer t={t} mode={tm.mode} onMode={tm.onMode} onCard={onCard} onSent={tm.onSent} /></Box>}
+                            {t.can_work && <Box sx={{ px: { xs: 1.5, md: 2 }, pb: 2 }}><TicketComposer key={t.docno} t={t} mode={tm.mode} onMode={tm.onMode} onCard={onCard} onSent={tm.onSent} /></Box>}
                         </Paper>
                     </Box>
                     <Box sx={{ minWidth: 0 }}>

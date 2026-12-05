@@ -374,7 +374,7 @@ async def outcome(db: AsyncSession, vid: int, user: User, what: str, note: str, 
     elif what == "solved":
         await deliver_device(db, t, v, user)
         await db.execute(update(SvcTicket).where(SvcTicket.id == t.id).values(state="closed", state_since=_now(), close_code="solved",
-                                                                               closed_at=_now(), last_tech_at=_now(), version=SvcTicket.version + 1))
+                                                                               closed_at=_now(), closed_by_id=user.id, last_tech_at=_now(), version=SvcTicket.version + 1))
         await db.refresh(t)
         await _enqueue(db, t, user, cfg.call_type_for(rules, "closed", close_code="solved"), None)
     elif what == "lab":

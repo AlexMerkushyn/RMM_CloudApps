@@ -40,7 +40,14 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "צפייה: רשימת התבניות (לשימוש בשליחה); עריכה: יצירה, שינוי ומחיקה של תבניות — נושא, טקסט, שדות וקבצים מצורפים"},
             {"key": "portfolio.kb", "label": "מאגר מידע", "module": "kb", "description": "מאמרים, תיקיות, קבצים מצורפים, ייבוא וייצוא"},
             {"key": "portfolio.work_procedures", "label": "נהלי עבודה",
-             "description": "הלשונית «נהלי עבודה» בתיק לקוח (נהלים קריטיים / חשובים / נוספים): קריאה ואישור קריאה; כתיבה — הוספה, עריכה, מחיקה ובקשת אישור קריאה עם בוחן"},
+             "description": "הלשונית «נהלי עבודה» בתיק לקוח (נהלים קריטיים / חשובים / נוספים): קריאה ואישור קריאה; כתיבה — עריכה, "
+                            "גרירה בין העמודות, בקשת אישור קריאה עם בוחן, תזכורות וצפייה בתשובות. הוספה ומחיקה — בהרשאות נפרדות"},
+            {"key": "portfolio.work_procedures_add", "label": "הוספת נהלי עבודה", "levels": ["none", "write"],
+             "description": "הכפתור «הוספת נוהל» בלשונית «נהלי עבודה» — נוהל חדש, עם בקשת אישור קריאה ובוחן. "
+                            "דורשת גם «נהלי עבודה» בצפייה; עריכה של נוהל קיים — «נהלי עבודה» בעריכה"},
+            {"key": "portfolio.work_procedures_delete", "label": "מחיקת נהלי עבודה", "levels": ["none", "write"],
+             "description": "מחיקת נוהל בלשונית «נהלי עבודה», יחד עם האישורים שנאספו עליו. דורשת גם «נהלי עבודה» בצפייה; "
+                            "נוהל של החברה הראשית נמחק רק בחברה הראשית"},
             {"key": "portfolio.notes", "label": "פתקים"},
             {"key": "portfolio.network_map", "label": "מפת רשת", "module": "network_map"},
             {"key": "portfolio.diagram", "label": "דיאגרמת תשתית", "module": "diagram"},
@@ -76,6 +83,9 @@ CATALOG: List[Dict[str, Any]] = [
             {"key": "service_calls.urgency", "label": "קביעת דחיפות", "module": "service_calls", "levels": ["none", "write"],
              "description": "בתור הקריאות: קביעה ידנית של «דחיפות» לקריאה — ירוקה, צהובה או אדומה — במקום החישוב האוטומטי "
                             "(SLA, VIP וזמן ההמתנה), והחזרה לאוטומטית. בלי ההרשאה רואים את הדחיפות ולא משנים"},
+            {"key": "service_calls.presence", "label": "שינוי נוכחות של אחרים", "module": "service_calls", "levels": ["none", "write"],
+             "description": "בלוח המנהל, ברשימת «הצוות»: «התחלת יום», הזמינות, איפה עובדים היום ו«סיום יום» של עובד אחר — עם סיבה, "
+                            "ונרשם מי שינה. המנהל התורן מקבל אותה ליום שלו בלי ההרשאה"},
             {"key": "service_calls.field", "label": "יציאות לשטח", "module": "service_calls",
              "description": "הלשונית «יציאות לשטח»: צפייה — הקריאות שמחכות ליציאה והיציאות שתוכננו; עריכה — תכנון יציאה ושיבוץ טכנאי, "
                             "עריכת פרטי היציאה (גם הכתובת) ו«החזרה לתור». «היציאה שלי» (הביקורים שלי) לא צריכה את ההרשאה. "
@@ -425,6 +435,8 @@ _LEGACY_SOURCES = {
     "portfolio.employee_mail_templates": None,
     "portfolio.kb": "portfolio.kb",
     "portfolio.work_procedures": None,   # 2026-10-21: migration l1n3p5r7t9v1 gives it with the level of portfolio.kb
+    "portfolio.work_procedures_add": None,      # 2026-12-04: migration b3d5f7h9j1l4 gives it to groups with portfolio.work_procedures:write
+    "portfolio.work_procedures_delete": None,   # same (adding / deleting were part of portfolio.work_procedures:write until then)
     "portfolio.notes": "portfolio",
     "portfolio.network_map": "portfolio.network_map",
     "portfolio.diagram": "portfolio.diagram",
@@ -480,6 +492,7 @@ _LEGACY_SOURCES = {
     "service_calls.work": None,
     "service_calls.assign": None,
     "service_calls.bulk_state": None,     # 2026-11-22: only groups that are given it (Creator always)
+    "service_calls.presence": None,       # 2026-12-04: only groups that are given it (Creator always); the manager of the day has it for his day
     "service_calls.urgency": None,        # 2026-11-25: only groups that are given it (Creator always) — owner: «only who has the right»
     "service_calls.field": None,          # 2026-11-23: only groups that are given it (Creator always) — owner: «only who has the right»
     "service_calls.lab": None,            # 2026-11-24: as «יציאות לשטח» — only groups that are given it (Creator always)

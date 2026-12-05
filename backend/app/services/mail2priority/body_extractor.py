@@ -1,7 +1,8 @@
 """
 app/services/mail2priority/body_extractor.py — extracts the "clean" email text for a ticket.
 
-Only the customer's new text goes into the ticket:
+Only the customer's new text goes into the ticket (a NEW ticket also gets the quoted earlier correspondence under it —
+`extract_thread_text`, owner 2026-12-04):
   - no quote of the previous correspondence (Gmail/Outlook/Apple/Thunderbird);
   - no signature (mail client signature blocks, "-- ", "Sent from my iPhone",
     closing phrases such as "בברכה," / "Best regards" and everything after them);
@@ -215,6 +216,50 @@ def extract_body_text(html_body: str | None, text_body: str | None, subject: str
         # If everything was cut (e.g. the email starts with a quote), retry without cutting quotes
         lines = _cut_lines(_normalize_lines(text), cut_quotes=False)
     return "\n".join(lines)
+
+
+# ─── The earlier correspondence of a new ticket (owner 2026-12-04) ─────────────
+THREAD_TITLE = "ההתכתבות הקודמת (מתוך המייל)"
+THREAD_MAX = 20000
+_RULE_RUN_RE = re.compile(r"^[-_=~]{10,}|[-_=~]{10,}$")
+
+
+def extract_thread_text(html_body: str | None, text_body: str | None, subject: str = "") -> str:
+    """
+    The correspondence quoted under the new text — from the first reply header («From:» / «מאת:» / «On … wrote:» / «> …») to the end,
+    as plain text, the «>» marks removed. Only for a NEW ticket (`build_ticket_text(with_thread=True)`): an e-mail that opens a ticket
+    is often an answer to a technician's e-mail sent outside the portal, or a customer's second e-mail after the first was not
+    recognised — the ticket must carry the whole conversation, not only the last message. A forward keeps it in the body already ("").
+    Long runs of - _ = ~ are shortened: the portal's body parser reads them as entry borders (service_calls/body.py).
+    """
+    if _FORWARD_SUBJECT_RE.match(subject or ""):
+        return ""
+    text = _html_to_text(html_body, cut_quotes=False) if html_body and html_body.strip() else ""
+    if not text.strip():
+        text = text_body or ""
+    lines = _normalize_lines(text)
+    start = next((i for i, line in enumerate(lines) if _REPLY_HEADER_RE.match(line) or line.startswith(">")), None)
+    if start is None:
+        return ""
+    out: list[str] = []
+    for line in lines[start:]:
+        line = _RULE_RUN_RE.sub("———", re.sub(r"^(>\s?)+", "", line).strip())
+        if not line and (not out or not out[-1]):
+            continue
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    thread = "\n".join(out)
+    if len(thread) > THREAD_MAX:
+        thread = thread[:THREAD_MAX].rstrip() + "\n… (ההתכתבות קוצרה)"
+    return thread
+
+
+def with_thread(body: str, thread: str) -> str:
+    """The new text, then the earlier correspondence under its title."""
+    if not thread:
+        return body
+    return f"{body}\n\n——— {THREAD_TITLE} ———\n{thread}" if body else f"——— {THREAD_TITLE} ———\n{thread}"
 
 
 # ─── Building HTML for Priority ───────────────────────────────────────────────

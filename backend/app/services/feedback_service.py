@@ -223,7 +223,33 @@ def render_reporter_email(report: FeedbackReport, message: str, sender_name: str
 </div></body></html>"""
 
 
-async def send_reporter_email(db: AsyncSession, report: FeedbackReport, message: str, sender: User) -> tuple[bool, str | None]:
+REPORTER_MAX_FILES = 5            # «עדכון למדווח» with files (owner 2026-12-04)
+REPORTER_MAX_TOTAL = 20 * 1024 * 1024
+
+
+def reporter_files(uploads: list[tuple[str, bytes]]) -> list[MailAttachment]:
+    """The files attached to «עדכון למדווח»: ≤ REPORTER_MAX_FILES, each checked like a file of a reply to a customer (the type by
+    extension AND first bytes, never HTML / SVG / scripts, ≤ 10MB — `service_calls.files.check("reply")`), ≤ 20MB together.
+    Never stored — they only go in the e-mail. Raises InvalidAttachment with the reason."""
+    from app.services.service_calls import files as fl
+    from app.services.service_calls.actions import ActionError
+    if len(uploads) > REPORTER_MAX_FILES:
+        raise InvalidAttachment(f"עד {REPORTER_MAX_FILES} קבצים")
+    if sum(len(d) for _, d in uploads) > REPORTER_MAX_TOTAL:
+        raise InvalidAttachment(f"הקבצים יחד גדולים מדי (עד {REPORTER_MAX_TOTAL // (1024 * 1024)}MB)")
+    out = []
+    for name, data in uploads:
+        name = fl.clean_name(name)
+        try:
+            mime = fl.check("reply", name, data)
+        except ActionError as e:
+            raise InvalidAttachment(f"{name}: {e.message}")
+        out.append(MailAttachment(name, data, mime.split(";")[0]))
+    return out
+
+
+async def send_reporter_email(db: AsyncSession, report: FeedbackReport, message: str, sender: User,
+                              files: list[MailAttachment] | None = None) -> tuple[bool, str | None]:
     if not report.user_email:
         return False, "למדווח אין כתובת מייל"
     try:
@@ -233,4 +259,4 @@ async def send_reporter_email(db: AsyncSession, report: FeedbackReport, message:
     subject = f"עדכון: {KIND_HE.get(report.kind, report.kind)} #{report.number} — {STATUS_HE.get(report.status, report.status)}"
     panda = panda_attachment()
     return await send_html(smtp, [report.user_email], subject, render_reporter_email(report, message, sender.full_name or sender.username),
-                           [panda] if panda else [], reply_to=sender.email)
+                           ([panda] if panda else []) + list(files or []), reply_to=sender.email)

@@ -35,7 +35,7 @@ GET  /service-calls/templates (work:read), POST|PUT|DELETE /service-calls/templa
 POST /service-calls/tickets/{docno}/tasks, POST /service-calls/tasks/{id}/done, DELETE /service-calls/tasks/{id}  service_calls.work:write
 GET  /service-calls/my-day                                service_calls.work:read — «היום שלי»
 POST /service-calls/presence/heartbeat (work:read), GET /service-calls/presence (work:read) — my presence / the team
-PUT  /service-calls/presence/me (work:write); PUT /service-calls/presence/{user_id} — a manager's fix with a reason
+PUT  /service-calls/presence/me (work:write); PUT /service-calls/presence/{user_id} — a fix with a reason («שינוי נוכחות של אחרים» / a manager)
 GET  /service-calls/presence/{user_id}/history            own, or a manager — the day's changes
 GET  /service-calls/tv                                    service_calls.tv or service_calls.work (read) — «מסך טלוויזיה»
 POST /service-calls/transfers/{id}/accept|decline|cancel   the receiver / the sender or a manager — a hand-over with acceptance
@@ -73,6 +73,7 @@ from app.services.service_calls import prio_files
 from app.services.service_calls import assist as svc_assist
 from app.services.service_calls import notices as svc_notices
 from app.services.service_calls import calls as svc_calls
+from app.services.service_calls import company_search
 from app.services.service_calls import urgency as svc_urgency
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -122,6 +123,13 @@ async def put_settings(request: Request, body: dict = Body(...), db: AsyncSessio
         raise HTTPException(status_code=422, detail=str(e))
     row = await sync.get_or_create(db)
     before = {k: getattr(row, k) for k in changes}
+    if "options" in changes:          # «מנהל תורן קבוע» / «מחליף» (owner 2026-12-05): active portal users only
+        for k in ("user_id", "backup_id"):
+            uid = changes["options"]["duty"][k]
+            if uid and uid != ((cfg.normalize_options(row.options)["duty"]).get(k)):
+                u = await db.get(User, UUID(uid))
+                if u is None or not u.is_active:
+                    raise HTTPException(status_code=422, detail="מנהל תורן קבוע: המשתמש לא נמצא או לא פעיל")
     for k, v in changes.items():
         setattr(row, k, v)
     if "monitor_from" in changes and changes["monitor_from"] != before.get("monitor_from"):
@@ -227,6 +235,15 @@ async def _helper_names(db: AsyncSession, rows: list) -> None:
         r["helpers"] = [{"id": i, "name": names.get(i, "—")} for i in r.get("helper_ids") or []]
 
 
+async def _closer_names(db: AsyncSession, rows: list) -> None:
+    """Closed rows → + `closed_by` (the person's name) — one query for the page."""
+    ids = {r["closed_by_id"] for r in rows if r.get("closed_by_id")}
+    names = {str(u.id): (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_([UUID(i) for i in ids])))).scalars()} if ids else {}
+    for r in rows:
+        if "closed_at" in r:
+            r["closed_by"] = names.get(r["closed_by_id"] or "")
+
+
 def _wait_mark(t: SvcTicket) -> Optional[dict]:
     """«הייתה בהמתנה» (owner 2026-12-01): the portal returned the ticket from «ממתינה» to the pool — shown while it is still in the pool
     since that moment (any later move of the state ends it; the event stays in the timeline)."""
@@ -259,6 +276,9 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "tags": t.tags or [], "due_at": _iso(t.due_at),
         "prio_open": bool(t.prio_active and t.state in actions.CLOSED),   # closed here, still open in Priority (2026-11-25)
         "wait_returned": _wait_mark(t),
+        # «סגורות» (owner 2026-12-05): when and who — `closed_by` is filled by `_closer_names`; none = closed in Priority
+        **({"closed_at": _iso(t.closed_at or t.state_since), "closed_by_id": str(t.closed_by_id) if t.closed_by_id else None}
+           if (not t.prio_active or t.state in actions.CLOSED) else {}),
     }
 
 
@@ -273,9 +293,26 @@ def _open_cond(active: bool):
 QUEUE_STATE_ORDER = ("unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab", "closed", "final", "cancelled")
 
 
+def _replied_cond():
+    """«הלקוח השיב»: a customer message after the last thing a technician did in the portal (the row's `replied`, the filter)."""
+    return and_(SvcTicket.last_customer_at.isnot(None), or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
+
+
+def _new_message_first():
+    """Owner 2026-12-04: an open ticket with a new customer message is always on top of the queue (whatever the sort) and lit —
+    until a technician does something in it (`last_tech_at`: a reply, a note, a move, the timer…)."""
+    from sqlalchemy import case
+    return case((and_(_replied_cond(), SvcTicket.state.notin_(("closed", "final", "cancelled"))), 0), else_=1)
+
+
 def _queue_order(sort: Optional[str], direction: str, owner_name, urg: Optional[dict] = None) -> list:
     """Owner 2026-11-22: every column of the queue sorts (on the server — the list is paged). No / an unknown key = the old order
-    (VIP first, the newest first); a key sorts by it, empty values last, then the newest first."""
+    (VIP first, the newest first); a key sorts by it, empty values last, then the newest first. Always first: the open tickets with a
+    new customer message (`_new_message_first`, owner 2026-12-04)."""
+    return [_new_message_first(), *_column_order(sort, direction, owner_name, urg)]
+
+
+def _column_order(sort: Optional[str], direction: str, owner_name, urg: Optional[dict] = None) -> list:
     from sqlalchemy import case
     if sort not in QUEUE_SORTS:
         return [SvcTicket.vip.desc(), SvcTicket.started_at.desc().nullslast(), SvcTicket.docno.desc()]
@@ -296,6 +333,7 @@ QUEUE_SORTS = {
     "details": func.lower(func.coalesce(Company.name, SvcTicket.cust_des, SvcTicket.custname)),     # the column's first line is the customer
     "contact_name": func.lower(SvcTicket.contact_name), "state": None, "owner": None, "urgency": None,
     "sla": SvcTicket.sla_due_at, "started_at": SvcTicket.started_at,
+    "closed_at": func.coalesce(SvcTicket.closed_at, SvcTicket.state_since),         # «נסגרה» on «סגורות» (owner 2026-12-05)
 }
 
 
@@ -312,6 +350,7 @@ async def tickets(
     replied: bool = False,
     sla_filter: Optional[str] = Query(None, alias="sla", max_length=12),
     tag: Optional[str] = Query(None, max_length=60),
+    owners: Optional[str] = Query(None, max_length=1000),        # «מטפל»: user ids / «none», comma-separated (owner 2026-12-04)
     sort: Optional[str] = Query(None, max_length=16),
     direction: str = Query("desc", alias="dir", pattern="^(asc|desc)$"),
     page: int = Query(0, ge=0),
@@ -323,8 +362,7 @@ async def tickets(
     if mine:
         conds.append(_mine(me))
     if replied:   # a new customer message after the last thing a technician did in the portal
-        conds.append(SvcTicket.last_customer_at.isnot(None))
-        conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
+        conds.append(_replied_cond())
     if state:
         conds.append(SvcTicket.state == state)
     if tag and tag.strip():
@@ -342,11 +380,17 @@ async def tickets(
         conds.append(SvcTicket.prio_technician == technician)
     if no_technician:
         conds.append(or_(SvcTicket.prio_technician.is_(None), SvcTicket.prio_technician.in_(rules["unassigned_logins"] or [""])))
+    who = queue.owner_list(owners)
+    if who:
+        ids = [UUID(x) for x in who if x != queue.NO_OWNER]
+        conds.append(or_(*([SvcTicket.owner_id.in_(ids)] if ids else []), *([SvcTicket.owner_id.is_(None)] if queue.NO_OWNER in who else [])))
     if q and q.strip():
         like = f"%{q.strip()}%"
+        # the customer as «תיק לקוח» finds it — the «דף הבית» data (tags, fields, contacts) and its domains (owner 2026-12-04)
+        companies = await company_search.matching(db, q)
         conds.append(or_(SvcTicket.docno.ilike(like), SvcTicket.details.ilike(like), SvcTicket.cust_des.ilike(like),
                          SvcTicket.custname.ilike(like), SvcTicket.contact_name.ilike(like), SvcTicket.contact_phone.ilike(like),
-                         Company.name.ilike(like)))
+                         Company.name.ilike(like), *([SvcTicket.company_id.in_(companies)] if companies else [])))
     owner = User.__table__.alias("owner")
     owner_name = func.coalesce(func.nullif(owner.c.full_name, ""), owner.c.username)       # the full name (owner 2026-11-23)
     tech = select(SvcTechnician.priority_login, func.coalesce(func.nullif(User.full_name, ""), User.username).label("name")) \
@@ -358,6 +402,8 @@ async def tickets(
             .where(and_(*conds)))
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
     urg = await _urgency_ctx(db)
+    if not active and sort is None:          # «סגורות»: the last closed first unless another column is chosen (owner 2026-12-05)
+        sort, direction = "closed_at", "desc"
     rows = (await db.execute(base.order_by(*_queue_order(sort, direction, owner_name, urg))
                              .offset(page * page_size).limit(page_size))).all()
     await _urgency_names(db, urg, [r[0] for r in rows])
@@ -367,6 +413,7 @@ async def tickets(
                                       .group_by(SvcTicket.state))).all())
     out_rows = [_row(*r, rules, urg) for r in rows]
     await _helper_names(db, out_rows)
+    await _closer_names(db, out_rows)
     return {"total": total, "page": page, "page_size": page_size, "rows": out_rows,
             "by_state": by_state, "states": cfg.STATES, "close_codes": cfg.CLOSE_CODES, "wait_reasons": cfg.WAIT_REASONS,
             "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
@@ -399,6 +446,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
     msgs = (await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id).order_by(SvcMessage.at.desc(), SvcMessage.id.desc()).limit(500))).scalars().all()
     out_state = {o.id: o for o in outbox}
     msg_files = await _message_files(db, t.id, [m.id for m in msgs])
+    msg_mail = await svc_notices.mail_marks(db, t.id, msgs)
     snap = await db.get(SvcBodySnapshot, t.id)
     entries = (await db.execute(select(SvcTimeEntry, func.coalesce(func.nullif(User.full_name, ""), User.username)).join(User, User.id == SvcTimeEntry.user_id)
                                 .where(SvcTimeEntry.ticket_id == t.id).order_by(SvcTimeEntry.started_at.desc()))).all()
@@ -447,7 +495,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "time": [_time_row(e, name, me) for e, name in entries],
         "time_total_min": sum(timer.minutes(e) for e, _ in entries),
         "messages": [{"id": m.id, "kind": m.kind, "source": m.source, "author": m.author, "text": m.text, "at": _iso(m.at), "history": m.history,
-                      "mine": bool(m.user_id and m.user_id == me.id), "files": msg_files.get(m.id, []),
+                      "mine": bool(m.user_id and m.user_id == me.id), "files": msg_files.get(m.id, []), "mail": msg_mail.get(m.id),
                       "send_state": (OUTBOX_STATE.get(out_state[m.outbox_id].state) if m.outbox_id in out_state else None),
                       "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
         "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
@@ -491,6 +539,7 @@ class MoveIn(BaseModel):
     wait_reason: Optional[str] = Field(None, max_length=32)
     follow_up_at: Optional[datetime] = None
     close_code: Optional[str] = Field(None, max_length=32)
+    duplicate_of: Optional[str] = Field(None, max_length=20)   # «קריאה כפולה» — the original's number (optional, owner 2026-12-04)
     override_reason: str = Field("", max_length=500)       # the manager of the day: close with an open required task
     wait_note: Optional[str] = Field(None, max_length=4000)   # «המתנה»: the description / reason (owner 2026-11-28) → the task
     remind: bool = False          # «המתנה» → «חלון תזכורת» at `follow_up_at` exactly (owner 2026-11-28, 3rd round; task_reminders)
@@ -540,7 +589,8 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
             await svc_notices.reply_mail_check(db, t, me, body.mail_to)
         except actions.ActionError as e:
             raise HTTPException(status_code=e.status, detail=e.message)
-    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason)
+    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code, body.override_reason,
+               duplicate_of=body.duplicate_of)
     if body.state == "waiting":                  # «משימות» (owner 2026-11-28): the wait and its description become a task at once
         from app.services.service_calls import tasks as task_center
         await db.refresh(t)
@@ -558,9 +608,9 @@ async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me:
             await task_reminders.clear_ticket(db, t)
         if body.mail:             # the text as a reply to the customer (the conversation + the Priority body), then by e-mail
             await db.refresh(t)
-            await _act(db, actions.append_reply, db, t, me, text)
+            msg = await _act(db, actions.append_reply, db, t, me, text)
             try:
-                n = await svc_notices.reply_mail(db, t, me, text, to=body.mail_to)
+                n = await svc_notices.reply_mail(db, t, me, text, to=body.mail_to, message_id=msg.id)
                 mail = {"state": n.state, "to": n.to_email, "error": n.error}
             except actions.ActionError as e:
                 mail = {"state": "failed", "error": e.message}
@@ -716,11 +766,11 @@ async def _mail_ok(db: AsyncSession, t, me: User) -> None:
         raise HTTPException(status_code=e.status, detail=e.message)
 
 
-async def _reply_mail(db: AsyncSession, docno: str, me: User, text: str, files: Optional[list] = None) -> dict:
+async def _reply_mail(db: AsyncSession, docno: str, me: User, text: str, files: Optional[list] = None, message_id: Optional[int] = None) -> dict:
     """After the reply is saved: the same text by e-mail; the result goes back with the card (`mail`)."""
     t = await _get(db, docno)
     try:
-        n = await svc_notices.reply_mail(db, t, me, text, files)
+        n = await svc_notices.reply_mail(db, t, me, text, files, message_id=message_id)
     except actions.ActionError as e:
         return {"state": "failed", "error": e.message}
     return {"state": n.state, "to": n.to_email, "error": n.error}
@@ -731,8 +781,8 @@ async def reply(docno: str, body: ReplyIn, db: AsyncSession = Depends(get_db), m
     t = await _get(db, docno)
     if body.email:                 # checked before the reply is saved — nothing half-done when the mail cannot go
         await _mail_ok(db, t, me)
-    await _act(db, actions.reply, db, t, me, body.text)
-    mail = await _reply_mail(db, docno, me, body.text) if body.email else None
+    msg = await _act(db, actions.reply, db, t, me, body.text)
+    mail = await _reply_mail(db, docno, me, body.text, message_id=msg.id) if body.email else None
     return {**await ticket(docno, db, me), **({"mail": mail} if mail else {})}
 
 
@@ -757,7 +807,7 @@ async def reply_files(docno: str, request: Request, text: str = Form("", max_len
     from app.models.service_calls import SvcFile
     for f in (await db.execute(select(SvcFile).where(SvcFile.message_id == msg.id))).scalars().all():
         await _file_audit(request, me, "SERVICE_CALLS_REPLY_FILE", f)
-    mail = await _reply_mail(db, docno, me, text, [u for u in uploads if len(u[1]) <= svc_files.PRIORITY_MAX_BYTES]) if email else None
+    mail = await _reply_mail(db, docno, me, text, [u for u in uploads if len(u[1]) <= svc_files.PRIORITY_MAX_BYTES], message_id=msg.id) if email else None
     return {**await ticket(docno, db, me), **({"mail": mail} if mail else {})}
 
 
@@ -1524,8 +1574,12 @@ async def get_duty(db: AsyncSession = Depends(get_db), me: User = Depends(work_r
     today = routes.today_il()
     rows = (await db.execute(select(manager.SvcDuty).where(manager.SvcDuty.day >= today).order_by(manager.SvcDuty.day).limit(14))).scalars().all()
     names = await _names(db)
+    now_u, src = await manager.duty_info(db, today)          # the day's, the standing one or his «מחליף» (owner 2026-12-05)
+    st = await manager.standing(db)
     return {"today": today.isoformat(), "duty_self": bool(srow.duty_self), "can_set": user_can(me, "service_calls.assign", "write"),
             "is_manager": await manager.is_manager(db, me),
+            "now": {"user_id": str(now_u.id), "name": now_u.full_name or now_u.username, "source": src, "source_label": manager.DUTY_SOURCES[src]} if now_u else None,
+            "standing": {key: ({"user_id": st[k], "name": names.get(UUID(st[k]))} if st[k] else None) for key, k in (("main", "user_id"), ("backup", "backup_id"))},
             "days": [{"day": r.day.isoformat(), "user_id": str(r.user_id), "name": names.get(r.user_id), "set_by": r.set_by} for r in rows]}
 
 
@@ -1599,7 +1653,8 @@ async def assigned_mine(db: AsyncSession = Depends(get_db), me: User = Depends(w
 
 @router.get("/dashboard")
 async def dashboard(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    return {**(await manager.dashboard(db)), "is_manager": await manager.is_manager(db, me)}
+    return {**(await manager.dashboard(db)), "is_manager": await manager.is_manager(db, me),
+            "can_fix_presence": await manager.can_fix_presence(db, me)}
 
 
 
@@ -1763,7 +1818,7 @@ async def presence_team(db: AsyncSession = Depends(get_db), me: User = Depends(w
     mins = await _alert_min(db)
     return {"me": presence.view(await db.get(presence.SvcPresence, me.id), me, onsite_alert_min=mins),
             "team": await presence.team(db, mins), "statuses": presence.STATUSES, "places": presence.PLACES,
-            "is_manager": await manager.is_manager(db, me)}
+            "is_manager": await manager.is_manager(db, me), "can_fix_presence": await manager.can_fix_presence(db, me)}
 
 
 class PresenceIn(BaseModel):
@@ -1801,8 +1856,8 @@ async def presence_fix(user_id: UUID, body: PresenceIn, request: Request, db: As
 
 @router.get("/presence/{user_id}/history")
 async def presence_history(user_id: UUID, day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    if user_id != me.id and not await manager.is_manager(db, me):
-        raise HTTPException(status_code=403, detail="היסטוריית הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+    if user_id != me.id and not await manager.can_fix_presence(db, me):
+        raise HTTPException(status_code=403, detail="היסטוריית הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שינוי נוכחות של אחרים»")
     return {"events": await presence.history(db, user_id, day or routes.today_il())}
 
 

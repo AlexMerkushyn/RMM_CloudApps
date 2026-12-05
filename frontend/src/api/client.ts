@@ -180,7 +180,11 @@ export interface User {
 }
 /** «משימות»: what a person sets on a task */
 export interface SvcTaskIn { title: string; description?: string | null; assignee_id?: string | null; due_at?: string | null; priority?: string;
-    status?: string; checklist?: (string | { id?: string; text: string; done?: boolean })[]; parent_id?: number | null; due_mode?: SvcDueMode }
+    status?: string; checklist?: (string | { id?: string; text: string; done?: boolean })[]; parent_id?: number | null; due_mode?: SvcDueMode;
+    /** «עוד אחראים» — the whole list (owner 2026-12-04) */
+    co_assignee_ids?: string[];
+    /** sub-tasks made with a new task, each with its people (owner 2026-12-04) */
+    subtasks?: { title: string; assignee_id?: string | null; co_assignee_ids?: string[]; due_at?: string | null; due_mode?: SvcDueMode }[] }
 export interface ProfileIn { full_name?: string; email?: string; phone?: string; city?: string; address?: string; gender?: string; avatar?: string }
 /** «חתימה למיילים» in «הפרופיל שלי» (owner 2026-11-28): `image` a data URI, `preview` the ready HTML (an e-mail gets the picture inline) */
 export interface MailSignature { text: string; image: string | null; image_place: string; places: Record<string, string>; set: boolean; preview: string }
@@ -1347,6 +1351,14 @@ export const api = {
         client.patch<FeedbackReport>(`/feedback/${number}`, data).then(r => r.data),
     notifyFeedbackReporter: (number: number, message: string, status?: string) =>
         client.post<FeedbackReport>(`/feedback/${number}/notify-reporter`, { message, status }).then(r => r.data),
+    /** the same e-mail with files attached (owner 2026-12-04) — never stored, only mailed */
+    notifyFeedbackReporterFiles: (number: number, message: string, files: File[], status?: string) => {
+        const fd = new FormData();
+        fd.append('message', message);
+        if (status) fd.append('status', status);
+        files.forEach(f => fd.append('files', f));
+        return client.post<FeedbackReport>(`/feedback/${number}/notify-reporter-files`, fd).then(r => r.data);
+    },
     resendFeedbackEmail: (number: number) =>
         client.post<FeedbackReport>(`/feedback/${number}/resend`).then(r => r.data),
     deleteFeedbackReport: (number: number) =>
@@ -1719,7 +1731,7 @@ export const api = {
     svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
     svcRefresh: (docno: string) => client.post<{ queued: boolean; at: string }>(`/service-calls/tickets/${encodeURIComponent(docno)}/refresh`).then(r => r.data),
     svcTake: (docno: string, version: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/take`, { version }).then(r => r.data),
-    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; wait_note?: string; follow_up_at?: string; remind?: boolean; due_mode?: SvcDueMode; close_code?: string; override_reason?: string;
+    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; wait_note?: string; follow_up_at?: string; remind?: boolean; due_mode?: SvcDueMode; close_code?: string; duplicate_of?: string; override_reason?: string;
         /** «שליחת מייל ללקוח» from «המתנה» (owner 2026-12-01); `mail_to` — for this send only */
         mail?: boolean; mail_to?: string }) =>
         client.post<SvcReplyResult>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),

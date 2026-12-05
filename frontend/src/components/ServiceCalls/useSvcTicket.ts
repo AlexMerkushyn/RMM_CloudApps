@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { SvcTicketCard } from '../../types/serviceCalls';
+import { readDraft, saveDraft } from './svcTicketDraft';
 import { apiErrorText } from '../../utils/passwords';
 
 export const POLL_MS = 15000;
@@ -64,9 +65,16 @@ export function useSvcTicket(docno: string, onChanged?: () => void) {
 export type TicketTab = 'chat' | 'internal' | 'related' | 'time' | 'procedures' | 'timeline';
 export type ComposeMode = 'reply' | 'note';
 
-export const useTabAndMode = (onSent?: () => void) => {
-    const [tab, setTab] = useState<TicketTab>('chat');
-    const [mode, setMode] = useState<ComposeMode>('reply');
+export const useTabAndMode = (docno: string, onSent?: () => void) => {
+    // the open tab / writing mode move with the ticket to «דף מלא» and back (owner 2026-12-04, svcTicketDraft.ts)
+    const [tab, setTab] = useState<TicketTab>(() => (readDraft(docno).tab as TicketTab) || 'chat');
+    const [mode, setMode] = useState<ComposeMode>(() => readDraft(docno).mode || 'reply');
+    const [cur, setCur] = useState(docno);
+    if (cur !== docno) {            // the side panel switched to another ticket — its own tab / mode
+        const d = readDraft(docno);
+        setCur(docno); setTab((d.tab as TicketTab) || 'chat'); setMode(d.mode || 'reply');
+    }
+    useEffect(() => { if (cur === docno) saveDraft(docno, { tab: tab === 'chat' ? undefined : tab, mode: mode === 'reply' ? undefined : mode }); }, [cur, docno, tab, mode]);
     return {
         tab, mode,
         onTab: (x: TicketTab) => { setTab(x); if (x === 'chat') setMode('reply'); if (x === 'internal') setMode('note'); },

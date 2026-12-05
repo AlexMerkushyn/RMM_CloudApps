@@ -10,6 +10,7 @@ Settings of «קריאות שירות» (svc_settings, one row) — every rule i
 from __future__ import annotations
 
 import re
+import uuid as _uuid
 from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -71,7 +72,7 @@ KNOWN_CALL_TYPES = ["לשיבוץ", "בטיפול", "ממתין ללקוח", "א
 WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיעה", "lab": "מעבדה", "phone": "טלפון", "other": "אחר"}
 WAIT_REASONS = {"customer": "ממתין ללקוח", "no_answer": "אין מענה מהלקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
 CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_reproduced": "לא משתחזר", "quote_declined": "הצעה נדחתה",
-               "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "כפילות", "other": "אחר"}
+               "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "קריאה כפולה", "other": "אחר"}   # «קריאה כפולה» (owner 2026-12-04): + the original
 # the portal's own moves of a ticket (stage 1B): from → allowed targets; «take» is separate. «onsite» / «quote» / «lab» are
 # entered only through their forms (services/service_calls/routes.py) — ROUTE_FROM says from where
 PERSON_MOVES = {"assigned": {"in_progress", "waiting", "closed"}, "in_progress": {"waiting", "closed"},
@@ -357,6 +358,10 @@ TASK_ESCALATION_DEFAULTS = {"enabled": False, "hours": 4, "to": "manager", "reas
 #   nobody: `nobody` = «all» (everyone who works on tickets) or «manager» (the manager of the day); `days` — how long an unconfirmed one
 #   keeps popping up.
 TASK_REMINDER_DEFAULTS = {"nobody": "all", "days": 3}
+# - «מייל למי שקיבל משימה» (owner 2026-12-04, task_mail.py): an e-mail to every person a task was given to by someone else (the
+#   main one and «עוד אחראים», a new task, a change of who, a sub-task) — off by default (keep it off on dev); `recurring` — also the
+#   tasks a recurring task makes by itself.
+TASK_MAIL_DEFAULTS = {"enabled": False, "recurring": False}
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
@@ -386,7 +391,7 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
     tk = tk if isinstance(tk, dict) else {}
     out = {"auto": dict(TASK_AUTO_DEFAULTS), "sources": {k: dict(v) for k, v in TASK_SOURCE_DEFAULTS.items()},
            "features": dict(TASK_FEATURES), "statuses": dict(TASK_STATUSES), "digest": {**TASK_DIGEST_DEFAULTS, "days": list(TASK_DIGEST_DEFAULTS["days"])},
-           "escalation": dict(TASK_ESCALATION_DEFAULTS), "reminders": dict(TASK_REMINDER_DEFAULTS)}
+           "escalation": dict(TASK_ESCALATION_DEFAULTS), "reminders": dict(TASK_REMINDER_DEFAULTS), "mail": dict(TASK_MAIL_DEFAULTS)}
     ta = tk.get("auto") if isinstance(tk.get("auto"), dict) else {}
     for k, v in ta.items():
         if k in TASK_AUTO_DEFAULTS:
@@ -462,12 +467,19 @@ def normalize_tasks(tk: Any, strict: bool = False) -> dict:
             raise SettingsError("תזכורת — למי כשאין אחראי: לא מוכר")
     if "days" in rm:
         out["reminders"]["days"] = _task_int(rm["days"], 1, 30, "תזכורת — כמה ימים היא חוזרת עד «אישור»", strict, out["reminders"]["days"])
+    ml = tk.get("mail") if isinstance(tk.get("mail"), dict) else {}
+    for k in TASK_MAIL_DEFAULTS:
+        if k in ml:
+            out["mail"][k] = bool(ml[k])
     return out
 # urgency: the queue's «דחיפות» (owner 2026-11-25, urgency.py) — the waiting time's thresholds (hours since opened: from
 # `yellow_hours` yellow, from `red_hours` red, below — green) and whether SLA and VIP raise it. On always (it only shows).
 DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}, "notify": {"enabled": False},
                    "survey": {"enabled": False, "days": 14, "public_url": ""},
                    "urgency": {"yellow_hours": 4, "red_hours": 24, "sla": True, "vip": True},
+                   # «מנהל תורן קבוע» (owner 2026-12-05): the manager of every day nobody else was set for (`svc_duty` wins);
+                   # `backup_id` — «מחליף» while the standing one is not on shift today (no «התחלת יום» / after «סיום יום»)
+                   "duty": {"user_id": None, "backup_id": None},
                    "tasks": normalize_tasks({}),
                    # «ממתינה» (owner 2026-12-01): `return` — a ticket waiting more than `hours` (counted from its own date when it has a
                    # later one) goes back to «ממתינה להקצאה» by itself with a mark, and the manager of the day gets a pop-up
@@ -483,6 +495,7 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
     out = {k: dict(v) for k, v in DEFAULT_OPTIONS.items()}
     out["tasks"] = normalize_tasks(raw.get("tasks"), strict)
     out["wait"] = normalize_wait(raw.get("wait"), strict)
+    out["duty"] = normalize_duty(raw.get("duty"), strict)
     ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
     if "enabled" in ai:
         out["ai"]["enabled"] = bool(ai["enabled"])
@@ -537,6 +550,30 @@ def normalize_options(raw: Any, strict: bool = False) -> dict:
         raise SettingsError("לסקר צריך כתובת ציבורית (https) שהלקוחות יכולים לפתוח")
     if strict and out["survey"]["enabled"] and not out["notify"]["enabled"]:
         raise SettingsError("הסקר נשלח עם «עדכון ללקוח» — מפעילים קודם את «עדכון ללקוח»")
+    return out
+
+
+def normalize_duty(raw: Any, strict: bool = False) -> dict:
+    """`options.duty` (owner 2026-12-05): the standing «מנהל תורן» and his «מחליף» — user ids (the users are checked by the router)."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULT_OPTIONS["duty"])
+    for k in ("user_id", "backup_id"):
+        v = raw.get(k)
+        if v in (None, ""):
+            continue
+        try:
+            out[k] = str(_uuid.UUID(str(v)))
+        except ValueError:
+            if strict:
+                raise SettingsError("מנהל תורן קבוע: משתמש לא מוכר")
+    if out["backup_id"] and out["backup_id"] == out["user_id"]:
+        if strict:
+            raise SettingsError("המחליף צריך להיות מישהו אחר מהמנהל הקבוע")
+        out["backup_id"] = None
+    if out["backup_id"] and not out["user_id"]:
+        if strict:
+            raise SettingsError("מחליף — רק כשיש מנהל תורן קבוע")
+        out["backup_id"] = None
     return out
 
 

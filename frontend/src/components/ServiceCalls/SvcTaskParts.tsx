@@ -25,9 +25,9 @@ import { useAuth } from '../../contexts/AuthContext';
 import { SvcActionDialog } from './SvcActionDialog';
 import { DocLink, TextLink } from './SvcDocLink';
 import { Pill } from './SvcBoardUi';
-import { AssigneeButton, DueLabel, DuePicker, MiniProgress, PersonChip, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
+import { AssigneeButton, CoAssignees, DueLabel, DuePicker, MiniProgress, PersonChip, ReminderDialog, ReminderPill, SubTree } from './SvcTaskUi';
 import { BOARD } from './svcBoards';
-import { STATUS_DOT, dt, kindTone, showKind, when } from './svcTasks';
+import { STATUS_DOT, type TaskPerson, dt, kindTone, showKind, when } from './svcTasks';
 import { localInput } from './svcTicketUtil';
 import { SVC } from './svcStyle';
 
@@ -101,6 +101,8 @@ export const TaskRow: React.FC<{ k: SvcTask; onOpenTicket?: (docno: string) => v
             </Box>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0, mt: 0.125 }}>
                 <AssigneeButton k={k} can={k.can} onChanged={onChanged} compact={dense} />
+                {(k.co_assignees || []).length > 0 && <Tooltip title={`עוד אחראים: ${(k.co_assignees || []).map(c => c.name).join(', ')}`}>
+                    <Typography component="span" sx={{ fontSize: 12, color: SVC.hint, whiteSpace: 'nowrap' }} data-testid="svc-task-co-count">+{(k.co_assignees || []).length}</Typography></Tooltip>}
                 {open && k.can && sub && <Tooltip title="טופל"><IconButton size="small" onClick={() => setDlg('resolve')} data-testid="svc-task-resolve" aria-label={`טופל — ${k.title}`}
                     sx={{ width: 28, height: 28, borderRadius: '8px', border: '1px solid #A5D6A7', color: 'success.main', bgcolor: '#fff' }}><CheckOnlyIcon sx={{ fontSize: 17 }} /></IconButton></Tooltip>}
                 {open && k.can && !sub && <Tooltip title="טופל — לארכיון (אפשר לסגור איתה גם את הקריאה)"><Button size="small" variant="outlined" color="success" startIcon={<CheckOnlyIcon />}
@@ -270,7 +272,8 @@ const toChecks = (items: SvcTaskCheck[]) => items.map(i => ({ ...i, done: false,
 /** a new task (`task` empty) or editing one: title, description, any active user of the portal, until when, priority; on create — a
  *  template, a ticket, a checklist; `companyId` («תיק לקוח») / `parentId` (a sub-task) are fixed by where it is made */
 export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyId?: string; parentId?: number; parentTitle?: string; checklists?: boolean;
-    templates?: boolean; onClose: () => void; onSaved: (k: SvcTask) => void }> = ({ task, docno, companyId, parentId, parentTitle, checklists = true, templates = true, onClose, onSaved }) => {
+    templates?: boolean; subtasks?: boolean; onClose: () => void; onSaved: (k: SvcTask) => void }> = (
+    { task, docno, companyId, parentId, parentTitle, checklists = true, templates = true, subtasks: subtasksOn = true, onClose, onSaved }) => {
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
     const [people, setPeople] = useState<Person[]>([]);
@@ -278,6 +281,9 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
     const [f, setF] = useState({ title: task?.title || '', description: task?.description || '', assignee_id: task?.assigned_id || '',
         due_at: task?.due_at ? localInput(new Date(task.due_at)) : '', priority: task?.priority || 'normal', docno: docno || '', due_mode: (task?.due_mode || 'by') as SvcDueMode });
     const [checks, setChecks] = useState<SvcTaskCheck[]>([]);
+    // «עוד אחראים» and sub-tasks made with the task, each with its people (owner 2026-12-04)
+    const [co, setCo] = useState<{ id: string; name: string | null }[]>(task?.co_assignees || []);
+    const [subs, setSubs] = useState<{ key: number; title: string; who: TaskPerson | null; co: { id: string; name: string | null }[] }[]>([]);
     const [busy, setBusy] = useState(false);
     useEffect(() => { api.svcTaskPeople().then(setPeople).catch(() => setPeople([])); }, []);
     useEffect(() => {
@@ -295,11 +301,13 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
     const save = async () => {
         setBusy(true);
         const body: SvcTaskIn = { title: f.title, description: f.description || null, assignee_id: f.assignee_id || null,
-            due_at: f.due_at ? new Date(f.due_at).toISOString() : null, priority: f.priority, due_mode: f.due_at ? f.due_mode : 'by' };
+            due_at: f.due_at ? new Date(f.due_at).toISOString() : null, priority: f.priority, due_mode: f.due_at ? f.due_mode : 'by',
+            co_assignee_ids: co.filter(x => x.id !== f.assignee_id).map(x => x.id) };
         try {
             const k = task ? await api.svcTaskEdit(task.id, body)
                 : await api.svcTaskCreate({ ...body, docno: f.docno.trim() || undefined, company_id: companyId, parent_id: parentId ?? null,
-                    checklist: checks.length ? checks.map(c => c.text) : undefined });
+                    checklist: checks.length ? checks.map(c => c.text) : undefined,
+                    subtasks: subs.filter(x => x.title.trim()).map(x => ({ title: x.title.trim(), assignee_id: x.who?.id || null, co_assignee_ids: x.co.map(c => c.id) })) });
             enqueueSnackbar(task ? 'המשימה נשמרה' : 'המשימה נוצרה', { variant: 'success' });
             onSaved(k);
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
@@ -322,6 +330,10 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
                         data-testid="svc-task-form-me" sx={{ whiteSpace: 'nowrap', borderRadius: '14px', height: 30 }}>אליי</Button>}
                 </Box>
             </Box>
+            <Box>
+                <Typography sx={{ fontSize: 12.5, color: BOARD.sub, mb: 0.5 }}>עוד אחראים (לא חובה)</Typography>
+                <CoAssignees value={co.filter(x => x.id !== f.assignee_id)} main={f.assignee_id || null} onChange={setCo} testid="svc-task-form-co" />
+            </Box>
             {who && !who.access && <Alert severity="info" sx={{ py: 0 }}>ל{who.name} אין גישה ל«קריאות שירות» — הוא יראה את המשימה בפעמון ובדף «משימות» (רק את שלו).</Alert>}
             <DuePicker value={f.due_at} mode={f.due_mode} onChange={(v, m) => setF({ ...f, due_at: v, due_mode: m })} testid="svc-task-form-due" />
             <Box>
@@ -333,6 +345,20 @@ export const TaskFormDialog: React.FC<{ task?: SvcTask; docno?: string; companyI
             </Box>
             {!task && !companyId && !parentId && <TextField size="small" label="מספר קריאה (לא חובה)" value={f.docno} onChange={e => setF({ ...f, docno: e.target.value })}
                 inputProps={{ dir: 'ltr', maxLength: 16, 'data-testid': 'svc-task-form-docno' }} helperText="המשימה תופיע גם בכרטיס הקריאה, ו«טופל» יוכל לסגור אותה" />}
+            {!task && !parentId && subtasksOn && <Box data-testid="svc-task-form-subs">
+                <Typography sx={{ fontSize: 13, fontWeight: 600, mb: 0.5 }}>תת-משימות (לא חובה)</Typography>
+                {subs.map((x, i) => (
+                    <Box key={x.key} sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 0.75, pb: 0.75, borderBottom: 1, borderColor: SVC.rowLine }} data-testid="svc-task-form-sub">
+                        <TextField size="small" placeholder={`תת-משימה ${i + 1}`} value={x.title} sx={{ flex: 1, minWidth: 180 }}
+                            onChange={e => setSubs(subs.map(y => (y.key === x.key ? { ...y, title: e.target.value } : y)))} inputProps={{ maxLength: 300, 'data-testid': 'svc-task-form-sub-title' }} />
+                        <PersonChip value={x.who} onChange={p => setSubs(subs.map(y => (y.key === x.key ? { ...y, who: p } : y)))} testid="svc-task-form-sub-who" />
+                        <CoAssignees value={x.co.filter(c => c.id !== x.who?.id)} main={x.who?.id || null} testid="svc-task-form-sub-co"
+                            onChange={v => setSubs(subs.map(y => (y.key === x.key ? { ...y, co: v } : y)))} />
+                        <IconButton size="small" aria-label="הסרת תת-משימה" onClick={() => setSubs(subs.filter(y => y.key !== x.key))}><CloseIcon fontSize="small" /></IconButton>
+                    </Box>
+                ))}
+                <Button size="small" onClick={() => setSubs([...subs, { key: Date.now(), title: '', who: null, co: [] }])} data-testid="svc-task-form-sub-add">+ תת-משימה</Button>
+            </Box>}
             {!task && checklists && <Box>
                 <Typography sx={{ fontSize: 13, fontWeight: 600, mb: 0.5 }}>רשימת תיוג (לא חובה)</Typography>
                 <ChecklistEditor items={checks} onChange={setChecks} />

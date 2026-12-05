@@ -3,7 +3,9 @@ import {
     Dialog, DialogTitle, DialogContent, DialogActions, Button,
     Box, Typography, FormControl, InputLabel, Select, MenuItem,
     ToggleButtonGroup, ToggleButton, TextField, IconButton, Tooltip, Alert, Chip, Paper, Divider, Collapse, InputAdornment,
+    FormControlLabel, Switch,
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import { ExpandMore as ExpandIcon, Search as SearchIcon, Clear as ClearIcon } from '@mui/icons-material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import LockIcon from '@mui/icons-material/Lock';
@@ -24,6 +26,10 @@ const RANK: Record<PermissionLevel, number> = { none: 0, read: 1, write: 2 };
  * Groups ("categories" of users) and their permissions, built from the backend catalog
  * (GET /api/rbac/catalog). The UI mirrors the backend rules, which are the real boundary:
  * a non-Creator cannot edit their own group, system groups, or grant more than they have.
+ *
+ * What the group is given stands out (owner 2026-12-04): a category with at least one permission above «אין» gets an accent
+ * (inline-start border, light primary background, «N מתוך M ניתנו»), a given row a soft background and a bold label, and
+ * «הצג רק הרשאות שניתנו» hides the rest. Everything is computed from the edited (not yet saved) levels.
  */
 export default function RbacManagementModal({ open, onClose }: RbacManagementModalProps) {
     const [catalog, setCatalog] = useState<PermissionCategory[]>([]);
@@ -36,6 +42,7 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
     // categories folded until clicked; a search shows only the matching permissions, their categories open (owner 2026-10-22)
     const [expanded, setExpanded] = useState<Set<string>>(new Set());
     const [query, setQuery] = useState('');
+    const [onlyGiven, setOnlyGiven] = useState(false);
     const toggleCat = (key: string) => setExpanded(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
 
     const { enqueueSnackbar } = useSnackbar();
@@ -116,6 +123,9 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
             return next;
         });
     };
+
+    // given = any level above «אין», from the edited state (what will be saved), not the stored group
+    const given = (key: string) => (permissions[key] || 'none') !== 'none';
 
     const changedCount = selected
         ? allKeys.filter(p => (selected.permissions[p.key] || 'none') !== (permissions[p.key] || 'none')).length
@@ -237,28 +247,52 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
                                 <Button size="small" onClick={() => setExpanded(new Set(catalog.map(c => c.key)))}>לפתוח הכל</Button>
                                 <Button size="small" onClick={() => setExpanded(new Set())}>לסגור הכל</Button>
                             </>}
+                            <FormControlLabel sx={{ mx: 0 }} data-testid="rbac-only-given"
+                                control={<Switch size="small" checked={onlyGiven} onChange={e => {
+                                    setOnlyGiven(e.target.checked);
+                                    // turning it on opens every category that gives something — the point is to see it at once
+                                    if (e.target.checked) setExpanded(new Set(catalog.filter(c => c.permissions.some(p => given(p.key))).map(c => c.key)));
+                                }} />}
+                                label={<Typography variant="body2">הצג רק הרשאות שניתנו</Typography>} />
                         </Box>
+                        <Typography variant="caption" color="text.secondary" data-testid="rbac-given-total">
+                            ניתנו {allKeys.filter(p => given(p.key)).length} מתוך {allKeys.length} הרשאות
+                        </Typography>
                         {(() => {
                             const q = query.trim().toLowerCase();
                             const hit = (p: PermissionCategory['permissions'][number], c: PermissionCategory) => !q
                                 || [p.label, p.description || '', p.key, c.label].some(t => t.toLowerCase().includes(q));
-                            const shown = catalog.map(c => ({ c, perms: c.permissions.filter(p => hit(p, c)) })).filter(x => x.perms.length);
-                            if (!shown.length) return <Typography color="text.secondary" sx={{ py: 2 }}>אין הרשאה שמתאימה ל«{query}».</Typography>;
+                            // «only given» keeps a row that was given before this edit too, so a level just set to «אין» does not vanish under the cursor
+                            const kept = (key: string) => !onlyGiven || given(key) || (selected?.permissions[key] || 'none') !== 'none';
+                            const shown = catalog.map(c => ({ c, perms: c.permissions.filter(p => hit(p, c) && kept(p.key)) })).filter(x => x.perms.length);
+                            if (!shown.length) return <Typography color="text.secondary" sx={{ py: 2 }}>
+                                {q ? <>אין הרשאה שמתאימה ל«{query}»{onlyGiven ? ' מבין ההרשאות שניתנו' : ''}.</> : 'לקבוצה הזו עדיין לא ניתנה אף הרשאה.'}</Typography>;
                             return shown.map(({ c: category, perms }) => {
                                 const isOpen = !!q || expanded.has(category.key);
                                 const counts = { read: 0, write: 0 };
                                 category.permissions.forEach(p => { const lv = permissions[p.key]; if (lv === 'read' || lv === 'write') counts[lv]++; });
+                                const givenHere = category.permissions.filter(p => given(p.key)).length;
                                 return (
-                            <Paper key={category.key} variant="outlined" data-testid={`rbac-cat-${category.key}`}>
-                                <Box display="flex" alignItems="center" gap={1} px={2} py={1} bgcolor="action.hover" role="button" tabIndex={0}
+                            <Paper key={category.key} variant="outlined" data-testid={`rbac-cat-${category.key}`} data-given={givenHere}
+                                sx={givenHere ? { borderInlineStart: (t) => `4px solid ${t.palette.primary.main}` } : undefined}>
+                                <Box display="flex" alignItems="center" gap={1} px={2} py={1} role="button" tabIndex={0}
                                     aria-expanded={isOpen} onClick={() => !q && toggleCat(category.key)}
                                     onKeyDown={e => { if (!q && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleCat(category.key); } }}
-                                    sx={{ cursor: q ? 'default' : 'pointer', userSelect: 'none' }}>
+                                    sx={{ cursor: q ? 'default' : 'pointer', userSelect: 'none', flexWrap: 'wrap',
+                                        bgcolor: givenHere ? (t) => alpha(t.palette.primary.main, 0.08) : 'action.hover' }}>
                                     <ExpandIcon sx={{ transform: isOpen ? 'rotate(180deg)' : 'none', transition: 'transform .15s', color: 'text.secondary' }} />
-                                    <Typography fontWeight="bold" sx={{ flex: 1 }}>{category.label}</Typography>
-                                    <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-                                        {category.permissions.length} הרשאות{counts.write ? ` · עריכה ${counts.write}` : ''}{counts.read ? ` · צפייה ${counts.read}` : ''}
-                                    </Typography>
+                                    <Typography fontWeight="bold" sx={{ flex: 1, color: givenHere ? 'text.primary' : 'text.secondary' }}>{category.label}</Typography>
+                                    {givenHere ? <>
+                                        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+                                            {[counts.write ? `עריכה ${counts.write}` : '', counts.read ? `צפייה ${counts.read}` : ''].filter(Boolean).join(' · ')}
+                                        </Typography>
+                                        <Chip size="small" color="primary" label={`${givenHere} מתוך ${category.permissions.length} ניתנו`} data-testid="rbac-cat-given"
+                                            sx={{ height: 22, fontWeight: 600 }} />
+                                    </> : (
+                                        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+                                            {category.permissions.length} הרשאות · לא ניתנו
+                                        </Typography>
+                                    )}
                                     {editable && isOpen && (
                                         <Box display="flex" gap={0.5} onClick={e => e.stopPropagation()}>
                                             {(['none', 'read', 'write'] as PermissionLevel[]).map(lv => (
@@ -272,10 +306,11 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
                                 <Collapse in={isOpen} unmountOnExit>
                                 <Divider />
                                 {perms.map(p => (
-                                    <Box key={p.key} display="flex" alignItems="center" gap={2} px={2} py={1}
-                                        sx={{ '&:not(:last-child)': { borderBottom: 1, borderColor: 'divider' } }}>
+                                    <Box key={p.key} display="flex" alignItems="center" gap={2} px={2} py={1} data-given={given(p.key) ? 'yes' : 'no'}
+                                        sx={{ '&:not(:last-child)': { borderBottom: 1, borderColor: 'divider' },
+                                            ...(given(p.key) && { bgcolor: (t) => alpha(t.palette.primary.main, 0.05) }) }}>
                                         <Box flex={1} minWidth={0}>
-                                            <Typography variant="body2">{p.label}</Typography>
+                                            <Typography variant="body2" fontWeight={given(p.key) ? 700 : 400}>{p.label}</Typography>
                                             {p.description && (
                                                 <Typography variant="caption" color="text.secondary">{p.description}</Typography>
                                             )}
